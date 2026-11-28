@@ -66,6 +66,9 @@ test("context_missing warnings leave the answer and join the envelope's warnings
   assert.deepEqual(lifted.warnings, [{ code: "context_missing", message: "Say what it is for." }]);
   assert.deepEqual(lifted.body, { id: "scr_X", warnings: [{ code: "other", message: "kept" }] });
   assert.deepEqual(liftContextWarnings({ id: "scr_X", warnings: [{ code: "context_missing", message: "m" }] }).body, { id: "scr_X" });
+  const stored = liftContextWarnings({ id: "med_X", warnings: [{ code: "context_not_stored", message: "Not written." }] });
+  assert.deepEqual(stored.warnings, [{ code: "context_not_stored", message: "Not written." }]);
+  assert.deepEqual(stored.body, { id: "med_X" });
   const untouched = { id: "scr_X" };
   assert.equal(liftContextWarnings(untouched).body, untouched);
 });
@@ -94,6 +97,12 @@ test("context set writes the text with a write key and context show reads the an
   assert.equal(/project Screens/.test(shown.stdout), false, "a parent without context is not listed");
   const raw = json(await invoke(["--json", "context", "show", "screen", SCREEN], transport));
   assert.equal(raw.data.chain.length, 2, "JSON passes the server body through");
+});
+
+test("context show says when the object belongs to the organization Library", async () => {
+  const transport = new FakeTransport().on("GET", `/api/context/playlist/${PLAYLIST}`, () => ok({ type: "playlist", id: PLAYLIST, name: "Shared", context: "Brand loop.", revision: 2, read_only: true, chain: [] }));
+  const result = await invoke(["--human", "context", "show", "playlist", PLAYLIST], transport);
+  assert.match(result.stdout, /\(read only here: it belongs to the organization Library\), revision 2/);
 });
 
 test("--expect-rev 0 means the object has no context yet and is sent as the quoted tag \"0\"", async () => {

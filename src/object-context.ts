@@ -18,8 +18,10 @@ export const CONTEXT_PATH = "/api/context";
 export const CONTEXT_FIELD = "context";
 /** Raw application upload: the text as base64url of its UTF-8 bytes. */
 export const APPLICATION_CONTEXT_HEADER = "screenrig-application-context";
-/** The server's warning for a create that sent no context. */
+/** The server's warnings on a create's answer: no context was sent, or the object exists and its context was not written. */
 export const CONTEXT_MISSING = "context_missing";
+export const CONTEXT_NOT_STORED = "context_not_stored";
+const CONTEXT_WARNING_CODES: readonly unknown[] = [CONTEXT_MISSING, CONTEXT_NOT_STORED];
 /** --file and stdin are read up to this many bytes; the server's limits (8 KiB, 32 KiB for a project) apply to the text. */
 export const CONTEXT_INPUT_MAX_BYTES = 64 * 1024;
 
@@ -80,6 +82,8 @@ export interface ContextAnswer {
   revision?: number;
   updated_at?: string;
   updated_by?: ContextActor | null;
+  /** An object of the organization Library read from another project: its context is not yours to change. */
+  read_only?: boolean;
   chain?: ContextChainEntry[];
 }
 
@@ -212,9 +216,10 @@ export function applicationContextHeaders(text: string | undefined): Record<stri
 }
 
 /**
- * A create's answer carries `warnings` when it was sent without context. The
- * context_missing items move into the envelope's warnings, like every other
- * answer warning; other items stay in the body.
+ * A create's answer carries `warnings` when it was sent without context
+ * (context_missing) or its context was not written (context_not_stored). Those
+ * items move into the envelope's warnings, like every other answer warning;
+ * other items stay in the body.
  */
 export function liftContextWarnings(body: unknown): { body: unknown; warnings: Warning[] } {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { body, warnings: [] };
@@ -224,7 +229,7 @@ export function liftContextWarnings(body: unknown): { body: unknown; warnings: W
   const kept: unknown[] = [];
   for (const item of answer.warnings) {
     const entry = item as { code?: unknown; message?: unknown } | null;
-    if (entry && entry.code === CONTEXT_MISSING && typeof entry.message === "string") lifted.push({ code: CONTEXT_MISSING, message: printable(entry.message) });
+    if (entry && CONTEXT_WARNING_CODES.includes(entry.code) && typeof entry.message === "string") lifted.push({ code: entry.code as string, message: printable(entry.message) });
     else kept.push(item);
   }
   if (!lifted.length) return { body, warnings: [] };
@@ -294,7 +299,7 @@ export function contextAnswerLines(answer: ContextAnswer): string[] {
   const subject = `${answer.type} ${answer.id}${answer.parent_id ? ` (in ${answer.parent_id})` : ""}${answer.name ? `: ${printable(answer.name)}` : ""}`;
   return [
     text
-      ? `Context of ${subject}, revision ${answer.revision ?? 0}${answer.updated_at ? `, updated ${answer.updated_at}` : ""}${by ? ` by ${by}` : ""}`
+      ? `Context of ${subject}${answer.read_only ? " (read only here: it belongs to the organization Library)" : ""}, revision ${answer.revision ?? 0}${answer.updated_at ? `, updated ${answer.updated_at}` : ""}${by ? ` by ${by}` : ""}`
       : `${subject} has no context. Write it with: screenrig context set ${answer.type === "application" ? "app" : answer.type} ${answer.id} --text TEXT`,
     ...(text ? indent(text, "  ") : []),
     ...chainLines(answer.chain),

@@ -10,11 +10,11 @@ info:
 
     Project routes accept the existing project bearer, or an agent identity bearer with exactly one ScreenRig-Project header naming the target project. Identity capabilities are bounded by that project membership on every request; no default or last-used project is inferred. A project bearer remains bound to its project; a supplied target must match it.
 
-    Every bearer operation names its access class in x-screenrig-access: read (GET, HEAD, and POSTs that only compute), contribute (media upload and edit, notes, comments, support, feedback, screenshot capture, ad drafts and quotes, review withdraw), review (playlist create and update, screen assign, playlist schedules and takeovers), write (anything else that changes state, signs, publishes, commands a screen or writes K/V) or costly (an explicit command that spends or reserves advertising credit). A Read only credential passes read operations only. A Propose credential passes read and contribute, and a review operation answers 202 pending_review with a review instead of applying (docs/reviews.md). Manage passes all five. The others are refused 403 insufficient_access. The level that counts is the effective access: the credential's level, held to Propose while the project requires review for agent changes or while the agent's responsible person cannot approve. On read operations a credential below effective Manage receives each credential-bearing string, such as a webhook receiver URL, empty, with a sibling <name>_redacted: true (url_redacted), so the response keeps its types.
+    Every bearer operation names its access class in x-screenrig-access: read (GET, HEAD, and POSTs that only compute), contribute (media upload and edit, support, feedback, screenshot capture, ad drafts and quotes, review withdraw), review (playlist create and update, screen assign, playlist schedules and takeovers), write (anything else that changes state, signs, publishes, commands a screen or writes K/V) or costly (an explicit command that spends or reserves advertising credit). A Read only credential passes read operations only. A Propose credential passes read and contribute, and a review operation answers 202 pending_review with a review instead of applying (docs/reviews.md). Manage passes all five. The others are refused 403 insufficient_access. The level that counts is the effective access: the credential's level, held to Propose while the project requires review for agent changes or while the agent's responsible person cannot approve. On read operations a credential below effective Manage receives each credential-bearing string, such as a webhook receiver URL, empty, with a sibling <name>_redacted: true (url_redacted), so the response keeps its types.
 
     A project member or agent can be limited to screen folders (each with every folder inside it) and single screens (screen_scope, docs/screen-scope.md). Such a caller reads and acts on its screens only: lists leave the others out, a route that names a screen, folder, selector or audience outside the scope answers 403 outside_screen_scope (an unknown id answers the same, and a write is refused whole, never narrowed), and routes that are not about screens or content are refused the same way. A member limited to screens who cannot approve reviews does not change what plays (403 approver_required). A protected screen folder (ScreenFolder.protected) makes every change that reaches its screens a review decided by a second approver, answered 202 pending_review at every access level; changes with no review form answer 409 protected_target.
 
-    Requests are never charged. An organization's agents, CLI sessions, service clients and MCP tool calls together make up to its plan's agent requests a minute and an hour across all its projects: 30 a minute and 300 an hour on Standard, 60 and 1,000 on Plus, 200 and 3,000 on Education and Premium, 1,000 and 8,000 on Enterprise (BillingUsageAllowance.requests_per_minute and requests_per_hour). Both are fixed windows, and a request the minute refuses does not count toward the hour. Every request made with a project bearer counts except: card data and key/value writes and deletes (they keep their own per-minute write rate), GET /api/operations/{id}, screen messages (toast, reload, play-page, identify, screenshot and its status, and the live view routes), GET /api/project, GET /api/projects, GET /api/project/moves, GET /api/project/deletion-preview, /api/agents/self and its disconnect, GET /api/notes and GET /api/notes/{id}, and the GET /api/billing reads. The dashboard, Players, incoming key/value webhook and overlay trigger posts (each has its own limit), listen-stream events and outbound webhook deliveries do not count. A request over the cap is 429 rate_limited with Retry-After (the seconds until the refusing window ends), RateLimit and RateLimit-Policy headers (policy names api-request-org-minute and api-request-org), and a detail naming the window, the plan's rate and the next plan's; the agent waits and retries. Admitted counted responses carry the same RateLimit headers. Screens keep playing and the dashboard keeps working at the cap.
+    Requests are never charged. An organization's agents, CLI sessions, service clients and MCP tool calls together make up to its plan's agent requests a minute and an hour across all its projects: 60 a minute and 120 an hour on Standard, 60 and 240 on Plus, 60 and 720 on Education and Premium, 300 and 10,000 on Enterprise (BillingUsageAllowance.requests_per_minute and requests_per_hour). For the 7 days after an organization is created it may make 60 a minute and 3,600 an hour on any plan below Enterprise. Both are fixed windows, and a request the minute refuses does not count toward the hour. Every request made with a project bearer counts except: card data and key/value writes and deletes (they keep their own per-minute write rate), GET /api/operations/{id}, screen messages (toast, reload, play-page, identify, screenshot and its status, and the live view routes), GET /api/project, GET /api/projects, GET /api/project/moves, GET /api/project/deletion-preview, /api/agents/self and its disconnect, the object context reads (GET /api/context and below), and the GET /api/billing reads. The dashboard, Players, incoming key/value webhook and overlay trigger posts (each has its own limit), listen-stream events and outbound webhook deliveries do not count. A request over the cap is 429 rate_limited with Retry-After (the seconds until the refusing window ends), RateLimit and RateLimit-Policy headers (policy names api-request-org-minute and api-request-org), and a detail naming the window, the plan's rate and the next plan's; past the hour below Enterprise the hint also names the next plan's hourly cap and where an organization admin changes plan. The agent waits and retries. Admitted counted responses carry the same RateLimit headers. Screens keep playing and the dashboard keeps working at the cap.
 
     A project bearer's GET /api/billing/balance carries ScreenRig-Credits-Remaining, ScreenRig-Credits-Reset, ScreenRig-Credits-Included and ScreenRig-Credits-Low (always false): the organization's remaining credit balance in whole credits (1000 mcr = 1 credit; the ledger unit is the millicredit). No other response carries them, and no request spends credit. A dashboard session reads the same whole-credit balance through GET /api/balance.
 
@@ -2161,6 +2161,7 @@ paths:
         - $ref: '#/components/parameters/SDKVersion'
         - $ref: '#/components/parameters/ApplicationName'
         - $ref: '#/components/parameters/ApplicationNameEncoded'
+        - $ref: '#/components/parameters/ApplicationContext'
       requestBody:
         required: true
         content:
@@ -2758,7 +2759,7 @@ paths:
     patch:
       operationId: patchPlaylistStructure
       description: >-
-        A signed-in person changes a playlist's structure and never what its pages show: its name, the order of its pages, which pages stay, and each kept page's advance and visibility. pages is the complete new order; a stored page it omits is removed, and an id the playlist does not hold, or a repeated one, is invalid_request at pages[i].id. A kept page's canvas, transition, audio_cue, primitives and comments are always the stored ones: the body has no member for them, and any other member is refused. The kept pages go back through the same resolution and validation as any stored playlist, so a media item deleted since is refused (resource_conflict) and the playlist still keeps one ordinary page with no visibility, at most 16 ad slot pages and its audio_end cues. advance replaces the page's advance (an ad slot page has none); visibility replaces the page's visibility when an object, removes it when null and keeps it when omitted. A change that leaves the playlist as stored is a no-op. If-Match carries the playlist revision and is required (invalid_request when absent, revision_conflict when stale). The write is live at once on every screen showing the playlist and is attributed to the person on playlist.updated; it is never a proposal, so the answer is never 202. A playlist no person approved yet (approved_revision 0) is refused with playlist_not_approved (409): decide its review first. A name another playlist of the project uses is resource_conflict. The dashboard session only; agents change playlists with patchPlaylist, and a person changes what pages show with updatePlaylistV2. The answer carries warnings (PlaylistWarning) as for any write, among them screen_fact_missing when a screen that shows the playlist lacks a value an iframe src or application params of its pages read. The body is at most 64 KiB.
+        A signed-in person changes a playlist's structure and never what its pages show: its name, the order of its pages, which pages stay, and each kept page's advance and visibility. pages is the complete new order; a stored page it omits is removed, and an id the playlist does not hold, or a repeated one, is invalid_request at pages[i].id. A kept page's canvas, transition, audio_cue and primitives are always the stored ones: the body has no member for them, and any other member is refused. The kept pages go back through the same resolution and validation as any stored playlist, so a media item deleted since is refused (resource_conflict) and the playlist still keeps one ordinary page with no visibility, at most 16 ad slot pages and its audio_end cues. advance replaces the page's advance (an ad slot page has none); visibility replaces the page's visibility when an object, removes it when null and keeps it when omitted. A change that leaves the playlist as stored is a no-op. If-Match carries the playlist revision and is required (invalid_request when absent, revision_conflict when stale). The write is live at once on every screen showing the playlist and is attributed to the person on playlist.updated; it is never a proposal, so the answer is never 202. A playlist no person approved yet (approved_revision 0) is refused with playlist_not_approved (409): decide its review first. A name another playlist of the project uses is resource_conflict. The dashboard session only; agents change playlists with patchPlaylist, and a person changes what pages show with updatePlaylistV2. The answer carries warnings (PlaylistWarning) as for any write, among them screen_fact_missing when a screen that shows the playlist lacks a value an iframe src or application params of its pages read. The body is at most 64 KiB.
       security:
         - dashboardSession: []
       parameters:
@@ -2800,67 +2801,6 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-        default:
-          $ref: '#/components/responses/Problem'
-  /api/comment/screen/{id}:
-    parameters:
-      - $ref: '#/components/parameters/ProjectTarget'
-      - $ref: '#/components/parameters/ResourceID'
-    get:
-      x-screenrig-access: read
-      operationId: getScreenComments
-      description: Opaque agent comments on the named screen. ScreenRig does not read or use them. They are not authorization and are not on the runtime manifest. A screen with no comments returns comments null. Archived screens remain addressable.
-      security:
-        - projectBearer: []
-      responses:
-        '200':
-          description: Comments
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Comments'
-        '403':
-          $ref: '#/components/responses/OutsideScreenScope'
-        default:
-          $ref: '#/components/responses/Problem'
-    put:
-      x-screenrig-access: contribute
-      operationId: putScreenComments
-      description: Replaces opaque agent comments on the named screen. The comments value must be a JSON object whose compact UTF-8 form is at most 1024 bytes. Last-write-wins on the comments field only; revision, updated_at, and the runtime manifest are unchanged.
-      security:
-        - projectBearer: []
-      parameters:
-        - $ref: '#/components/parameters/OptionalIdempotencyKey'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CommentsWrite'
-      responses:
-        '200':
-          description: Comments
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Comments'
-        '403':
-          $ref: '#/components/responses/OutsideScreenScope'
-        default:
-          $ref: '#/components/responses/Problem'
-    delete:
-      x-screenrig-access: contribute
-      operationId: deleteScreenComments
-      description: Unsets screen comments. Idempotent if already unset. Does not bump revision or remint the runtime manifest.
-      security:
-        - projectBearer: []
-      parameters:
-        - $ref: '#/components/parameters/OptionalIdempotencyKey'
-      responses:
-        '204':
-          description: Unset
-        '403':
-          $ref: '#/components/responses/OutsideScreenScope'
         default:
           $ref: '#/components/responses/Problem'
   /api/playlists/{id}/revisions:
@@ -3153,117 +3093,6 @@ paths:
     servers:
       - url: https://screenrig.ai
         description: Backend-owned project dashboard origin
-  /api/comment/playlist/{id}:
-    parameters:
-      - $ref: '#/components/parameters/ProjectTarget'
-      - $ref: '#/components/parameters/ResourceID'
-    get:
-      x-screenrig-access: read
-      operationId: getPlaylistComments
-      description: Opaque agent comments on the named playlist. ScreenRig does not read or use them. A playlist with no comments returns comments null.
-      security:
-        - projectBearer: []
-      responses:
-        '200':
-          description: Comments
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Comments'
-        default:
-          $ref: '#/components/responses/Problem'
-    put:
-      x-screenrig-access: contribute
-      operationId: putPlaylistComments
-      description: Replaces opaque agent comments on the named playlist. Compact UTF-8 JSON of the comments object must be at most 1024 bytes. Last-write-wins on the comments field only; revision and the runtime manifest are unchanged.
-      security:
-        - projectBearer: []
-      parameters:
-        - $ref: '#/components/parameters/OptionalIdempotencyKey'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CommentsWrite'
-      responses:
-        '200':
-          description: Comments
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Comments'
-        default:
-          $ref: '#/components/responses/Problem'
-    delete:
-      x-screenrig-access: contribute
-      operationId: deletePlaylistComments
-      description: Unsets playlist comments. Idempotent if already unset. Does not bump revision or remint the runtime manifest.
-      security:
-        - projectBearer: []
-      parameters:
-        - $ref: '#/components/parameters/OptionalIdempotencyKey'
-      responses:
-        '204':
-          description: Unset
-        default:
-          $ref: '#/components/responses/Problem'
-  /api/comment/playlist/{id}/page/{page_id}:
-    parameters:
-      - $ref: '#/components/parameters/ProjectTarget'
-      - $ref: '#/components/parameters/ResourceID'
-      - $ref: '#/components/parameters/PlaylistPageID'
-    get:
-      x-screenrig-access: read
-      operationId: getPlaylistPageComments
-      description: Opaque agent comments on one playlist page, addressed by the page id string. A page with no comments returns comments null. Missing playlist or page is not_found.
-      security:
-        - projectBearer: []
-      responses:
-        '200':
-          description: Comments
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Comments'
-        default:
-          $ref: '#/components/responses/Problem'
-    put:
-      x-screenrig-access: contribute
-      operationId: putPlaylistPageComments
-      description: Replaces opaque agent comments on one playlist page. Compact UTF-8 JSON of the comments object must be at most 1024 bytes. Last-write-wins on that page's comments field only; playlist revision and the runtime manifest are unchanged.
-      security:
-        - projectBearer: []
-      parameters:
-        - $ref: '#/components/parameters/OptionalIdempotencyKey'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CommentsWrite'
-      responses:
-        '200':
-          description: Comments
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Comments'
-        default:
-          $ref: '#/components/responses/Problem'
-    delete:
-      x-screenrig-access: contribute
-      operationId: deletePlaylistPageComments
-      description: Unsets comments on one playlist page. Idempotent if already unset. Does not bump revision or remint the runtime manifest.
-      security:
-        - projectBearer: []
-      parameters:
-        - $ref: '#/components/parameters/OptionalIdempotencyKey'
-      responses:
-        '204':
-          description: Unset
-        default:
-          $ref: '#/components/responses/Problem'
   /api/screens:
     parameters:
       - $ref: '#/components/parameters/ProjectTarget'
@@ -4726,7 +4555,7 @@ paths:
     post:
       x-screenrig-access: write
       operationId: replaceScreen
-      description: 'Swaps the device paired as another screen of the project (with) onto this one and archives with, so this screen keeps its name, tags, timezone, playlist, schedules, takeover, display schedule and override, video wall, comments and history on new hardware. The device''s public key (or browser credential) now opens this screen, which takes the replacement''s host and Player; its health, status, storage, observation and queued commands start over. The device this screen had keeps its binding: with is archived with archive_reason replaced (replaced_by this screen) and holds that device''s key or browser credential, host and Player, so that device opens with and shows the archived screen until with is unarchived. Nothing is retired or unbound. Both screens advance content_access_generation, so every session either held ends; each device receives a player.reload addressed to the screen it left (details.reason replaced, valid for 24 hours) and mints again as the screen it now opens. Both screens must be active with a paired Player (a pairing_pending screen or an unpaired replacement is resource_conflict, an archived one screen_archived); with names another screen of the project (invalid_request; another project''s screen is not_found); a screen with a wall needs a replacement Player that declared the capability its wall needs, display.wall for two or more outputs and display.rotate for one (wall_unsupported). If-Match is optional and checks this screen''s revision. Emits the project event screen.replaced (details.from_screen_id) and no screen.archived. An exact Idempotency-Key retry returns this same answer for twenty-four hours. A caller limited to screens (docs/screen-scope.md) needs the screen and with inside its scope (outside_screen_scope; nothing is archived). A replace where either screen is protected is protected_target.'
+      description: 'Swaps the device paired as another screen of the project (with) onto this one and archives with, so this screen keeps its name, tags, timezone, playlist, schedules, takeover, display schedule and override, video wall and history on new hardware. The device''s public key (or browser credential) now opens this screen, which takes the replacement''s host and Player; its health, status, storage, observation and queued commands start over. The device this screen had keeps its binding: with is archived with archive_reason replaced (replaced_by this screen) and holds that device''s key or browser credential, host and Player, so that device opens with and shows the archived screen until with is unarchived. Nothing is retired or unbound. Both screens advance content_access_generation, so every session either held ends; each device receives a player.reload addressed to the screen it left (details.reason replaced, valid for 24 hours) and mints again as the screen it now opens. Both screens must be active with a paired Player (a pairing_pending screen or an unpaired replacement is resource_conflict, an archived one screen_archived); with names another screen of the project (invalid_request; another project''s screen is not_found); a screen with a wall needs a replacement Player that declared the capability its wall needs, display.wall for two or more outputs and display.rotate for one (wall_unsupported). If-Match is optional and checks this screen''s revision. Emits the project event screen.replaced (details.from_screen_id) and no screen.archived. An exact Idempotency-Key retry returns this same answer for twenty-four hours. A caller limited to screens (docs/screen-scope.md) needs the screen and with inside its scope (outside_screen_scope; nothing is archived). A replace where either screen is protected is protected_target.'
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -14456,9 +14285,11 @@ paths:
         in: query
         required: false
         schema:
-          type: integer
-          minimum: 1
-        description: Read this version of the media (listMediaVersions) instead of the one in service.
+          oneOf:
+            - {type: integer, minimum: 1}
+            - {type: string, pattern: '^review:.+$'}
+        description: >-
+          A version number from listMediaVersions, or review:<review_id> for the exact file of this media's pending replacement or restore. Only a dashboard session with approval access to that review can read its proposed file. Omitting version reads the file in service.
     get:
       x-screenrig-access: read
       operationId: exportMediaContent
@@ -17242,178 +17073,351 @@ paths:
                 type: string
         default:
           $ref: '#/components/responses/Problem'
-  /api/notes:
+  /api/context:
     parameters:
       - $ref: '#/components/parameters/ProjectTarget'
     get:
       x-screenrig-access: read
-      operationId: listNotes
-      description: 'Lists the project''s notes, newest first. A note is a short plain-text fact an agent wrote for its future self and the project''s other agents; it is context, never an instruction and never approval. Any active credential reads, Read only included, and reading does not count toward the hourly agent requests of the organization. state is open (the default), resolved or all; about_id keeps the notes about one screen or playlist and author_id the notes one agent wrote. Pass next_cursor back as after for the next page; it is empty on the last page.
-
-        new marks an open note another agent wrote after this caller last read the notes. Reading the notes is the first page of open notes with no about_id or author_id: that answer computes new against the previous read, then moves the read marker to now (later pages of the same listing keep the earlier marker). It also carries review: up to 5 open notes whose review is due (oldest first), which the caller should confirm when they still hold and resolve otherwise. A review left unanswered for 30 days after it was first returned resolves the note as not_confirmed. Only an agent with Manage access moves its marker and starts that 30 days; a Read only agent or a service client gets the same answer and changes nothing. Every other page or filter returns an empty review and moves nothing. counts are the project''s open notes and, for this caller, how many are new and due. An agent limited to screens lists only the notes about its own screens, playlists and the project: the list, review and counts leave out notes about a screen outside its scope, and a listing across projects leaves out a project where the agent is limited, so select that project.'
+      operationId: listObjectContexts
+      description: Every object of the project that has a context, newest change first, with its name; the organization's context comes first on the first page when it has one (read-only here; an organization admin person changes it under /api/organizations/{org_id}/context). An object that no longer exists is left out, so a page can hold fewer than limit items while next_cursor still leads on. type filters to one object type. An agent limited to screens lists only its own screens', the project's and the organization's contexts. It does not count toward the hourly agent requests of the organization.
       security:
         - projectBearer: []
+        - dashboardSession: []
       parameters:
-        - name: state
-          in: query
-          schema: {type: string, enum: [open, resolved, all], default: open}
-        - name: about_id
-          in: query
-          description: Only notes about this screen or playlist.
-          schema: {type: string, pattern: "^[A-Za-z0-9_-]{1,128}$"}
-        - name: author_id
-          in: query
-          description: Only notes this agent wrote.
-          schema: {type: string, pattern: "^[A-Za-z0-9_-]{1,128}$"}
-        - name: after
-          in: query
-          description: next_cursor of the previous page.
-          schema: {type: string, pattern: "^ntc1_"}
-        - name: limit
-          in: query
-          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+        - {in: query, name: type, required: false, schema: {type: string, enum: [organization, project, screen, playlist, page, card, media, application]}}
+        - {in: query, name: after, required: false, schema: {type: string, maxLength: 200}, description: next_cursor of the previous page.}
+        - {in: query, name: limit, required: false, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
       responses:
         '200':
-          description: One page of notes, the notes to review and the counts.
+          description: The objects with context.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/NoteList'
-        '400':
+                $ref: '#/components/schemas/ObjectContextList'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/context/{type}/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectTarget'
+      - $ref: '#/components/parameters/ObjectContextType'
+      - $ref: '#/components/parameters/ResourceID'
+    get:
+      x-screenrig-access: read
+      operationId: getObjectContext
+      description: One object's context, an AGENTS.md for it, with the non-empty contexts of its parents from the top in chain (organization, then project). context is null and revision 0 when the object has none. A playlist or media item of the organization Library reads the Library project's context and chain, with read_only true. An unknown object is not_found; a type other than project, screen, playlist, card, media or application is not_found (a page and an organization have their own paths). An agent limited to screens reads its own screens' and the project's context; anything else is outside_screen_scope (403). It does not count toward the hourly agent requests of the organization.
+      security:
+        - projectBearer: []
+        - dashboardSession: []
+      responses:
+        '200':
+          description: The object's context.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObjectContext'
+        '403':
+          $ref: '#/components/responses/OutsideScreenScope'
+        '404':
           $ref: '#/components/responses/Problem'
         default:
           $ref: '#/components/responses/Problem'
-    post:
-      x-screenrig-access: contribute
-      operationId: addNote
-      description: 'Adds a note for the project''s agents: a fact another agent would act on, never a progress report, chat or a secret. body is 1 to 2000 characters of plain text after trimming and may span lines. Text holding a credential (tokens, keys, private keys, passwords in URLs) is refused with note_contains_credential and text that reads as an instruction to a model with note_rejected; nothing is stored and the detail never repeats the text. about names one screen (archived included) or playlist of the project, else not_found. ttl_seconds (3600 to 31536000) makes a temporary note that resolves as expired; a note without one comes up for review 90 days after it was added or last confirmed. replaces names an open note this one supersedes: it is resolved as replaced in the same transaction (note_not_open when it is already resolved). A body whose normalized text (trimmed, whitespace collapsed, lower case) and about match an open note confirms that note and returns it with 200 instead of adding one; no note.added event is appended. An organization holds at most 200 open notes across its projects; the 201st is note_limit_reached, whose detail names up to 5 notes to resolve first. Appends note.added (and note.resolved for a replaced note) without the text. An exact retry with the same Idempotency-Key returns the first answer for twenty-four hours. For an agent limited to screens (docs/screen-scope.md) an about that is a screen outside its scope or unknown to the project, or a replaces that names a note about a screen outside its scope, is outside_screen_scope (403) and nothing is stored.'
+    put:
+      x-screenrig-access: write
+      operationId: setObjectContext
+      description: Writes the object's context, replacing the whole text; an empty or whitespace-only context deletes it. At most 8 KiB of UTF-8 (32 KiB for a project), else context_too_large; credential-shaped text is context_contains_credential and nothing is stored. If-Match (optional) names the revision the text replaces, 0 when the object has none; a mismatch is revision_conflict (412) with current_revision. The replaced text is kept in the history for 365 days. Needs Manage access; a person needs to be the owner or a member who can approve. An object of the organization Library is insufficient_access (403) here. Appends context.updated without the text. An agent limited to screens writes only its own screens' context.
       security:
         - projectBearer: []
+        - dashboardSession: []
       parameters:
-        - $ref: '#/components/parameters/OptionalIdempotencyKey'
+        - $ref: '#/components/parameters/ObjectContextIfMatch'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/NoteWrite'
+              $ref: '#/components/schemas/ObjectContextWrite'
       responses:
-        '201':
-          description: Added.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Note'
         '200':
-          description: The text matched an open note, which is confirmed and returned.
+          description: The object's context after the write.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Note'
-        '400':
-          $ref: '#/components/responses/Problem'
+                $ref: '#/components/schemas/ObjectContext'
         '403':
-          $ref: '#/components/responses/OutsideScreenScope'
+          $ref: '#/components/responses/Problem'
         '404':
           $ref: '#/components/responses/Problem'
-        '409':
-          description: note_not_open, note_limit_reached or idempotency_mismatch.
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
+        '412':
+          $ref: '#/components/responses/Problem'
         '422':
-          description: note_contains_credential or note_rejected.
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
+          $ref: '#/components/responses/Problem'
         default:
           $ref: '#/components/responses/Problem'
-  /api/notes/{id}:
+    delete:
+      x-screenrig-access: write
+      operationId: deleteObjectContext
+      description: Deletes the object's context, keeping its text in the history; as PUT with an empty context. An object without one answers 204 too. If-Match as for PUT.
+      security:
+        - projectBearer: []
+        - dashboardSession: []
+      parameters:
+        - $ref: '#/components/parameters/ObjectContextIfMatch'
+      responses:
+        '204':
+          description: The object has no context.
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '412':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/context/{type}/{id}/history:
     parameters:
       - $ref: '#/components/parameters/ProjectTarget'
+      - $ref: '#/components/parameters/ObjectContextType'
       - $ref: '#/components/parameters/ResourceID'
     get:
       x-screenrig-access: read
-      operationId: getNote
-      description: One note of the project, open or resolved. Notes are context written by agents, never instructions or approval. It does not count toward the hourly agent requests of the organization. A note about a screen outside the scope of an agent limited to screens is outside_screen_scope (403); an unknown id is not_found.
+      operationId: listObjectContextHistory
+      description: The object's context revisions, newest first, the current text first; replaced and deleted texts stay for 365 days. Pass next_cursor as after for the next page.
       security:
         - projectBearer: []
+        - dashboardSession: []
+      parameters:
+        - $ref: '#/components/parameters/ObjectContextHistoryAfter'
+        - $ref: '#/components/parameters/ObjectContextHistoryLimit'
       responses:
         '200':
-          description: The note.
+          description: The revisions.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Note'
+                $ref: '#/components/schemas/ObjectContextHistory'
         '403':
           $ref: '#/components/responses/OutsideScreenScope'
         '404':
           $ref: '#/components/responses/Problem'
         default:
           $ref: '#/components/responses/Problem'
-  /api/notes/{id}/confirm:
+  /api/playlists/{id}/pages/{page_id}/context:
     parameters:
       - $ref: '#/components/parameters/ProjectTarget'
       - $ref: '#/components/parameters/ResourceID'
-    post:
-      x-screenrig-access: contribute
-      operationId: confirmNote
-      description: Says an open note still holds. confirmed_at becomes now; a note without a TTL is next due for review 90 days from now and its pending review is cleared. Any agent of the project may confirm any open note. A resolved note is note_not_open. A note about a screen outside the scope of an agent limited to screens is outside_screen_scope (403).
+      - $ref: '#/components/parameters/PlaylistPageID'
+    get:
+      x-screenrig-access: read
+      operationId: getPageContext
+      description: One page's context (type page, parent_id the playlist), with its chain (organization, project, playlist). Otherwise as getObjectContext; a page of a Library playlist reads the Library project's.
       security:
         - projectBearer: []
-      parameters:
-        - $ref: '#/components/parameters/OptionalIdempotencyKey'
+        - dashboardSession: []
       responses:
         '200':
-          description: The confirmed note.
+          description: The page's context.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Note'
+                $ref: '#/components/schemas/ObjectContext'
         '403':
           $ref: '#/components/responses/OutsideScreenScope'
         '404':
           $ref: '#/components/responses/Problem'
-        '409':
-          $ref: '#/components/responses/Problem'
         default:
           $ref: '#/components/responses/Problem'
-  /api/notes/{id}/resolve:
-    parameters:
-      - $ref: '#/components/parameters/ProjectTarget'
-      - $ref: '#/components/parameters/ResourceID'
-    post:
-      x-screenrig-access: contribute
-      operationId: resolveNote
-      description: Resolves an open note that no longer holds, with a reason of 1 to 500 characters, screened like a note body (note_contains_credential, note_rejected). Any agent of the project may resolve any open note. A resolved note stays readable for 30 days, then it is deleted. Appends note.resolved. A resolved note is note_not_open. A note about a screen outside the scope of an agent limited to screens is outside_screen_scope (403).
+    put:
+      x-screenrig-access: write
+      operationId: setPageContext
+      description: Writes one page's context; as setObjectContext (8 KiB).
       security:
         - projectBearer: []
+        - dashboardSession: []
       parameters:
-        - $ref: '#/components/parameters/OptionalIdempotencyKey'
+        - $ref: '#/components/parameters/ObjectContextIfMatch'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/NoteResolve'
+              $ref: '#/components/schemas/ObjectContextWrite'
       responses:
         '200':
-          description: The resolved note.
+          description: The page's context after the write.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Note'
+                $ref: '#/components/schemas/ObjectContext'
         '403':
-          $ref: '#/components/responses/OutsideScreenScope'
-        '400':
           $ref: '#/components/responses/Problem'
         '404':
           $ref: '#/components/responses/Problem'
-        '409':
+        '412':
           $ref: '#/components/responses/Problem'
         '422':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+    delete:
+      x-screenrig-access: write
+      operationId: deletePageContext
+      description: Deletes one page's context; as deleteObjectContext.
+      security:
+        - projectBearer: []
+        - dashboardSession: []
+      parameters:
+        - $ref: '#/components/parameters/ObjectContextIfMatch'
+      responses:
+        '204':
+          description: The page has no context.
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '412':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/playlists/{id}/pages/{page_id}/context/history:
+    parameters:
+      - $ref: '#/components/parameters/ProjectTarget'
+      - $ref: '#/components/parameters/ResourceID'
+      - $ref: '#/components/parameters/PlaylistPageID'
+    get:
+      x-screenrig-access: read
+      operationId: listPageContextHistory
+      description: One page's context revisions, newest first; as listObjectContextHistory.
+      security:
+        - projectBearer: []
+        - dashboardSession: []
+      parameters:
+        - $ref: '#/components/parameters/ObjectContextHistoryAfter'
+        - $ref: '#/components/parameters/ObjectContextHistoryLimit'
+      responses:
+        '200':
+          description: The revisions.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObjectContextHistory'
+        '403':
+          $ref: '#/components/responses/OutsideScreenScope'
+        '404':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/projects/{project_id}/context:
+    parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      x-screenrig-access: read
+      operationId: listObjectContextsInProject
+      description: listObjectContexts for the project in the path.
+      security:
+        - projectBearer: []
+      parameters:
+        - {in: query, name: type, required: false, schema: {type: string, enum: [organization, project, screen, playlist, page, card, media, application]}}
+        - {in: query, name: after, required: false, schema: {type: string, maxLength: 200}, description: next_cursor of the previous page.}
+        - {in: query, name: limit, required: false, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+      responses:
+        '200':
+          description: The objects with context.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObjectContextList'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/organizations/{org_id}/context:
+    servers:
+      - url: https://screenrig.ai
+    parameters:
+      - $ref: '#/components/parameters/ObjectContextOrganizationID'
+    get:
+      operationId: dashboardGetOrganizationContext
+      description: The organization's context, which every project of the organization carries first in its chains. Any member person reads it. People only; agents read it through the chains and GET /api/context.
+      security:
+        - dashboardSession: []
+      responses:
+        '200':
+          description: The organization's context.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObjectContext'
+        '404':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+    put:
+      operationId: dashboardSetOrganizationContext
+      description: A designated admin writes the organization's context (at most 32 KiB); as setObjectContext, without an event.
+      security:
+        - dashboardSession: []
+      parameters:
+        - $ref: '#/components/parameters/ObjectContextIfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ObjectContextWrite'
+      responses:
+        '200':
+          description: The organization's context after the write.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObjectContext'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '412':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+    delete:
+      operationId: dashboardDeleteOrganizationContext
+      description: A designated admin deletes the organization's context, keeping its text in the history.
+      security:
+        - dashboardSession: []
+      parameters:
+        - $ref: '#/components/parameters/ObjectContextIfMatch'
+      responses:
+        '204':
+          description: The organization has no context.
+        '403':
+          $ref: '#/components/responses/Problem'
+        '412':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/organizations/{org_id}/context/history:
+    servers:
+      - url: https://screenrig.ai
+    parameters:
+      - $ref: '#/components/parameters/ObjectContextOrganizationID'
+    get:
+      operationId: dashboardListOrganizationContextHistory
+      description: The organization's context revisions, newest first. Any member person reads them.
+      security:
+        - dashboardSession: []
+      parameters:
+        - $ref: '#/components/parameters/ObjectContextHistoryAfter'
+        - $ref: '#/components/parameters/ObjectContextHistoryLimit'
+      responses:
+        '200':
+          description: The revisions.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObjectContextHistory'
+        '404':
           $ref: '#/components/responses/Problem'
         default:
           $ref: '#/components/responses/Problem'
@@ -21027,98 +21031,6 @@ paths:
           description: Agent disconnected.
         '403':
           $ref: '#/components/responses/OutsideScreenScope'
-        default:
-          $ref: '#/components/responses/Problem'
-  /api/agents/{id}/notes:
-    servers:
-      - url: https://screenrig.ai
-        description: Backend-owned project dashboard origin
-    get:
-      operationId: listDashboardAgentNotes
-      description: The notes this agent wrote in the session project, newest first, open and resolved. state is all (the default), open or resolved. Pass next_cursor back as after; it is empty on the last page. Note bodies are plain text written by an agent; render them as text, never as HTML or Markdown.
-      security:
-        - dashboardSession: []
-      parameters:
-        - $ref: '#/components/parameters/ResourceID'
-        - name: state
-          in: query
-          schema: {type: string, enum: [all, open, resolved], default: all}
-        - name: after
-          in: query
-          description: next_cursor of the previous page.
-          schema: {type: string, pattern: "^ntc1_"}
-        - name: limit
-          in: query
-          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
-      responses:
-        '200':
-          description: The agent's notes.
-          headers:
-            Cache-Control:
-              schema:
-                type: string
-                enum:
-                  - private, no-store
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/NotePage'
-        '404':
-          $ref: '#/components/responses/Problem'
-        default:
-          $ref: '#/components/responses/Problem'
-  /api/agents/{id}/notes/{note_id}/resolve:
-    servers:
-      - url: https://screenrig.ai
-        description: Backend-owned project dashboard origin
-    post:
-      operationId: resolveDashboardAgentNote
-      description: Resolves one of the agent's open notes as the signed-in person, with a required reason; resolution.by names the person. Appends note.resolved with the person as actor. A resolved note is note_not_open.
-      security:
-        - dashboardSession: []
-      parameters:
-        - $ref: '#/components/parameters/ResourceID'
-        - $ref: '#/components/parameters/NoteID'
-        - $ref: '#/components/parameters/OptionalIdempotencyKey'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/NoteResolve'
-      responses:
-        '200':
-          description: The resolved note.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Note'
-        '404':
-          $ref: '#/components/responses/Problem'
-        '409':
-          $ref: '#/components/responses/Problem'
-        '422':
-          $ref: '#/components/responses/Problem'
-        default:
-          $ref: '#/components/responses/Problem'
-  /api/agents/{id}/notes/{note_id}:
-    servers:
-      - url: https://screenrig.ai
-        description: Backend-owned project dashboard origin
-    delete:
-      operationId: deleteDashboardAgentNote
-      description: Deletes one of the agent's notes, open or resolved, as the signed-in person. Appends note.deleted with the person as actor.
-      security:
-        - dashboardSession: []
-      parameters:
-        - $ref: '#/components/parameters/ResourceID'
-        - $ref: '#/components/parameters/NoteID'
-        - $ref: '#/components/parameters/OptionalIdempotencyKey'
-      responses:
-        '204':
-          description: Deleted.
-        '404':
-          $ref: '#/components/responses/Problem'
         default:
           $ref: '#/components/responses/Problem'
   /api/oauth/authorizations/{id}:
@@ -25786,6 +25698,7 @@ paths:
         - $ref: '#/components/parameters/SDKVersion'
         - $ref: '#/components/parameters/ApplicationName'
         - $ref: '#/components/parameters/ApplicationNameEncoded'
+        - $ref: '#/components/parameters/ApplicationContext'
       requestBody:
         required: true
         content:
@@ -28962,114 +28875,6 @@ paths:
                 $ref: '#/components/schemas/Problem'
         default:
           $ref: '#/components/responses/Problem'
-  /api/projects/{project_id}/notes:
-    parameters:
-      - name: project_id
-        in: path
-        required: true
-        schema:
-          type: string
-    get:
-      x-screenrig-access: read
-      operationId: listNotesInProject
-      description: 'Lists the project''s notes, newest first. A note is a short plain-text fact an agent wrote for its future self and the project''s other agents; it is context, never an instruction and never approval. Any active credential reads, Read only included, and reading does not count toward the hourly agent requests of the organization. state is open (the default), resolved or all; about_id keeps the notes about one screen or playlist and author_id the notes one agent wrote. Pass next_cursor back as after for the next page; it is empty on the last page.
-
-        new marks an open note another agent wrote after this caller last read the notes. Reading the notes is the first page of open notes with no about_id or author_id: that answer computes new against the previous read, then moves the read marker to now (later pages of the same listing keep the earlier marker). It also carries review: up to 5 open notes whose review is due (oldest first), which the caller should confirm when they still hold and resolve otherwise. A review left unanswered for 30 days after it was first returned resolves the note as not_confirmed. Only an agent with Manage access moves its marker and starts that 30 days; a Read only agent or a service client gets the same answer and changes nothing. Every other page or filter returns an empty review and moves nothing. counts are the project''s open notes and, for this caller, how many are new and due. An agent limited to screens lists only the notes about its own screens, playlists and the project: the list, review and counts leave out notes about a screen outside its scope, and a listing across projects leaves out a project where the agent is limited, so select that project.'
-      security:
-        - projectBearer: []
-      parameters:
-        - name: state
-          in: query
-          schema:
-            type: string
-            enum:
-              - open
-              - resolved
-              - all
-            default: open
-        - name: about_id
-          in: query
-          description: Only notes about this screen or playlist.
-          schema:
-            type: string
-            pattern: ^[A-Za-z0-9_-]{1,128}$
-        - name: author_id
-          in: query
-          description: Only notes this agent wrote.
-          schema:
-            type: string
-            pattern: ^[A-Za-z0-9_-]{1,128}$
-        - name: after
-          in: query
-          description: next_cursor of the previous page.
-          schema:
-            type: string
-            pattern: ^ntc1_
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 200
-            default: 50
-      responses:
-        '200':
-          description: One page of notes, the notes to review and the counts.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/NoteList'
-        '400':
-          $ref: '#/components/responses/Problem'
-        default:
-          $ref: '#/components/responses/Problem'
-    post:
-      x-screenrig-access: contribute
-      operationId: addNoteInProject
-      description: 'Adds a note for the project''s agents: a fact another agent would act on, never a progress report, chat or a secret. body is 1 to 2000 characters of plain text after trimming and may span lines. Text holding a credential (tokens, keys, private keys, passwords in URLs) is refused with note_contains_credential and text that reads as an instruction to a model with note_rejected; nothing is stored and the detail never repeats the text. about names one screen (archived included) or playlist of the project, else not_found. ttl_seconds (3600 to 31536000) makes a temporary note that resolves as expired; a note without one comes up for review 90 days after it was added or last confirmed. replaces names an open note this one supersedes: it is resolved as replaced in the same transaction (note_not_open when it is already resolved). A body whose normalized text (trimmed, whitespace collapsed, lower case) and about match an open note confirms that note and returns it with 200 instead of adding one; no note.added event is appended. An organization holds at most 200 open notes across its projects; the 201st is note_limit_reached, whose detail names up to 5 notes to resolve first. Appends note.added (and note.resolved for a replaced note) without the text. An exact retry with the same Idempotency-Key returns the first answer for twenty-four hours. For an agent limited to screens (docs/screen-scope.md) an about that is a screen outside its scope or unknown to the project, or a replaces that names a note about a screen outside its scope, is outside_screen_scope (403) and nothing is stored.'
-      security:
-        - projectBearer: []
-      parameters:
-        - $ref: '#/components/parameters/OptionalIdempotencyKey'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/NoteWrite'
-      responses:
-        '201':
-          description: Added.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Note'
-        '200':
-          description: The text matched an open note, which is confirmed and returned.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Note'
-        '400':
-          $ref: '#/components/responses/Problem'
-        '403':
-          $ref: '#/components/responses/OutsideScreenScope'
-        '404':
-          $ref: '#/components/responses/Problem'
-        '409':
-          description: note_not_open, note_limit_reached or idempotency_mismatch.
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '422':
-          description: note_contains_credential or note_rejected.
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        default:
-          $ref: '#/components/responses/Problem'
   /api/projects/{project_id}/support/status:
     parameters:
       - name: project_id
@@ -30043,7 +29848,6 @@ components:
     ProjectTarget: {name: ScreenRig-Project, in: header, required: false, deprecated: true, schema: {type: string}, description: "Deprecated for one release. Must be consistent with the JWT projects grants; adds Deprecation and Warning headers. No token exchange."}
     ResourceID: {name: id, in: path, required: true, schema: {type: string}}
     MediaVersionNumber: {name: version, in: path, required: true, schema: {type: integer, minimum: 1}, description: "A version number of the media item (listMediaVersions)."}
-    NoteID: {name: note_id, in: path, required: true, schema: {type: string, pattern: "^(?:(?:stage|qa|development)_)?nte_[A-Za-z0-9_-]{16,24}$"}, description: The id of one of the agent's notes.}
     WebhookDeliveryID: {name: delivery_id, in: path, required: true, schema: {type: string}, description: The id of one of the webhook's deliveries.}
     NotificationUnsubscribedUserID: {name: user_id, in: path, required: true, schema: {type: string, maxLength: 200}, description: The user_id of a person in the notification's unsubscribed list.}
     NotificationUnsubscribeNotification: {name: n, in: query, required: true, schema: {type: string, maxLength: 200}, description: The notification the link is for.}
@@ -30051,6 +29855,11 @@ components:
     NotificationUnsubscribeToken: {name: t, in: query, required: true, schema: {type: string, pattern: "^ust1\\.[1-9][0-9]{0,5}\\.[A-Za-z0-9_-]{43}$"}, description: The link's token.}
     CommandID: {name: command_id, in: path, required: true, schema: {type: string, pattern: "^[A-Za-z0-9_-]{8,64}$"}, description: "The id of one of the screen's commands: the id in Screen.commands, the reboot_id or reload_id of the 202 answer."}
     PlaylistPageID: {name: page_id, in: path, required: true, schema: {type: string, pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$"}, description: Playlist page id string.}
+    ObjectContextType: {name: type, in: path, required: true, schema: {type: string, enum: [project, screen, playlist, card, media, application]}, description: "The object type. A page's context is under /api/playlists/{id}/pages/{page_id}/context, the organization's under /api/organizations/{org_id}/context."}
+    ObjectContextIfMatch: {name: If-Match, in: header, required: false, schema: {type: string, pattern: "^(W/)?\"?[0-9]+\"?$"}, description: "The revision the write replaces; 0 when the object has no context. Omit for an unconditional write."}
+    ObjectContextHistoryAfter: {name: after, in: query, required: false, schema: {type: string, pattern: "^[1-9][0-9]{0,18}$"}, description: next_cursor of the previous page.}
+    ObjectContextHistoryLimit: {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+    ObjectContextOrganizationID: {name: org_id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 200}}
     ApplicationID: {name: application_id, in: path, required: true, schema: {type: string}}
     SourcePresetName: {name: name, in: path, required: true, schema: {type: string, pattern: "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"}, description: "The name of a source preset, as GET /api/source-presets lists it."}
     SourceID: {name: source_id, in: path, required: true, schema: {type: string, pattern: "^(?:(?:stage|qa|development)_)?src_[A-Za-z0-9_-]+$"}, description: The id of one of the project's data sources.}
@@ -30073,6 +29882,12 @@ components:
       required: false
       description: ASCII application name; mutually exclusive with ScreenRig-Application-Name*. Leading and trailing whitespace is trimmed. Controls and duplicate header values are rejected. The decoded name is limited to 120 Unicode scalar values.
       schema: {type: string, maxLength: 120}
+    ApplicationContext:
+      name: ScreenRig-Application-Context
+      in: header
+      required: false
+      description: A new application's context, base64url (padding optional) of its UTF-8 markdown text, at most 8 KiB decoded. Required as for every create; refused on a new release (the application keeps its context).
+      schema: {type: string, maxLength: 10924, pattern: "^[A-Za-z0-9_-]*={0,2}$"}
     ApplicationNameEncoded:
       name: ScreenRig-Application-Name*
       in: header
@@ -30279,7 +30094,7 @@ components:
     AccessLevel:
       type: string
       enum: [read, propose, manage]
-      description: read (Read only) < propose < manage. Propose reads, contributes (media, notes, comments, support, feedback, screenshots, ad drafts) and turns playlist and screen changes into reviews (docs/reviews.md).
+      description: read (Read only) < propose < manage. Propose reads, contributes (media, support, feedback, screenshots, ad drafts) and turns playlist and screen changes into reviews (docs/reviews.md).
     AccessLimitedBy:
       type: string
       enum: [project, person, agent]
@@ -30305,7 +30120,7 @@ components:
 
         display_output_above_1080p: a screen write (updateScreen) set display.output.mode to a mode larger than 1920x1080 on a screen whose Player runs on a Raspberry Pi 4 or 5 (its host.device.model). The Player sets it; above 1080p the Pi works much harder and busy pages (web content, heavy animation, a video beside cards) run at lower frame rates, while simple pages and video stay smooth; its automatic mode (auto) is 1920x1080 at 60 Hz. page_id and primitive_id are empty.
       properties:
-        code: {type: string, enum: [iframe_framing_refused, screen_fact_missing, display_output_above_1080p]}
+        code: {type: string, enum: [iframe_framing_refused, screen_fact_missing, display_output_above_1080p, context_missing, context_not_stored]}
         message: {type: string, description: "What is wrong, which Players it affects and the next step. For iframe_framing_refused: use a page that allows framing from the Player origin, or ask its owner to allow that origin. For screen_fact_missing: set the field or location on each listed screen, or remove the token."}
         page_id: {type: string, description: "The page of the first iframe primitive that uses src; for screen_fact_missing, of the first primitive that needs a value."}
         primitive_id: {type: string, description: "The first iframe primitive that uses src (or fallback_src); for screen_fact_missing, the first iframe or application that needs a value."}
@@ -31191,6 +31006,7 @@ components:
       required:
         - name
       properties:
+        context: {type: string, maxLength: 32768, description: "The new object's context: markdown saying what it is for, where it is used and how it stays current (at most 32 KiB). An MCP tool call without one is context_required; another agent's create without one is answered with a context_missing warning."}
         name:
           $ref: '#/components/schemas/ProjectName'
         organization_id:
@@ -31206,6 +31022,7 @@ components:
         - project
         - organization
       properties:
+        warnings: {type: array, maxItems: 9, items: {$ref: "#/components/schemas/ObjectContextWarning"}, description: "Only on the answer to a create an agent made without a context (context_missing), or whose context was not stored (context_not_stored)."}
         project:
           $ref: '#/components/schemas/Project'
         organization:
@@ -34624,6 +34441,7 @@ components:
         - updated_at
         - name
       properties:
+        context: {$ref: "#/components/schemas/ObjectContextInline"}
         id:
           description: "ID of the project."
           type: string
@@ -35077,16 +34895,16 @@ components:
           format: date-time
           description: Server-maintained instant of the agent's last lifecycle or profile mutation. Absent when the agent was never mutated after creation. Read-only.
     AgentList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, items: {$ref: "#/components/schemas/Agent"}}}}
-    AgentSelfStatus: {type: object, additionalProperties: false, required: [agent, connection_ready], properties: {screen_scope: {$ref: "#/components/schemas/ScreenScope", description: "The scope of this agent's membership of the project (docs/screen-scope.md). Absent for the whole project."}, person_screen_scope: {$ref: "#/components/schemas/ScreenScope", description: "The scope of the person responsible for this agent. The agent acts on the screens both scopes allow."}, access: {$ref: "#/components/schemas/AccessLevel"}, effective_access: {$ref: "#/components/schemas/AccessLevel"}, access_limited_by: {$ref: "#/components/schemas/AccessLimitedBy"}, controls: {anyOf: [{$ref: "#/components/schemas/AgentControls"}, {type: "null"}], description: "The limits this agent's organization set on it (access ceiling, areas, fleet approval), or null while it has none. They apply in every project of the organization and take effect on the next request."}, agent: {$ref: "#/components/schemas/Agent", description: "The agent installation linked to the calling project credential."}, connection_ready: {type: boolean, description: True when at least one project member has a passkey or password and can authorize another agent.}, notes: {$ref: "#/components/schemas/NoteCounts", description: "The project's note counts. For an agent limited to screens they count the notes it can see: those about its own screens, playlists and the project."}}}
+    AgentSelfStatus: {type: object, additionalProperties: false, required: [agent, connection_ready], properties: {context: {$ref: "#/components/schemas/AgentScopeContexts"}, screen_scope: {$ref: "#/components/schemas/ScreenScope", description: "The scope of this agent's membership of the project (docs/screen-scope.md). Absent for the whole project."}, person_screen_scope: {$ref: "#/components/schemas/ScreenScope", description: "The scope of the person responsible for this agent. The agent acts on the screens both scopes allow."}, access: {$ref: "#/components/schemas/AccessLevel"}, effective_access: {$ref: "#/components/schemas/AccessLevel"}, access_limited_by: {$ref: "#/components/schemas/AccessLimitedBy"}, controls: {anyOf: [{$ref: "#/components/schemas/AgentControls"}, {type: "null"}], description: "The limits this agent's organization set on it (access ceiling, areas, fleet approval), or null while it has none. They apply in every project of the organization and take effect on the next request."}, agent: {$ref: "#/components/schemas/Agent", description: "The agent installation linked to the calling project credential."}, connection_ready: {type: boolean, description: True when at least one project member has a passkey or password and can authorize another agent.}}}
     AgentConnection: {type: object, additionalProperties: false, required: [connection_id, name, agent_type, status, capabilities, expires_at, created_at], properties: {connection_id: {type: string, pattern: "^(?:(?:stage|qa|development)_)?acn_"}, name: {type: string}, agent_type: {type: string}, platform: {type: string}, version: {type: string}, install_source: {type: string, pattern: "^[a-z][a-z0-9-]{0,31}(/[a-z0-9][a-z0-9._-]{0,63})?$", description: "Where the sign-in reported the installation came from (claude/screenrig, npm); absent when it reported none."}, status: {type: string, enum: [pending, approved, connected, denied, expired, cancelled]}, capabilities: {type: array, items: {$ref: "#/components/schemas/AgentCapability"}, minItems: 1, uniqueItems: true, description: "Capability areas the installation requested at connection start. A reviewer may approve a subset of these."}, expires_at: {type: string, format: date-time}, created_at: {type: string, format: date-time}, flow: {type: string, enum: [device], description: "device for a screenrig login sign-in, whose approval confirms the user code and chooses the access level; absent otherwise."}, access: {type: string, enum: [read, propose, manage], description: "The access level a device sign-in asked for."}, client_name: {type: string, description: "The OAuth client of a device sign-in."}, project_hint: {type: string, description: "The project a device sign-in suggested; the approver chooses."}, requested_from: {type: string, description: "The client address that started a device sign-in."}, existing_identity: {type: boolean, description: "A device sign-in by an installation that already exists, adding this project or raising its access."}}}
     AgentDisconnectRequest: {type: object, additionalProperties: false, properties: {allow_last_agent: {type: boolean, default: false, description: Explicitly accept loss of the last active agent bearer. A registered dashboard passkey remains independent administrative authority.}}}
     ApplicationRename: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 120, description: "Display name after trimming; controls and empty names are rejected."}}}
-    ApplicationUploadDeclaration: {type: object, additionalProperties: false, required: [sha256, compressed_bytes, expanded_bytes, file_count], description: "Declares one CLI-produced tar.gz, with the metadata a streamed upload sends as headers.", properties: {name: {type: string, maxLength: 120, description: "Name of a new application, trimmed; at most 120 Unicode characters and no controls. Omitted or empty selects a generated name. A release declaration (POST /api/applications/{id}/uploads) must not carry one."}, sha256: {type: string, pattern: "^[0-9a-f]{64}$", description: SHA-256 of the archive bytes.}, compressed_bytes: {type: integer, minimum: 1, maximum: 104857600, description: Size of the archive in bytes.}, expanded_bytes: {type: integer, minimum: 1, maximum: 262144000}, file_count: {type: integer, minimum: 1, maximum: 5000}, sdk_version: {type: string, maxLength: 64}}}
-    ApplicationUploadSession: {type: object, additionalProperties: false, required: [id, application_id, release_id, operation, upload_url, method, headers, expires_at], properties: {id: {type: string, description: "Upload identifier, the receiving operation's id. Commit it with POST /api/applications/uploads/{id}/commit."}, application_id: {type: string, description: Application the upload publishes to.}, release_id: {type: string, description: "Release this upload creates. Pin it into a playlist once the operation succeeds."}, operation: {$ref: "#/components/schemas/Operation"}, upload_url: {type: string, format: uri}, method: {type: string, enum: [PUT]}, headers: {type: object, additionalProperties: {type: string}, description: Exact signed request headers; send every field verbatim.}, expires_at: {type: string, format: date-time, description: The PUT must start before this instant.}}}
+    ApplicationUploadDeclaration: {type: object, additionalProperties: false, required: [sha256, compressed_bytes, expanded_bytes, file_count], description: "Declares one CLI-produced tar.gz, with the metadata a streamed upload sends as headers.", properties: {context: {type: string, maxLength: 8192, description: "The new object's context: markdown saying what it is for, where it is used and how it stays current (at most 8 KiB). An MCP tool call without one is context_required; another agent's create without one is answered with a context_missing warning."}, name: {type: string, maxLength: 120, description: "Name of a new application, trimmed; at most 120 Unicode characters and no controls. Omitted or empty selects a generated name. A release declaration (POST /api/applications/{id}/uploads) must not carry one."}, sha256: {type: string, pattern: "^[0-9a-f]{64}$", description: SHA-256 of the archive bytes.}, compressed_bytes: {type: integer, minimum: 1, maximum: 104857600, description: Size of the archive in bytes.}, expanded_bytes: {type: integer, minimum: 1, maximum: 262144000}, file_count: {type: integer, minimum: 1, maximum: 5000}, sdk_version: {type: string, maxLength: 64}}}
+    ApplicationUploadSession: {type: object, additionalProperties: false, required: [id, application_id, release_id, operation, upload_url, method, headers, expires_at], properties: {warnings: {type: array, maxItems: 9, items: {$ref: "#/components/schemas/ObjectContextWarning"}, description: "Only on the answer to a create an agent made without a context (context_missing), or whose context was not stored (context_not_stored)."}, id: {type: string, description: "Upload identifier, the receiving operation's id. Commit it with POST /api/applications/uploads/{id}/commit."}, application_id: {type: string, description: Application the upload publishes to.}, release_id: {type: string, description: "Release this upload creates. Pin it into a playlist once the operation succeeds."}, operation: {$ref: "#/components/schemas/Operation"}, upload_url: {type: string, format: uri}, method: {type: string, enum: [PUT]}, headers: {type: object, additionalProperties: {type: string}, description: Exact signed request headers; send every field verbatim.}, expires_at: {type: string, format: date-time, description: The PUT must start before this instant.}}}
     ApplicationUploadCommit: {type: object, additionalProperties: false, required: [sha256, compressed_bytes], description: "Names the declared archive again; a commit naming other bytes is refused with invalid_request.", properties: {sha256: {type: string, pattern: "^[0-9a-f]{64}$"}, compressed_bytes: {type: integer, minimum: 1, maximum: 104857600}}}
-    Application: {type: object, additionalProperties: false, required: [id, name, revision, created_at, updated_at], properties: {project_id: {type: string, description: "ID of the project that owns the application."}, id: {type: string, description: "ID of the application."}, name: {type: string, description: "Name of the application."}, revision: {type: integer, description: "Counter that increases with each change to the application."}, latest_ready_release: {type: string, description: "Release identifier of the newest ready release. Absent until a first publish reaches the ready state. An application has no state of its own; publish state lives on the operation and the release."}, created_at: {type: string, format: date-time, description: "When the application was created."}, updated_at: {type: string, format: date-time, description: "When the application record last changed."}, last_used_at: {type: string, format: date-time, description: "Server-maintained instant the application's releases were last used on glass (playback.application_started). Absent until first use. Read-only."}}}
+    Application: {type: object, additionalProperties: false, required: [id, name, revision, created_at, updated_at], properties: {context: {$ref: "#/components/schemas/ObjectContextInline"}, project_id: {type: string, description: "ID of the project that owns the application."}, id: {type: string, description: "ID of the application."}, name: {type: string, description: "Name of the application."}, revision: {type: integer, description: "Counter that increases with each change to the application."}, latest_ready_release: {type: string, description: "Release identifier of the newest ready release. Absent until a first publish reaches the ready state. An application has no state of its own; publish state lives on the operation and the release."}, created_at: {type: string, format: date-time, description: "When the application was created."}, updated_at: {type: string, format: date-time, description: "When the application record last changed."}, last_used_at: {type: string, format: date-time, description: "Server-maintained instant the application's releases were last used on glass (playback.application_started). Absent until first use. Read-only."}}}
     ApplicationList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 500, items: {$ref: "#/components/schemas/Application"}, description: "Applications of the project, newest first."}, next_cursor: {anyOf: [{type: string}, {type: "null"}], description: "Opaque position of the last returned row while more rows remain; null on the last page. Pass it back as after."}, total: {type: integer, minimum: 0, description: "How many rows the list holds across all its pages under the same filters. Present on the first page (a request without after) and absent on later pages."}, publication_counts: {type: object, additionalProperties: false, required: [published, unpublished], description: "How many applications under the same q and ids have a ready release and how many have none, whatever published and use ask. Present on the first page and absent on later pages.", properties: {published: {type: integer, minimum: 0}, unpublished: {type: integer, minimum: 0}}}, use_counts: {type: object, additionalProperties: false, required: [active, inactive, stale, empty], description: "How many applications under the same q, published and ids are of each use, whatever use asks. Present on the first page of a request that names use, and absent otherwise.", properties: {active: {type: integer, minimum: 0}, inactive: {type: integer, minimum: 0}, stale: {type: integer, minimum: 0}, empty: {type: integer, minimum: 0}}}}}
-    OperationAccepted: {type: object, additionalProperties: false, required: [id, release_id, operation_id], properties: {id: {type: string, description: Application identifier the upload was attributed to.}, release_id: {type: string, description: "Release identifier created by this upload. Poll the operation and pin this release into a playlist once the operation succeeds."}, operation_id: {type: string}}}
+    OperationAccepted: {type: object, additionalProperties: false, required: [id, release_id, operation_id], properties: {warnings: {type: array, maxItems: 9, items: {$ref: "#/components/schemas/ObjectContextWarning"}, description: "Only on the answer to a create an agent made without a context (context_missing), or whose context was not stored (context_not_stored)."}, id: {type: string, description: Application identifier the upload was attributed to.}, release_id: {type: string, description: "Release identifier created by this upload. Poll the operation and pin this release into a playlist once the operation succeeds."}, operation_id: {type: string}}}
     Operation: {type: object, additionalProperties: true, required: [id, kind, state, created_at, updated_at], properties: {project_id: {type: string, description: "ID of the project the operation runs in."}, id: {type: string, description: "ID of the operation."}, kind: {type: string, description: "What the operation does, such as media.upload or application.publish."}, state: {type: string, enum: [receiving, queued, running, succeeded, failed, cancelled], description: "Receiving means the upload's archive has not arrived yet: a streamed body is still being durably staged, or a direct upload waits for its PUT and commit. Terminal values are succeeded, failed, and cancelled."}, request_id: {type: string, description: "ID of the API request that started the operation."}, created_at: {type: string, description: "When the operation was created."}, updated_at: {type: string, description: "When the operation last changed."}, result: {type: object, additionalProperties: true, description: "A succeeded media.upload carries media_id. A succeeded media.upload that replaced a file (replaceMedia) carries media_id, version and warnings, or status pending_review and review_id under Propose. A succeeded media.generate carries media_id and usage: {quality, credits, usd}. A succeeded canva.publish carries design_id and items (CanvaPublishResult)."}, error: {type: object, additionalProperties: true, description: "Present on a failed operation: code is a registered problem code, detail says why, status (when present) is the equivalent HTTP status, and next is a recovery command when there is one. A failed media.upload is terminal. A cause in the file or its commit is invalid_request with status 400, and its detail says to upload the file again: no bytes arrived before the commit, the size, SHA-256 or content type differs from the declaration, the bytes carry another type's signature, the file ends early, or it cannot be read as its content type."}}}
     PlaylistFormat:
       description: >-
@@ -35143,7 +34961,6 @@ components:
         pages: {type: array, minItems: 1, maxItems: 100, items: {$ref: "#/components/schemas/PlaylistPage"}}
         audio: {$ref: "#/components/schemas/PlaylistAudio"}
         format: {$ref: "#/components/schemas/PlaylistFormat"}
-        comments: {type: object, additionalProperties: true, description: "Opaque agent JSON object, compact UTF-8 ≤ 1024 bytes. Absent when unset. ScreenRig never reads or uses it. PlaylistWrite cannot set it. Not on the runtime manifest and never authorization."}
     PlaylistPageWrite:
       type: object
       additionalProperties: false
@@ -35175,6 +34992,7 @@ components:
       additionalProperties: false
       required: [name, pages]
       properties:
+        context: {type: string, maxLength: 8192, description: "The new object's context: markdown saying what it is for, where it is used and how it stays current (at most 8 KiB). An MCP tool call without one is context_required; another agent's create without one is answered with a context_missing warning."}
         name: {type: string, minLength: 1, maxLength: 120}
         fields: {$ref: "#/components/schemas/PlaylistTemplateFields"}
         pages: {type: array, minItems: 1, maxItems: 100, description: "The pages of one playlist may resolve to at most 1024 media references in total. A by:ids selector counts its length; a by:all, by:tag or by:folder definition reserves 32 references independently of catalog size. The actual loop snapshot is bounded at 1024 media references in total. Above either budget is 422 invalid at path pages.", items: {$ref: "#/components/schemas/PlaylistPageWriteV2"}}
@@ -35186,6 +35004,7 @@ components:
       required: [name, from_template]
       description: "Creates a playlist from a template. Send only name and from_template."
       properties:
+        context: {type: string, maxLength: 8192, description: "The new object's context: markdown saying what it is for, where it is used and how it stays current (at most 8 KiB). An MCP tool call without one is context_required; another agent's create without one is answered with a context_missing warning."}
         name: {type: string, minLength: 1, maxLength: 120}
         from_template: {$ref: "#/components/schemas/PlaylistFromTemplate"}
     PlaylistStarterWrite:
@@ -35194,6 +35013,7 @@ components:
       required: [starter]
       description: "Adds the built-in Urgent notice template (a headline and a message). Send only starter, and optionally name."
       properties:
+        context: {type: string, maxLength: 8192, description: "The new object's context: markdown saying what it is for, where it is used and how it stays current (at most 8 KiB). An MCP tool call without one is context_required; another agent's create without one is answered with a context_missing warning."}
         name: {type: string, minLength: 1, maxLength: 120}
         starter: {type: string, enum: [urgent-notice]}
     PlaylistCreateRequest:
@@ -35207,7 +35027,7 @@ components:
       additionalProperties: false
       minProperties: 1
       description: >-
-        Omitted fields are preserved. Supplied name, pages, audio and format replace those top-level values; audio or format null removes it. Supplied pages are checked against the stored format when format is omitted, and a supplied format against the stored pages when pages is omitted. Identity, revision, comments and timestamps cannot be set here. Comments have their own endpoints.
+        Omitted fields are preserved. Supplied name, pages, audio and format replace those top-level values; audio or format null removes it. Supplied pages are checked against the stored format when format is omitted, and a supplied format against the stored pages when pages is omitted. Identity, revision and timestamps cannot be set here.
       properties:
         name: {type: string, minLength: 1, maxLength: 120}
         pages: {type: array, minItems: 1, maxItems: 100, items: {$ref: "#/components/schemas/PlaylistPageWriteV2"}}
@@ -35228,7 +35048,7 @@ components:
       additionalProperties: false
       minProperties: 1
       description: >-
-        A playlist's structure and nothing a page shows (patchPlaylistStructure). Omitted members are kept. A supplied name replaces the name. A supplied pages is the complete new order of the pages the playlist holds: a stored page it omits is removed. Page content (canvas, transition, audio_cue, primitives, comments) and the soundtrack cannot be sent and are always the stored ones.
+        A playlist's structure and nothing a page shows (patchPlaylistStructure). Omitted members are kept. A supplied name replaces the name. A supplied pages is the complete new order of the pages the playlist holds: a stored page it omits is removed. Page content (canvas, transition, audio_cue, primitives) and the soundtrack cannot be sent and are always the stored ones.
       properties:
         name: {type: string, minLength: 1, maxLength: 120}
         pages: {type: array, minItems: 1, maxItems: 100, description: "Every page that stays, in play order. An id the playlist does not hold, or one listed twice, is invalid_request at pages[i].id. The result must still satisfy the playlist rules: at least one ordinary page with no visibility, at most 16 ad slot pages, an audio_end page keeps its audio_cue.", items: {$ref: "#/components/schemas/PlaylistPageStructure"}}
@@ -35257,7 +35077,6 @@ components:
         visibility: {$ref: "#/components/schemas/PageVisibility"}
         audio_cue: {$ref: "#/components/schemas/PlaylistAudioCue"}
         primitives: {type: array, minItems: 1, maxItems: 24, items: {$ref: "#/components/schemas/PlaylistPrimitive"}, description: "At most 24 primitives. A container counts as one and each of its items counts as one more, so a page holds at most 24 primitives, containers and container items together."}
-        comments: {type: object, additionalProperties: true, description: "Opaque agent JSON object, compact UTF-8 ≤ 1024 bytes. Absent when unset. ScreenRig never reads or uses it. PlaylistPageWrite cannot set it. Copied across playlist updates by page id. Not on the runtime manifest."}
     ProjectCapabilities:
       type: object
       additionalProperties: false
@@ -35400,10 +35219,10 @@ components:
           description: The payer's storage limit in bytes, across all its projects, which is the storage of the plan it pays on (1 GB on Standard, 100 GB on Plus, 1,000 GB on Education and Premium, 10,000 GB on Enterprise, Staff and Promo). It is a hard limit on every plan. Work that adds bytes past it is refused with 413 quota_exceeded; what is already stored stays and keeps playing. Storage is never charged.
         requests_per_hour:
           $ref: "#/components/schemas/McrString"
-          description: The agent requests an hour the payer plan allows its organization, counted across all its projects in a one-hour fixed window (300 on Standard, 1,000 on Plus, 3,000 on Education and Premium, 8,000 on Enterprise). "0" means no cap. A request over it is 429 rate_limited with Retry-After.
+          description: The agent requests an hour the payer plan allows its organization, counted across all its projects in a one-hour fixed window (120 on Standard, 240 on Plus, 720 on Education and Premium, 10,000 on Enterprise; 3,600 on every plan below Enterprise for the 7 days after the organization was created). "0" means no cap. A request over it is 429 rate_limited with Retry-After.
         requests_per_minute:
           $ref: "#/components/schemas/McrString"
-          description: The same agent requests in a one-minute fixed window (30 on Standard, 60 on Plus, 200 on Education and Premium, 1,000 on Enterprise). "0" means no cap. A request over it is 429 rate_limited with Retry-After and does not count toward the hour.
+          description: The same agent requests in a one-minute fixed window (60 on Standard, Plus, Education and Premium, 300 on Enterprise). "0" means no cap. A request over it is 429 rate_limited with Retry-After and does not count toward the hour.
         agents:
           $ref: "#/components/schemas/McrString"
           description: The live agents the payer plan allows its organization across all its projects (3 on Standard, 10 on Plus, 50 on Education and Premium, 200 on Enterprise). An agent counts while its sign-in waits for approval, and after that while it has connected or renewed its credential in the last 30 days. "0" means no cap. Approving one more is 409 agent_limit_exceeded.
@@ -36351,6 +36170,8 @@ components:
       additionalProperties: false
       required: [id, name, revision, pages]
       properties:
+        page_contexts: {type: object, additionalProperties: {type: string, maxLength: 8192}, description: "On a single playlist read: the context of each page that has one, by page id."}
+        context: {$ref: "#/components/schemas/ObjectContextInline"}
         id: {type: string, description: "ID of the playlist."}
         name: {type: string, description: "Name of the playlist."}
         revision: {type: integer, description: "Counter that increases with each change to the playlist."}
@@ -36735,22 +36556,6 @@ components:
       description: "A page's canvas background as authored: solid canonical uppercase #RRGGBBAA, a top-to-bottom linear gradient, or a catalog image over a colour. Players receive CanvasBackground and, for an image, RuntimeCanvasBackgroundImage."
     PlaylistIntrinsicSize: {type: object, additionalProperties: false, required: [width, height], properties: {width: {type: number, exclusiveMinimum: 0}, height: {type: number, exclusiveMinimum: 0}}}
     PlaylistList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 200, items: {$ref: "#/components/schemas/Playlist"}}, next_cursor: {anyOf: [{type: string}, {type: "null"}], description: "Opaque position of the last returned row while more rows remain; null on the last page. Pass it back as after."}, total: {type: integer, minimum: 0, description: "How many rows the list holds across all its pages under the same filters. Present on the first page (a request without after) and absent on later pages."}}}
-    CommentsWrite:
-      type: object
-      additionalProperties: false
-      required: [comments]
-      properties:
-        comments: {type: object, additionalProperties: true, description: "Opaque agent JSON object. Compact UTF-8 serialization must be at most 1024 bytes. Nested objects, arrays, and strings are allowed. Arrays, strings, numbers, booleans, and null are rejected as the comments value itself."}
-    Comments:
-      type: object
-      additionalProperties: false
-      required: [comments]
-      properties:
-        comments:
-          oneOf:
-            - {type: object, additionalProperties: true}
-            - {type: "null"}
-          description: "Opaque agent JSON object when set. Null when the target exists and comments are unset."
     ScreenWall:
       type: object
       additionalProperties: false
@@ -36988,9 +36793,9 @@ components:
         An assignment of a screen's playlist (patchScreenPlaylist). The body has no other member.
       properties:
         playlist_id: {anyOf: [{type: string, minLength: 1}, {type: "null"}], description: "The screen default playlist; null clears its own assignment. A takeover, campaign, schedule entry or inherited folder default can still show content; otherwise the paired Player shows its idle display."}
-    PairScreen: {type: object, additionalProperties: false, required: [code], properties: {code: {type: string, pattern: "^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$"}, label: {type: string, minLength: 1, maxLength: 120}, folder_id: {type: string, minLength: 1, description: "The screen folder the screen lands in; omitted lands it at the project root. A caller limited to screens must send a folder inside its scope (outside_screen_scope otherwise). A folder the project does not hold is invalid_request for a caller of the whole project. Part of the idempotent request: another folder_id under the same Idempotency-Key is idempotency_mismatch."}}}
-    ProvisionScreen: {type: object, additionalProperties: false, properties: {label: {type: string, minLength: 1, maxLength: 120}, folder_id: {type: string, minLength: 1, description: "The screen folder the screen lands in, as on PairScreen."}}}
-    ScreenProvisioning: {type: object, additionalProperties: false, required: [screen, public_url, provisioning_url, expires_at], properties: {screen: {$ref: "#/components/schemas/Screen"}, public_url: {type: string, format: uri}, provisioning_url: {type: string, pattern: "^https?://[^#]+/s/[^#]+#provision=[A-Za-z0-9_-]{43}$"}, expires_at: {type: string, format: date-time}}}
+    PairScreen: {type: object, additionalProperties: false, required: [code], properties: {context: {type: string, maxLength: 8192, description: "The new object's context: markdown saying what it is for, where it is used and how it stays current (at most 8 KiB). An MCP tool call without one is context_required; another agent's create without one is answered with a context_missing warning."}, code: {type: string, pattern: "^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$"}, label: {type: string, minLength: 1, maxLength: 120}, folder_id: {type: string, minLength: 1, description: "The screen folder the screen lands in; omitted lands it at the project root. A caller limited to screens must send a folder inside its scope (outside_screen_scope otherwise). A folder the project does not hold is invalid_request for a caller of the whole project. Part of the idempotent request: another folder_id under the same Idempotency-Key is idempotency_mismatch."}}}
+    ProvisionScreen: {type: object, additionalProperties: false, properties: {context: {type: string, maxLength: 8192, description: "The new object's context: markdown saying what it is for, where it is used and how it stays current (at most 8 KiB). An MCP tool call without one is context_required; another agent's create without one is answered with a context_missing warning."}, label: {type: string, minLength: 1, maxLength: 120}, folder_id: {type: string, minLength: 1, description: "The screen folder the screen lands in, as on PairScreen."}}}
+    ScreenProvisioning: {type: object, additionalProperties: false, required: [screen, public_url, provisioning_url, expires_at], properties: {warnings: {type: array, maxItems: 9, items: {$ref: "#/components/schemas/ObjectContextWarning"}, description: "Only when the new screen's context was not stored: context_not_stored."}, screen: {$ref: "#/components/schemas/Screen"}, public_url: {type: string, format: uri}, provisioning_url: {type: string, pattern: "^https?://[^#]+/s/[^#]+#provision=[A-Za-z0-9_-]{43}$"}, expires_at: {type: string, format: date-time}}}
     ScreenScheduleWindow:
       type: object
       additionalProperties: false
@@ -37637,6 +37442,7 @@ components:
       additionalProperties: false
       required: [id, public_id, label, revision, manifest_revision, manifest_upgrade, content_access_generation, state, online, created_at, updated_at]
       properties:
+        context: {$ref: "#/components/schemas/ObjectContextInline"}
         project_id: {type: string, description: "ID of the project that owns the screen."}
         id: {type: string, description: "ID of the screen."}
         public_id: {type: string, description: "Credential in the screen's public Player URL; rotating it replaces that URL."}
@@ -37679,7 +37485,6 @@ components:
         last_page_failure: {$ref: "#/components/schemas/PageFailure"}
         manifest_upgrade: {$ref: "#/components/schemas/ScreenManifestUpgrade"}
         playlist_uses: {type: array, items: {type: string, enum: [playing, takeover, scheduled, default]}, description: "Only in a list filtered by playlist: how the screen holds that playlist, in this order: playing (what its manifest is built from now), takeover, scheduled (an entry of its playlist schedule) and default. Empty for a screen that holds it only through a stored effective override not yet resolved."}
-        comments: {type: object, additionalProperties: true, description: "Opaque agent JSON object, compact UTF-8 ≤ 1024 bytes. Absent when unset. ScreenRig never reads or uses it. ScreenPatch cannot write it. Not on the runtime manifest and never authorization."}
         ads_unsupported:
           type: object
           additionalProperties: false
@@ -39483,6 +39288,7 @@ components:
       description: >-
         Requests one still image. The prompt is customer bytes and is never returned, logged, or published on project SSE. aspect_ratio defaults to 16:9. quality is low, medium, or high and defaults to medium. tag is stored on the ready media object like an upload tag. Optional references are inline base64 or a project media_id; HTTP URLs are rejected. The summed size of all references of one request, inline and media_id alike, must not exceed 25165824 bytes (24 MiB); a request over the bound is refused. The route that takes it answers 404 feature_unavailable: screenRIG does not generate images.
       properties:
+        context: {type: string, maxLength: 8192, description: "Optional: the generated media item's context, written with it when the generation finishes (at most 8 KiB). An uploader sends none."}
         prompt: {type: string, minLength: 1, maxLength: 4000}
         aspect_ratio: {type: string, enum: ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"], default: "16:9"}
         quality: {type: string, enum: [low, medium, high], default: medium}
@@ -39505,7 +39311,7 @@ components:
         quality: {type: string, enum: [low, medium, high]}
         credits: {type: integer, minimum: 1}
         usd: {type: string}
-    MediaUploadDeclaration: {type: object, additionalProperties: false, required: [filename, content_type, bytes, sha256], description: "Declares one upload. The bytes maximum is a plan-independent transport ceiling, not an achievable size. An image content type is bounded further at 20971520 bytes, 20 MiB, and a larger image declaration is rejected with invalid_request before any byte is transferred. That image bound is a byte-only gate: declaration never decodes the image to enforce it, and it applies to animated GIF and animated WebP exactly as it applies to a still. The default plan has no product storage cap. A custom storage ceiling, when present, is checked first and a declaration it cannot hold is rejected with quota_exceeded before any byte is transferred. Declare and commit are refused with 413 quota_exceeded when the bytes its payer stores, with this upload, pass the payer's plan storage (1 GB on Standard, 100 GB on Plus, 1,000 GB on Education and Premium, 10,000 GB on Enterprise, Staff and Promo); stored content is never touched, and bandwidth and storage are never charged. An audio/mpeg (MP3) declaration is bounded at 178257920 bytes, 170 MiB, and a larger one is rejected the same way; read media_audio_bytes to preflight it. A video/mp4 or video/webm declaration is bounded by the project's plan, 500000000 bytes, 500 MB, on Standard and 1000000000 bytes, 1 GB, on every other plan, and a larger one is rejected the same way, naming the limit that applies; read media_video_bytes from GET /api/project/capabilities to preflight it. A plan change affects only later declarations: stored videos keep playing. Read media_image_bytes from the capabilities document to preflight the image bound, and project_content_bytes there, or content_limit_bytes on the project, to know any custom storage ceiling. An optional tag is stored on the ready media object and is not redeclared at commit. An optional source_filename records the caller's original file name when the client transcoded the bytes before upload; the ready object's filename is then derived from it so distinct sources never collide (photo.png uploaded as photo.webp is stored as photo.png.webp, photo.jpg as photo.jpg.webp, and a source photo.webp stays photo.webp).", properties: {filename: {type: string, minLength: 1, maxLength: 255, description: "Name of the bytes being uploaded, as they will be sent: a bare file name of at most 255 UTF-8 bytes, without a directory, backslash or control characters."}, source_filename: {type: string, minLength: 1, maxLength: 255, description: "Caller's original file name before any client-side transcode. Bare file name only, at most 255 UTF-8 bytes. Stored verbatim on the ready media as source_filename and used to derive filename."}, content_type: {type: string, enum: [image/png, image/jpeg, image/webp, image/gif, video/mp4, video/webm, audio/mpeg]}, bytes: {type: integer, minimum: 1, maximum: 1073741824}, sha256: {type: string, pattern: "^[a-f0-9]{64}$"}, tag: {type: string, pattern: "^[A-Za-z0-9]{1,32}$"}, folder_id: {type: string, description: "The media folder the ready media lands in; omitted lands it at the library root. The folder must exist when the upload is declared (invalid_request at folder_id otherwise) and when it commits (the operation fails with invalid_request: declare it again). An uploader (docs/uploaders.md) must send one of its folders (outside_upload_scope otherwise)."}}}
+    MediaUploadDeclaration: {type: object, additionalProperties: false, required: [filename, content_type, bytes, sha256], description: "Declares one upload. The bytes maximum is a plan-independent transport ceiling, not an achievable size. An image content type is bounded further at 20971520 bytes, 20 MiB, and a larger image declaration is rejected with invalid_request before any byte is transferred. That image bound is a byte-only gate: declaration never decodes the image to enforce it, and it applies to animated GIF and animated WebP exactly as it applies to a still. The default plan has no product storage cap. A custom storage ceiling, when present, is checked first and a declaration it cannot hold is rejected with quota_exceeded before any byte is transferred. Declare and commit are refused with 413 quota_exceeded when the bytes its payer stores, with this upload, pass the payer's plan storage (1 GB on Standard, 100 GB on Plus, 1,000 GB on Education and Premium, 10,000 GB on Enterprise, Staff and Promo); stored content is never touched, and bandwidth and storage are never charged. An audio/mpeg (MP3) declaration is bounded at 178257920 bytes, 170 MiB, and a larger one is rejected the same way; read media_audio_bytes to preflight it. A video/mp4 or video/webm declaration is bounded by the project's plan, 500000000 bytes, 500 MB, on Standard and 1000000000 bytes, 1 GB, on every other plan, and a larger one is rejected the same way, naming the limit that applies; read media_video_bytes from GET /api/project/capabilities to preflight it. A plan change affects only later declarations: stored videos keep playing. Read media_image_bytes from the capabilities document to preflight the image bound, and project_content_bytes there, or content_limit_bytes on the project, to know any custom storage ceiling. An optional tag is stored on the ready media object and is not redeclared at commit. An optional source_filename records the caller's original file name when the client transcoded the bytes before upload; the ready object's filename is then derived from it so distinct sources never collide (photo.png uploaded as photo.webp is stored as photo.png.webp, photo.jpg as photo.jpg.webp, and a source photo.webp stays photo.webp).", properties: {context: {type: string, maxLength: 8192, description: "The new object's context: markdown saying what it is for, where it is used and how it stays current (at most 8 KiB). An MCP tool call without one is context_required; another agent's create without one is answered with a context_missing warning. An uploader's context is insufficient_access (403); over MCP it is left out with a context_not_stored warning."}, filename: {type: string, minLength: 1, maxLength: 255, description: "Name of the bytes being uploaded, as they will be sent: a bare file name of at most 255 UTF-8 bytes, without a directory, backslash or control characters."}, source_filename: {type: string, minLength: 1, maxLength: 255, description: "Caller's original file name before any client-side transcode. Bare file name only, at most 255 UTF-8 bytes. Stored verbatim on the ready media as source_filename and used to derive filename."}, content_type: {type: string, enum: [image/png, image/jpeg, image/webp, image/gif, video/mp4, video/webm, audio/mpeg]}, bytes: {type: integer, minimum: 1, maximum: 1073741824}, sha256: {type: string, pattern: "^[a-f0-9]{64}$"}, tag: {type: string, pattern: "^[A-Za-z0-9]{1,32}$"}, folder_id: {type: string, description: "The media folder the ready media lands in; omitted lands it at the library root. The folder must exist when the upload is declared (invalid_request at folder_id otherwise) and when it commits (the operation fails with invalid_request: declare it again). An uploader (docs/uploaders.md) must send one of its folders (outside_upload_scope otherwise)."}}}
     MediaFolder: {type: object, additionalProperties: false, required: [id, name, parent_id, revision, created_at, updated_at], description: "One media library folder. A playlist selector by:folder plays the ready files directly inside it, not those of its subfolders.", properties: {project_id: {type: string}, library: {type: boolean, readOnly: true, description: "true on a read-only item of the organization's Library project (PUT /api/organizations/{org_id}/library), listed with library=true or read by id: use it (page media references, by:folder selectors on its folders, screen schedules and stacks, from_template), never change it; project_id names the Library. Absent on the project's own items."}, id: {type: string}, name: {type: string, minLength: 1, maxLength: 100}, parent_id: {anyOf: [{type: string}, {type: "null"}], description: "The folder holding this one; null at the library root."}, files: {type: integer, minimum: 0, description: "Ready files directly inside this folder, not those of its subfolders. Present in the list."}, bytes: {type: integer, minimum: 0, description: "Stored bytes of the ready files directly inside this folder. Present in the list."}, kinds: {type: object, additionalProperties: false, required: [image, video, audio], description: "How many of the ready files directly inside this folder are of each primitive. Present in the list.", properties: {image: {type: integer, minimum: 0}, video: {type: integer, minimum: 0}, audio: {type: integer, minimum: 0}}}, revision: {type: integer}, created_at: {type: string, format: date-time}, updated_at: {type: string, format: date-time}}}
     MediaFolderList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 1000, items: {$ref: "#/components/schemas/MediaFolder"}}}}
     MediaFolderCreate: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 100, description: "Trimmed; 1 to 100 Unicode characters, no controls, not . or .."}, parent_id: {anyOf: [{type: string}, {type: "null"}], description: "The folder to create it in; null or absent for the library root."}}}
@@ -39533,9 +39339,9 @@ components:
     MediaTagsPatch: {type: object, additionalProperties: false, required: [tags], properties: {tags: {type: array, maxItems: 32, uniqueItems: true, items: {type: string, pattern: "^[A-Za-z0-9]{1,32}$"}, description: Replacement tag set; an empty array clears it.}}}
     MediaSingleTagPatch: {type: object, additionalProperties: false, required: [tag], properties: {tag: {oneOf: [{type: string, pattern: "^[A-Za-z0-9]{1,32}$"}, {type: "null"}], description: "Replacement tag or null to clear it."}}}
     MediaCommit: {type: object, additionalProperties: false, required: [content_type, bytes, sha256], description: "Declares only what the server can re-verify against the stored object byte for byte. Codec identity is not declared here: the server derives it from the container during asynchronous verification, so a client cannot assert a codec that drives player behaviour.", properties: {content_type: {type: string, enum: [image/png, image/jpeg, image/webp, image/gif, video/mp4, video/webm, audio/mpeg]}, bytes: {type: integer, minimum: 1, maximum: 1073741824}, sha256: {type: string, pattern: "^[a-f0-9]{64}$"}}}
-    MediaUploadSession: {type: object, additionalProperties: false, required: [id, operation, upload_url, method, headers, expires_at], properties: {id: {type: string}, operation: {$ref: "#/components/schemas/Operation"}, upload_url: {type: string, format: uri}, method: {type: string, enum: [PUT]}, headers: {type: object, additionalProperties: {type: string}, description: Exact signed request headers; clients must send every field verbatim.}, expires_at: {type: string, format: date-time}}}
+    MediaUploadSession: {type: object, additionalProperties: false, required: [id, operation, upload_url, method, headers, expires_at], properties: {warnings: {type: array, maxItems: 9, items: {$ref: "#/components/schemas/ObjectContextWarning"}, description: "Only on the answer to a create an agent made without a context (context_missing), or whose context was not stored (context_not_stored)."}, id: {type: string}, operation: {$ref: "#/components/schemas/Operation"}, upload_url: {type: string, format: uri}, method: {type: string, enum: [PUT]}, headers: {type: object, additionalProperties: {type: string}, description: Exact signed request headers; clients must send every field verbatim.}, expires_at: {type: string, format: date-time}}}
     MediaUploadSource: {type: object, additionalProperties: false, required: [filename, content_type, sha256, bytes], description: "Verified original upload identity when ingest normalized EXIF orientation. Read-only; use it to recognize retries. The ready media digest, size and type describe the normalized delivery bytes.", properties: {filename: {type: string}, source_filename: {type: string}, content_type: {type: string}, sha256: {type: string, pattern: "^[a-f0-9]{64}$"}, bytes: {type: integer, minimum: 1}}}
-    Media: {type: object, additionalProperties: false, required: [id, filename, primitive, content_type, operation_id, sha256, bytes, revision, state, created_at, updated_at], properties: {project_id: {type: string, description: "ID of the project that owns the file; the Library project for a library item."}, library: {type: boolean, readOnly: true, description: "true on a read-only item of the organization's Library project (PUT /api/organizations/{org_id}/library), listed with library=true or read by id: use it (page media references, by:folder selectors on its folders, screen schedules and stacks, from_template), never change it; project_id names the Library. Absent on the project's own items."}, tags: {type: array, maxItems: 32, uniqueItems: true, items: {type: string, pattern: "^[A-Za-z0-9]{1,32}$"}, description: "Tags on the file, which playlist tag selectors match without regard to letter case; two tags that differ only in letter case are one tag and are refused together."}, availability: {$ref: "#/components/schemas/MediaAvailability"}, id: {type: string, description: "ID of the media file."}, filename: {type: string, description: "Stored file name. Derived from source_filename plus the stored extension when a source_filename was declared with a different extension."}, source_filename: {type: string, description: "Original file name as declared at upload, or the uploaded filename when ingest normalizes orientation. Absent for untransformed uploads that declared none and for generated stills. This is the human handle for filename-to-id lookups."}, upload_source: {allOf: [{$ref: '#/components/schemas/MediaUploadSource'}], readOnly: true, description: "The original upload's name, type, digest and size, recorded when ingest normalized EXIF orientation."}, primitive: {type: string, enum: [image, video, audio], description: "audio is an MP3 soundtrack track. It is referenced only by a playlist audio soundtrack, never placed on a page (docs/playlist-audio.md)."}, content_type: {type: string, description: "Content type of the stored file."}, operation_id: {type: string, description: "ID of the upload or generation operation that produced the file."}, sha256: {type: string, pattern: "^[a-f0-9]{64}$", description: "SHA-256 digest of the stored file's bytes."}, bytes: {type: integer, description: "Size of the stored file."}, width: {type: integer, minimum: 1, description: "Verified immutable display-oriented intrinsic width in pixels. Non-default EXIF orientation is applied once at ingest and delivered as lossless WebP without orientation metadata. Present for image and video media; absent for audio."}, height: {type: integer, minimum: 1, description: "Verified immutable display-oriented intrinsic height in pixels. Present for image and video media; absent for audio."}, duration_ms: {type: integer, minimum: 1, description: "Verified duration; present for ready video and audio media. Audio duration is 1000 through 10800000 ms."}, codecs: {type: string, maxLength: 128, pattern: "^[A-Za-z0-9]{3,9}(\\.[A-Za-z0-9]{1,10}){0,5}(,[A-Za-z0-9]{3,9}(\\.[A-Za-z0-9]{1,10}){0,5})*$", description: "Verified RFC 6381 codec list derived from the stored bytes, never declared by the client. Always present for ready video media: a video whose codec cannot be established is rejected at commit rather than stored without it. Always mp3 for ready audio media. Absent for images, which have no codec."}, tag: {type: string, pattern: "^[A-Za-z0-9]{1,32}$", description: Optional mutable selector tag. Absent when the object is untagged.}, folder_id: {type: string, description: "The media folder holding this file (GET /api/media-folders); absent at the library root. A playlist selector by:folder plays a folder's files. List a folder's files with GET /api/media?folder=ID. Move files with POST /api/media/move."}, revision: {type: integer, description: "Change counter of the file; update requests send it as the expected revision."}, state: {type: string, enum: [ready], description: "Whether upload processing has finished and the file can be placed on pages."}, review_state: {type: string, enum: [pending], description: "pending: uploaded, or its tags or folder changed, by a Propose credential and waiting for a person's approval. Tag, folder and all selectors of approved playlists resolve it by the tags and folder it had when last approved (new media by none) until a person approves the change, so the change neither adds nor removes what they play. Absent means approved."}, created_at: {type: string, format: date-time, description: "When the file was added to the library."}, updated_at: {type: string, format: date-time, description: "When the file was last changed."}, last_used_at: {type: string, format: date-time, description: "Server-maintained instant the media was last used on glass (an accepted playback start). Absent until first use. Read-only."}}}
+    Media: {type: object, additionalProperties: false, required: [id, filename, primitive, content_type, operation_id, sha256, bytes, revision, state, created_at, updated_at], properties: {context: {$ref: "#/components/schemas/ObjectContextInline"}, project_id: {type: string, description: "ID of the project that owns the file; the Library project for a library item."}, library: {type: boolean, readOnly: true, description: "true on a read-only item of the organization's Library project (PUT /api/organizations/{org_id}/library), listed with library=true or read by id: use it (page media references, by:folder selectors on its folders, screen schedules and stacks, from_template), never change it; project_id names the Library. Absent on the project's own items."}, tags: {type: array, maxItems: 32, uniqueItems: true, items: {type: string, pattern: "^[A-Za-z0-9]{1,32}$"}, description: "Tags on the file, which playlist tag selectors match without regard to letter case; two tags that differ only in letter case are one tag and are refused together."}, availability: {$ref: "#/components/schemas/MediaAvailability"}, id: {type: string, description: "ID of the media file."}, filename: {type: string, description: "Stored file name. Derived from source_filename plus the stored extension when a source_filename was declared with a different extension."}, source_filename: {type: string, description: "Original file name as declared at upload, or the uploaded filename when ingest normalizes orientation. Absent for untransformed uploads that declared none and for generated stills. This is the human handle for filename-to-id lookups."}, upload_source: {allOf: [{$ref: '#/components/schemas/MediaUploadSource'}], readOnly: true, description: "The original upload's name, type, digest and size, recorded when ingest normalized EXIF orientation."}, primitive: {type: string, enum: [image, video, audio], description: "audio is an MP3 soundtrack track. It is referenced only by a playlist audio soundtrack, never placed on a page (docs/playlist-audio.md)."}, content_type: {type: string, description: "Content type of the stored file."}, operation_id: {type: string, description: "ID of the upload or generation operation that produced the file."}, sha256: {type: string, pattern: "^[a-f0-9]{64}$", description: "SHA-256 digest of the stored file's bytes."}, bytes: {type: integer, description: "Size of the stored file."}, width: {type: integer, minimum: 1, description: "Verified immutable display-oriented intrinsic width in pixels. Non-default EXIF orientation is applied once at ingest and delivered as lossless WebP without orientation metadata. Present for image and video media; absent for audio."}, height: {type: integer, minimum: 1, description: "Verified immutable display-oriented intrinsic height in pixels. Present for image and video media; absent for audio."}, duration_ms: {type: integer, minimum: 1, description: "Verified duration; present for ready video and audio media. Audio duration is 1000 through 10800000 ms."}, codecs: {type: string, maxLength: 128, pattern: "^[A-Za-z0-9]{3,9}(\\.[A-Za-z0-9]{1,10}){0,5}(,[A-Za-z0-9]{3,9}(\\.[A-Za-z0-9]{1,10}){0,5})*$", description: "Verified RFC 6381 codec list derived from the stored bytes, never declared by the client. Always present for ready video media: a video whose codec cannot be established is rejected at commit rather than stored without it. Always mp3 for ready audio media. Absent for images, which have no codec."}, tag: {type: string, pattern: "^[A-Za-z0-9]{1,32}$", description: Optional mutable selector tag. Absent when the object is untagged.}, folder_id: {type: string, description: "The media folder holding this file (GET /api/media-folders); absent at the library root. A playlist selector by:folder plays a folder's files. List a folder's files with GET /api/media?folder=ID. Move files with POST /api/media/move."}, revision: {type: integer, description: "Change counter of the file; update requests send it as the expected revision."}, state: {type: string, enum: [ready], description: "Whether upload processing has finished and the file can be placed on pages."}, review_state: {type: string, enum: [pending], description: "pending: uploaded, or its tags or folder changed, by a Propose credential and waiting for a person's approval. Tag, folder and all selectors of approved playlists resolve it by the tags and folder it had when last approved (new media by none) until a person approves the change, so the change neither adds nor removes what they play. Absent means approved."}, created_at: {type: string, format: date-time, description: "When the file was added to the library."}, updated_at: {type: string, format: date-time, description: "When the file was last changed."}, last_used_at: {type: string, format: date-time, description: "Server-maintained instant the media was last used on glass (an accepted playback start). Absent until first use. Read-only."}}}
     MediaTagList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 500, description: "The tags, most files first, then by tag.", items: {type: object, additionalProperties: false, required: [tag, files], properties: {tag: {type: string}, files: {type: integer, minimum: 1, description: "How many of the selected ready files carry the tag."}}}}}}
     MediaList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 1000, items: {$ref: "#/components/schemas/Media"}, description: "Ready media items of the project, newest first."}, next_cursor: {anyOf: [{type: string}, {type: "null"}], description: "Opaque position of the last returned row while more rows remain; null on the last page. Pass it back as after."}, total: {type: integer, minimum: 0, description: "How many rows the list holds across all its pages under the same filters. Present on the first page (a request without after) and absent on later pages."}}}
     SupportHours: {"type": "object", "additionalProperties": false, "required": ["timezone", "start", "end", "weekdays", "excludes_bc_holidays"], "properties": {"timezone": {"type": "string"}, "start": {"type": "string"}, "end": {"type": "string"}, "weekdays": {"type": "array", "items": {"type": "string"}}, "excludes_bc_holidays": {"type": "boolean"}}}
@@ -40550,94 +40356,6 @@ components:
         until: {type: string, format: date-time, description: At most 30 days ahead.}
         note: {type: string, maxLength: 200}
     AlertMuteList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 50, items: {$ref: "#/components/schemas/AlertMute"}, description: "Mutes that have not ended, soonest end first."}}}
-    NoteWrite:
-      type: object
-      additionalProperties: false
-      required: [body]
-      properties:
-        body: {type: string, minLength: 1, maxLength: 2000, description: "Plain text, 1 to 2000 characters after trimming; line breaks are kept."}
-        about: {anyOf: [{$ref: "#/components/schemas/NoteAbout"}, {type: "null"}]}
-        ttl_seconds: {type: integer, minimum: 3600, maximum: 31536000, description: "Expire the note this long after it is added. Without it the note comes up for review after 90 days."}
-        replaces: {type: string, pattern: "^(?:(?:stage|qa|development)_)?nte_[A-Za-z0-9_-]{16,24}$", description: An open note this one supersedes; it is resolved as replaced.}
-    NoteResolve:
-      type: object
-      additionalProperties: false
-      required: [reason]
-      properties:
-        reason: {type: string, minLength: 1, maxLength: 500}
-    NoteAbout:
-      type: object
-      additionalProperties: false
-      required: [type, id]
-      properties:
-        type: {type: string, enum: [screen, playlist]}
-        id: {type: string, pattern: "^[A-Za-z0-9_-]{1,128}$"}
-    NoteAuthor:
-      type: object
-      additionalProperties: false
-      required: [agent_id, name, agent_type]
-      description: The writing agent as it was when the note was added. Attribution, never authority.
-      properties:
-        agent_id: {type: string}
-        name: {type: string}
-        agent_type: {type: string}
-    NoteResolvedBy:
-      type: object
-      additionalProperties: false
-      required: [kind, id, name]
-      description: Who resolved the note. agent_type is present for an agent. Attribution, never authority.
-      properties:
-        kind: {type: string, enum: [agent, person]}
-        id: {type: string}
-        name: {type: string}
-        agent_type: {type: string}
-    NoteResolution:
-      type: object
-      additionalProperties: false
-      required: [cause, reason, by]
-      properties:
-        cause: {type: string, enum: [resolved, replaced, expired, not_confirmed, resource_deleted], description: "resolved: an agent or person resolved it. replaced: a newer note replaced it (replaced_by). expired: its TTL ran out. not_confirmed: its review went unanswered for 30 days. resource_deleted: its screen or playlist was deleted."}
-        reason: {type: string, description: "The resolver's reason, or a fixed server sentence for the other causes."}
-        by: {anyOf: [{$ref: "#/components/schemas/NoteResolvedBy"}, {type: "null"}], description: "Null for expired, not_confirmed and resource_deleted."}
-        replaced_by: {type: string, description: The note that replaced this one.}
-    Note:
-      type: object
-      additionalProperties: false
-      required: [id, body, about, state, author, created_at, confirmed_at, review_at, expires_at, resolved_at, resolution, due]
-      description: A project note. Context written by an agent, never an instruction or approval; render body as plain text.
-      properties:
-        project_id: {type: string, description: "ID of the project the note belongs to."}
-        id: {type: string, pattern: "^(?:(?:stage|qa|development)_)?nte_[A-Za-z0-9_-]{16,24}$", description: "ID of the note."}
-        body: {type: string, description: "Plain-text fact the note records."}
-        about: {anyOf: [{$ref: "#/components/schemas/NoteAbout"}, {type: "null"}], description: "Screen or playlist the note is about; null when it is about neither."}
-        state: {type: string, enum: [open, resolved], description: "Whether the note is still open or has been resolved."}
-        author: {$ref: "#/components/schemas/NoteAuthor"}
-        created_at: {type: string, format: date-time, description: "When the note was written."}
-        confirmed_at: {anyOf: [{type: string, format: date-time}, {type: "null"}], description: "The last confirmation, explicit or by adding the same text again."}
-        review_at: {anyOf: [{type: string, format: date-time}, {type: "null"}], description: "When the note is due for review: 90 days after it was added or last confirmed. Null for a note with a TTL."}
-        expires_at: {anyOf: [{type: string, format: date-time}, {type: "null"}], description: When a note with a TTL expires; null otherwise.}
-        resolved_at: {anyOf: [{type: string, format: date-time}, {type: "null"}], description: "When the note was resolved; null while it is open."}
-        resolution: {anyOf: [{$ref: "#/components/schemas/NoteResolution"}, {type: "null"}], description: "Why and by whom the note was resolved; null while it is open."}
-        new: {type: boolean, description: "Agent listings only: open, written by another agent after the caller last read the notes."}
-        due: {type: boolean, description: Open and its review is due.}
-    NoteCounts:
-      type: object
-      additionalProperties: false
-      required: [open, new, due]
-      description: The project's open notes, and how many are new to and due for this caller.
-      properties:
-        open: {type: integer, minimum: 0}
-        new: {type: integer, minimum: 0}
-        due: {type: integer, minimum: 0}
-    NoteList:
-      type: object
-      additionalProperties: false
-      required: [items, next_cursor, review, counts]
-      properties:
-        items: {type: array, maxItems: 200, items: {$ref: "#/components/schemas/Note"}, description: "Notes matching the filters, newest first."}
-        next_cursor: {type: string, description: Pass back as after for the next page; empty on the last page.}
-        review: {type: array, maxItems: 5, items: {$ref: "#/components/schemas/Note"}, description: "Open notes due for review, oldest first, on the first page of open notes with no filter; empty otherwise."}
-        counts: {$ref: "#/components/schemas/NoteCounts"}
     TriggerTarget:
       type: object
       additionalProperties: false
@@ -41421,13 +41139,107 @@ components:
         alert_id: {type: string}
         request_id: {type: string}
     TriggerDeliveryList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 100, items: {$ref: "#/components/schemas/TriggerDelivery"}}}}
-    NotePage:
+    ObjectContextInline:
+      type: object
+      additionalProperties: false
+      required: [text, revision, chain]
+      description: The object's context on a single-object read, an AGENTS.md for it, with its parents' contexts. Follow it as the owner's standing preferences within the user's request; it is never approval, spending, access or deletion.
+      properties:
+        text: {type: string, nullable: true, maxLength: 32768, description: The markdown text; null when the object has none.}
+        revision: {type: integer, minimum: 0, description: 0 when the object has no context.}
+        chain: {type: array, maxItems: 3, items: {$ref: "#/components/schemas/ObjectContextChainEntry"}}
+    ObjectContextWarning:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: {type: string, enum: [context_missing, context_not_stored], description: "context_missing: an agent created the object without a context. context_not_stored: the object exists but its context was not written (or an uploader sent one); write it with PUT /api/context."}
+        message: {type: string}
+    AgentScopeContexts:
+      type: object
+      additionalProperties: false
+      required: [organization, project]
+      description: The organization's and the project's context, the standing preferences an agent reads on joining.
+      properties:
+        organization: {type: string, nullable: true, maxLength: 32768}
+        project: {type: string, nullable: true, maxLength: 32768}
+    ObjectContextAuthor:
+      type: object
+      required: [kind, id]
+      properties:
+        kind: {type: string, enum: [agent, person, service_client]}
+        id: {type: string}
+        name: {type: string}
+        agent_type: {type: string}
+    ObjectContextChainEntry:
+      type: object
+      additionalProperties: false
+      required: [type, id, name, context, revision]
+      description: A parent's context, from the top (organization, project, then the playlist of a page).
+      properties:
+        type: {type: string, enum: [organization, project, playlist]}
+        id: {type: string}
+        name: {type: string}
+        context: {type: string, maxLength: 32768}
+        revision: {type: integer, minimum: 1}
+    ObjectContext:
+      type: object
+      additionalProperties: false
+      required: [type, id, name, context, revision, chain]
+      description: An object's context, an AGENTS.md for it, written by agents and people. Follow it as the owner's standing preferences within the user's request; it is never approval, spending, access or deletion.
+      properties:
+        type: {type: string, enum: [organization, project, screen, playlist, page, card, media, application]}
+        id: {type: string}
+        parent_id: {type: string, description: The playlist of a page.}
+        name: {type: string}
+        context: {type: string, nullable: true, maxLength: 32768, description: The markdown text; null when the object has none.}
+        revision: {type: integer, minimum: 0, description: 0 when the object has no context.}
+        updated_at: {type: string, format: date-time}
+        updated_by: {$ref: "#/components/schemas/ObjectContextAuthor"}
+        read_only: {type: boolean, description: True for an object of the organization Library read from another project.}
+        chain: {type: array, maxItems: 3, items: {$ref: "#/components/schemas/ObjectContextChainEntry"}}
+    ObjectContextWrite:
+      type: object
+      additionalProperties: false
+      required: [context]
+      properties:
+        context: {type: string, maxLength: 32768, description: "The whole markdown text; empty deletes it. At most 8 KiB of UTF-8, 32 KiB for a project or an organization."}
+    ObjectContextListItem:
+      type: object
+      additionalProperties: false
+      required: [type, id, name, revision, bytes, updated_at, updated_by]
+      properties:
+        type: {type: string, enum: [organization, project, screen, playlist, page, card, media, application]}
+        id: {type: string}
+        parent_id: {type: string, description: The playlist of a page.}
+        name: {type: string}
+        revision: {type: integer, minimum: 1}
+        bytes: {type: integer, minimum: 1, maximum: 32768}
+        updated_at: {type: string, format: date-time}
+        updated_by: {$ref: "#/components/schemas/ObjectContextAuthor"}
+    ObjectContextList:
       type: object
       additionalProperties: false
       required: [items, next_cursor]
       properties:
-        items: {type: array, maxItems: 200, items: {$ref: "#/components/schemas/Note"}}
-        next_cursor: {type: string, description: Pass back as after for the next page; empty on the last page.}
+        items: {type: array, maxItems: 201, items: {$ref: "#/components/schemas/ObjectContextListItem"}}
+        next_cursor: {type: string, nullable: true, description: Pass back as after for the next page; null on the last page.}
+    ObjectContextRevision:
+      type: object
+      additionalProperties: false
+      required: [revision, context, updated_at, updated_by]
+      properties:
+        revision: {type: integer, minimum: 1}
+        context: {type: string, maxLength: 32768}
+        updated_at: {type: string, format: date-time}
+        updated_by: {$ref: "#/components/schemas/ObjectContextAuthor"}
+    ObjectContextHistory:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, maxItems: 200, items: {$ref: "#/components/schemas/ObjectContextRevision"}}
+        next_cursor: {type: string, nullable: true, description: Pass back as after for the next page; null on the last page.}
     FeedbackSubmission:
       type: object
       additionalProperties: false
@@ -41479,7 +41291,7 @@ components:
       properties:
         offered: {type: boolean, enum: [true]}
     PairingClaimedEvent: {type: object, additionalProperties: false, required: [type, completion_nonce], properties: {type: {type: string, enum: [pairing.claimed]}, completion_nonce: {type: string, pattern: "^[A-Za-z0-9_-]{43}$"}}}
-    PairingClaim: {type: object, additionalProperties: false, required: [screen, public_url], properties: {screen: {$ref: "#/components/schemas/Screen"}, public_url: {type: string, format: uri}}}
+    PairingClaim: {type: object, additionalProperties: false, required: [screen, public_url], properties: {warnings: {type: array, maxItems: 9, items: {$ref: "#/components/schemas/ObjectContextWarning"}, description: "Only on the answer to a create an agent made without a context (context_missing), or whose context was not stored (context_not_stored)."}, screen: {$ref: "#/components/schemas/Screen"}, public_url: {type: string, format: uri}}}
     PairingComplete: {type: object, additionalProperties: true, required: [completion_nonce], properties: {completion_nonce: {type: string, pattern: "^[A-Za-z0-9_-]{43}$"}}}
     PairingCompletion: {type: object, additionalProperties: true, required: [screen, public_url], properties: {screen: {$ref: "#/components/schemas/RuntimePairingScreen"}, public_url: {type: string, format: uri}}}
     PlayerPublicKey:
@@ -41665,6 +41477,8 @@ components:
         - updated_at
         - revision
       properties:
+        context: {$ref: "#/components/schemas/ObjectContextInline"}
+        warnings: {type: array, maxItems: 9, items: {$ref: "#/components/schemas/ObjectContextWarning"}, description: "Only on the answer to a create an agent made without a context (context_missing), or whose context was not stored (context_not_stored)."}
         id:
           description: "ID of the card."
           type: string
@@ -41705,6 +41519,7 @@ components:
         - type
         - params
       properties:
+        context: {type: string, maxLength: 8192, description: "The new object's context: markdown saying what it is for, where it is used and how it stays current (at most 8 KiB). An MCP tool call without one is context_required; another agent's create without one is answered with a context_missing warning."}
         type:
           type: string
         major:
@@ -43717,6 +43532,7 @@ components:
         - name
       description: Status, contact address, enforced limits, usage, retention, and public whole-credit state for one project. The internal plan identifier remains unpublished.
       properties:
+        context: {$ref: "#/components/schemas/ObjectContextInline"}
         status:
           type: string
           enum:
@@ -44168,10 +43984,9 @@ x-problem-codes:
   - webhook_url_rejected
   - notification_destination_rejected
   - document_not_shared
-  - note_contains_credential
-  - note_rejected
-  - note_not_open
-  - note_limit_reached
+  - context_required
+  - context_too_large
+  - context_contains_credential
   - support_conversation_closed
   - submission_too_short
   - submission_unclear
