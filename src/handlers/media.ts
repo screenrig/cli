@@ -16,8 +16,9 @@ import { CliError, makeProblem, unexpectedResponseError, usageError } from "../p
 import type { CliRuntime } from "../runtime.js";
 import { quotedRevision } from "../if-match.js";
 import { uploadMediaFile } from "../media-upload.js";
+import { CREATE_CONTEXT_FLAGS, readContextText } from "../object-context.js";
 import { runMediaUploadBatch, UPLOAD_BATCH_DEFAULT_CONCURRENCY, UPLOAD_BATCH_MAX_CONCURRENCY, UPLOAD_BATCH_MIN_CONCURRENCY } from "../media-upload-batch.js";
-import { MEDIA_FOLDER_ID_PATTERN, clientFor, commandHandler, libraryQuery, humanLines, jsonBody, mediaFolderId, progressReporterFor, requireFlagValue, requireInputFile, resolveDownloadOutput, simpleGet, simpleList, transcodeOptionsFromArgs, type CommandResult } from "../commands.js";
+import { MEDIA_FOLDER_ID_PATTERN, clientFor, commandHandler, libraryQuery, humanLines, jsonBody, mediaFolderId, progressReporterFor, requireFlagValue, requireInputFile, resolveDownloadOutput, showWithContext, simpleGet, simpleList, transcodeOptionsFromArgs, type CommandResult } from "../commands.js";
 
 
 export const MEDIA_TAG_PATTERN = /^[A-Za-z0-9]{1,32}$/;
@@ -61,7 +62,7 @@ export const handleMediaShow = commandHandler(async (args, runtime, resolved) =>
 
   const id = args.positionals[2];
   if (!id) throw usageError("media show requires an id.");
-  return simpleGet(args, runtime, resolved, `/api/media/${id}`, "Media");
+  return showWithContext(args, runtime, resolved, `/api/media/${id}`, "Media", { type: "media", id });
 }, true);
 
 export const handleSelectorPreview = commandHandler(async (args, runtime, resolved) => {
@@ -464,11 +465,13 @@ export async function mediaUpload(args: ParsedArgs, runtime: CliRuntime, client:
   // whether or not transcoding runs. The result is unused under --no-transcode.
   const transcodeOptions = transcodeOptionsFromArgs(args);
   const folderId = await uploadFolderFromArgs(args, client);
+  const context = await readContextText(args, runtime, CREATE_CONTEXT_FLAGS, true);
   const uploaded = await uploadMediaFile({
     runtime,
     client,
     sourcePath,
     explicitContentType,
+    ...(context !== undefined ? { context } : {}),
     tag: mediaTagFromArgs(args),
     ...(folderId ? { folderId } : {}),
     transcodeOptions,
@@ -538,6 +541,7 @@ export async function mediaUploadBatch(
   }
   const transcodeOptions = transcodeOptionsFromArgs(args);
   const folderId = await uploadFolderFromArgs(args, client);
+  const context = await readContextText(args, runtime, CREATE_CONTEXT_FLAGS, true);
   const result = await runMediaUploadBatch({
     runtime,
     client,
@@ -551,6 +555,7 @@ export async function mediaUploadBatch(
     transcodeOptions,
     noTranscode: flagBool(args.flags, "no-transcode"),
     reporter: progressReporterFor(args, runtime),
+    ...(context !== undefined ? { context } : {}),
     json: !flagBool(args.flags, "human"),
     noProgress: flagBool(args.flags, "no-progress"),
     timeoutMs: flagNumber(args.flags, "timeout") ?? 120_000,

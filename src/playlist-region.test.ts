@@ -50,7 +50,7 @@ function recorder(writes: unknown[]) {
 test("playlist create and update send a region format from --format-region and --format-orientation", async t => {
   const writes: unknown[] = [];
   const invoke = await regionCli(t, recorder(writes));
-  const created = await invoke(["--json", "playlist", "create", "-", "--format-region", "footer", "--format-orientation", "landscape"], JSON.stringify(strip(1920, 240)));
+  const created = await invoke(["--json", "playlist", "create", "--context", "Test context.", "-", "--format-region", "footer", "--format-orientation", "landscape"], JSON.stringify(strip(1920, 240)));
   assert.equal(created.code, 0, created.output);
   assert.deepEqual((writes[0] as { format: unknown }).format, { region: "footer", orientation: "landscape" });
   assert.deepEqual(JSON.parse(created.output).data.format, { region: "footer", orientation: "landscape" });
@@ -67,14 +67,14 @@ test("a strip is checked before anything is written: canvas shape, primitives, s
   const writes: unknown[] = [];
   const invoke = await regionCli(t, recorder(writes));
   const flags = ["--format-region", "header", "--format-orientation", "landscape"];
-  const squat = await invoke(["--json", "playlist", "create", "-", ...flags], JSON.stringify(strip(1920, 1080)));
+  const squat = await invoke(["--json", "playlist", "create", "--context", "Test context.", "-", ...flags], JSON.stringify(strip(1920, 1080)));
   assert.notEqual(squat.code, 0, squat.output);
   assert.match(squat.output, /header strip's canvas must be wider than tall/);
   const video = strip(1920, 200);
   (video.pages[0]!.primitives[0] as Record<string, unknown>).primitive = "video";
-  const withVideo = await invoke(["--json", "playlist", "create", "-", ...flags], JSON.stringify(video));
+  const withVideo = await invoke(["--json", "playlist", "create", "--context", "Test context.", "-", ...flags], JSON.stringify(video));
   assert.notEqual(withVideo.code, 0, withVideo.output);
-  const withAudio = await invoke(["--json", "playlist", "create", "-", ...flags], JSON.stringify(strip(1920, 200, { audio: { tracks: [{ id: "bed", media_id: "med_SONG" }] } })));
+  const withAudio = await invoke(["--json", "playlist", "create", "--context", "Test context.", "-", ...flags], JSON.stringify(strip(1920, 200, { audio: { tracks: [{ id: "bed", media_id: "med_SONG" }] } })));
   assert.notEqual(withAudio.code, 0, withAudio.output);
   assert.deepEqual(writes, []);
 });
@@ -82,13 +82,13 @@ test("a strip is checked before anything is written: canvas shape, primitives, s
 test("the region flags come as a pair and not with a template or starter", async t => {
   const writes: unknown[] = [];
   const invoke = await regionCli(t, recorder(writes));
-  const alone = await invoke(["--json", "playlist", "create", "-", "--format-region", "footer"], JSON.stringify(strip(1920, 240)));
+  const alone = await invoke(["--json", "playlist", "create", "--context", "Test context.", "-", "--format-region", "footer"], JSON.stringify(strip(1920, 240)));
   assert.equal(alone.code, 2, alone.output);
   const orientation = await invoke(["--json", "playlist", "update", "pl_TICKER", "-", "--format-orientation", "landscape"], JSON.stringify(strip(1920, 240)));
   assert.equal(orientation.code, 2, orientation.output);
-  const wrong = await invoke(["--json", "playlist", "create", "-", "--format-region", "middle", "--format-orientation", "landscape"], JSON.stringify(strip(1920, 240)));
+  const wrong = await invoke(["--json", "playlist", "create", "--context", "Test context.", "-", "--format-region", "middle", "--format-orientation", "landscape"], JSON.stringify(strip(1920, 240)));
   assert.equal(wrong.code, 2, wrong.output);
-  const starter = await invoke(["--json", "playlist", "create", "--starter", "urgent-notice", "--format-region", "footer", "--format-orientation", "landscape"]);
+  const starter = await invoke(["--json", "playlist", "create", "--context", "Test context.", "--starter", "urgent-notice", "--format-region", "footer", "--format-orientation", "landscape"]);
   assert.equal(starter.code, 2, starter.output);
   assert.deepEqual(writes, []);
 });

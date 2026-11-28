@@ -118,6 +118,8 @@ export interface RunMediaUploadBatchInput {
   defaultTag?: string;
   /** The media folder every item is declared into (folder_id at declare). */
   folderId?: string;
+  /** The context of every new media of the batch, sent on each declaration. */
+  context?: string;
   transcodeOptions: TranscodeOptions;
   noTranscode: boolean;
   reporter: ProgressReporter;
@@ -750,6 +752,7 @@ async function uploadPendingItem(
     explicitContentType: item.content_type,
     tag: item.tag,
     ...(input.folderId ? { folderId: input.folderId } : {}),
+    ...(input.context !== undefined ? { context: input.context } : {}),
     transcodeOptions: input.transcodeOptions,
     noTranscode: input.noTranscode,
     reporter: input.noProgress ? silentProgressReporter() : input.reporter,
@@ -815,7 +818,7 @@ async function uploadPendingItem(
           mediaId: submitted.mediaId,
           revision,
           operationId: submitted.operation.id,
-          warnings: transcodeWarnings(prepared.transcode?.warnings),
+          warnings: [...transcodeWarnings(prepared.transcode?.warnings), ...submitted.warnings],
         };
       } catch (error) {
         data.transfer_ms += Math.max(0, input.runtime.now().getTime() - started);

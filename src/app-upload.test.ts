@@ -49,7 +49,7 @@ async function runApp(
 for (const action of ["upload", "update"] as const) {
   test(`app ${action} sends the archive straight to the object store where the server takes it, with the streamed envelope`, async (t) => {
     const fixture = await appFixture(t);
-    const argv = ["app", action, ...(action === "update" ? ["app_EXISTING", fixture.appDir, "--expect-rev", "7"] : [fixture.appDir, "--name", "Lobby board"]), "--poll-ms", "1"];
+    const argv = ["app", action, ...(action === "update" ? ["app_EXISTING", fixture.appDir, "--expect-rev", "7"] : [fixture.appDir, "--name", "Lobby board", "--context", "Test context."]), "--poll-ms", "1"];
 
     const streamed = memoryBackend();
     if (action === "update") {
@@ -72,7 +72,7 @@ for (const action of ["upload", "update"] as const) {
     const declare = transport.calls.find((call) => call.path === declarePath)!;
     const data = direct.envelope.data;
     assert.deepEqual(declare.body, {
-      ...(action === "upload" ? { name: "Lobby board" } : {}),
+      ...(action === "upload" ? { name: "Lobby board", context: "Test context." } : {}),
       sha256: data.pack.sha256,
       compressed_bytes: (declare.body as { compressed_bytes: number }).compressed_bytes,
       expanded_bytes: (declare.body as { expanded_bytes: number }).expanded_bytes,
@@ -134,7 +134,7 @@ for (const explicit of [false, true]) {
       assert.equal((await readConfigFile(configPath, fixture.fs))?.project_id, south);
     }
     const puts: SignedRawPutRequest[] = [];
-    const result = await runApp(fixture, ["app", "upload", fixture.appDir, "--name", "Cafe Menu",
+    const result = await runApp(fixture, ["app", "upload", "--context", "Test context.", fixture.appDir, "--name", "Cafe Menu",
       ...(explicit ? ["--project-id", south] : [])], transport, puts);
     assert.equal(result.code, 0, JSON.stringify(result.envelope));
     assert.equal(result.envelope.context.project.id, south);
@@ -170,19 +170,19 @@ function directOnly(failures: number, commitStatus: number, code: string): { tra
 test("app upload repeats a commit the server could not answer", async (t) => {
   const fixture = await appFixture(t);
   const recovered = directOnly(2, 500, "dependency_unavailable");
-  const result = await runApp(fixture, ["app", "upload", fixture.appDir, "--no-wait"], recovered.transport, []);
+  const result = await runApp(fixture, ["app", "upload", "--context", "Test context.", fixture.appDir, "--no-wait"], recovered.transport, []);
   assert.equal(result.code, 0, JSON.stringify(result.envelope));
   assert.equal(recovered.commits(), 3);
   assert.equal(result.envelope.data.application.release_id, "rel_AAAAAAAAAAAAAAAAAAAAAAAA");
 
   const unavailable = directOnly(10, 500, "dependency_unavailable");
-  const failed = await runApp(fixture, ["app", "upload", fixture.appDir, "--no-wait"], unavailable.transport, []);
+  const failed = await runApp(fixture, ["app", "upload", "--context", "Test context.", fixture.appDir, "--no-wait"], unavailable.transport, []);
   assert.notEqual(failed.code, 0);
   assert.equal(failed.envelope.error.code, "dependency_unavailable");
   assert.equal(unavailable.commits(), 4, "the commit is sent four times in all");
 
   const refused = directOnly(10, 400, "invalid_request");
-  const rejected = await runApp(fixture, ["app", "upload", fixture.appDir, "--no-wait"], refused.transport, []);
+  const rejected = await runApp(fixture, ["app", "upload", "--context", "Test context.", fixture.appDir, "--no-wait"], refused.transport, []);
   assert.notEqual(rejected.code, 0);
   assert.equal(refused.commits(), 1, "a refusal is not repeated");
 });
@@ -191,7 +191,7 @@ test("app upload does not commit when the signed PUT is refused", async (t) => {
   const fixture = await appFixture(t);
   const transport = memoryBackend({ features: DIRECT });
   const puts: SignedRawPutRequest[] = [];
-  const result = await runApp(fixture, ["app", "upload", fixture.appDir, "--no-wait"], transport, puts, 403);
+  const result = await runApp(fixture, ["app", "upload", "--context", "Test context.", fixture.appDir, "--no-wait"], transport, puts, 403);
   assert.notEqual(result.code, 0);
   assert.equal(result.envelope.error.code, "transport_error");
   assert.match(result.envelope.error.detail, /Application package upload was refused by storage: HTTP 403/);
@@ -205,14 +205,14 @@ test("app upload sends the package again after a dropped connection, and the sam
 
   let calls = 0;
   const once = memoryBackend({ features: DIRECT });
-  const recovered = await runApp(fixture, ["app", "upload", fixture.appDir, "--no-wait"], once, [], 200,
+  const recovered = await runApp(fixture, ["app", "upload", "--context", "Test context.", fixture.appDir, "--no-wait"], once, [], 200,
     () => (calls += 1) === 1 ? reset() : Promise.resolve({ status: 200 }));
   assert.equal(recovered.code, 0, JSON.stringify(recovered.envelope));
   assert.equal(calls, 2, "one dropped connection costs one more PUT, not the command");
 
   const transport = memoryBackend({ features: DIRECT });
   const puts: SignedRawPutRequest[] = [];
-  const failed = await runApp(fixture, ["app", "upload", fixture.appDir, "--no-wait"], transport, puts, 200, reset);
+  const failed = await runApp(fixture, ["app", "upload", "--context", "Test context.", fixture.appDir, "--no-wait"], transport, puts, 200, reset);
   assert.equal(failed.code, 10, JSON.stringify(failed.envelope));
   assert.equal(puts.length, 4);
   assert.equal(failed.envelope.error.operation_id, "op_AAAAAAAAAAAAAAAAAAAAAAAA");
@@ -222,7 +222,7 @@ test("app upload sends the package again after a dropped connection, and the sam
   assert.equal(transport.calls.some((call) => call.path.endsWith("/cancel") || call.path.endsWith("/commit")), false);
   const declareKey = (path: string) => transport.calls.filter((call) => call.path === path).map((call) => call.headers?.["idempotency-key"]);
 
-  const resumed = await runApp(fixture, ["app", "upload", fixture.appDir, "--no-wait"], transport, puts);
+  const resumed = await runApp(fixture, ["app", "upload", "--context", "Test context.", fixture.appDir, "--no-wait"], transport, puts);
   assert.equal(resumed.code, 0, JSON.stringify(resumed.envelope));
   const keys = declareKey("/api/applications/uploads");
   assert.equal(keys.length, 2);

@@ -1136,11 +1136,6 @@ export interface Screen {
   takeover?: ScreenTakeover;
   /** What the runtime manifest is built from; absent when the screen shows no playlist. */
   effective_playlist?: ScreenEffectivePlaylist;
-  /**
-   * Opaque agent JSON object. Absent when unset. ScreenRig never reads or uses
-   * it. Not on the runtime manifest and never authorization.
-   */
-  comments?: Record<string, unknown>;
   /** The fleet link that created this screen. Read-only; it stays after the link is deleted. */
   fleet_link_id?: string;
   /** The screen folder holding this screen (screen folder list); absent at the project root. Moved with POST /api/screens/move. */
@@ -1352,16 +1347,13 @@ export interface ScreenActionResult {
   next_cursor?: string;
 }
 
-/** PUT /api/comment/... body. Compact UTF-8 JSON of comments must be ≤ 1024 bytes. */
-export interface CommentsWrite {
-  comments: Record<string, unknown>;
-}
-
 export interface PairScreen {
   code: string;
   label?: string;
   /** Required of a caller limited to screens, and a folder of its scope. */
   folder_id?: string;
+  /** The new screen's context. */
+  context?: string;
 }
 
 export interface ProvisionScreen {
@@ -1484,6 +1476,8 @@ export interface MediaUploadDeclaration {
   tag?: string;
   /** The media folder the ready file lands in; omitted lands it at the library root. An uploader must send one of its folders. */
   folder_id?: string;
+  /** The new media's context, written when the upload commits. */
+  context?: string;
 }
 
 /** The subset of a ready Media row that `media download` verifies against. */
@@ -1525,6 +1519,8 @@ export interface ApplicationUploadDeclaration {
   expanded_bytes: number;
   file_count: number;
   sdk_version?: string;
+  /** A new application's context. A release declaration carries none. */
+  context?: string;
 }
 
 /**
@@ -2787,7 +2783,7 @@ export interface ScreenExplainAt {
 export interface OrganizationSummary { id: string; name: string }
 export interface ProjectContext { in_token?: boolean; organization: OrganizationSummary; project: Project; owner_user_id?: string }
 export interface ProjectContextList { projects: ProjectContext[] }
-export interface ProjectCreate { name: string; organization_id?: string; organization_name?: string }
+export interface ProjectCreate { name: string; organization_id?: string; organization_name?: string; context?: string }
 export type CreatedProject = ProjectContext;
 
 /** Reviews: playlist and screen changes proposed under Propose access, and ad creatives. */

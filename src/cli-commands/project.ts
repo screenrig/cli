@@ -6,6 +6,7 @@ import { positiveInteger, projectSubset, reportFormatOption, reportOutputOption 
 import { LIMITS_HELP } from "../help-text.js";
 import { playsInstantOption } from "../playback-export.js";
 import { subcommand } from "./subcommand.js";
+import { addContextOptions } from "./context-options.js";
 
 export function registerProjectCommands(root: Command, bind: CommandActionBinder): void {
   const project = root.command("project").description("Create, select, and manage projects");
@@ -13,11 +14,12 @@ export function registerProjectCommands(root: Command, bind: CommandActionBinder
     .requiredOption("--projects <IDS>", "Select 1–64 project IDs separated by commas or spaces", projectSubset)
     .action(bind(handleProjectToken));
   project.command("list").description("List this identity's accessible projects by organization").action(bind(handleProjectList));
-  project.command("create").description("Create and select a named project; defaults to the current or administered organization")
+  const create = project.command("create").description("Create and select a named project; defaults to the current or administered organization")
     .argument("<NAME>", "Project name, unique within its organization")
     .addOption(new Option("--organization-id <ID>", "Create in an organization you administer").conflicts("organization"))
     .option("--organization <NAME>", "Use an accessible organization by name, or create one when you hold no free organization")
     .action(bind(handleProjectCreate));
+  addContextOptions(create, "project");
   project.command("use").description("Select an accessible project as the last-used project")
     .argument("<ID>", "Project ID from project list").action(bind(handleProjectUse));
   project.command("moves").description("List destinations permitted for this project's owner").action(bind(handleProjectMoves));

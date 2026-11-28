@@ -18,6 +18,7 @@ import { accessClaims, serviceCredentialsFromConfig, type ServiceClientCredentia
 import { pendingReviewLines, pendingReviewWarning, reviewNext, reviewNoteHeaders } from "./reviews.js";
 import { OAuthSession, refreshExpiryDays, type SessionRuntime } from "./oauth-session.js";
 import { successEnvelope, type Warning } from "./envelope.js";
+import { contextSectionLines, liftContextWarnings, withoutContextMembers, type ContextTarget } from "./object-context.js";
 import { ExitCode } from "./exit-codes.js";
 import { CliError, configError, makeProblem, notEnrolledError, usageError } from "./problems.js";
 import type { Transport } from "./transport/types.js";
@@ -28,7 +29,6 @@ import { downloadReportFile, reportFileResult, reportFormat, wantsReportFile, ty
 import { createProgressReporter, silentProgressReporter, type ProgressReporter } from "./media/progress.js";
 import { DEFAULT_CODEC, DEFAULT_WEBP_QUALITY, MAX_EDGE, type TranscodeCodec, type TranscodeOptions } from "./media/transcode.js";
 import { SIGNAGE_PRESETS, type SignagePreset } from "./media/video-profile.js";
-import { NotesApi, resourceNoteLines, resourceNotesWarning, type NoteAboutType, type NoteList } from "./agent-notes.js";
 import { CLI_VERSION, cliDistribution } from "./version.js";
 
 
@@ -156,6 +156,17 @@ export function jsonBody(
       warnings: [...warnings, ...(response.headers.warning ? [{ code: "server_warning", message: response.headers.warning }] : [])],
     },
   );
+}
+
+/** jsonBody for a create: the answer's context_missing warnings move into the envelope's warnings. */
+export function createdJsonBody(
+  response: { body: unknown; headers: Record<string, string> },
+  requestId: string,
+  extra?: Record<string, unknown>,
+  warnings: Warning[] = [],
+) {
+  const lifted = liftContextWarnings(response.body);
+  return jsonBody({ ...response, body: lifted.body }, requestId, extra, [...warnings, ...lifted.warnings]);
 }
 
 /** The --note of a review-class write as its request header. */
@@ -342,7 +353,7 @@ export function commandHandler(
     // Sign-in reset is unauthenticated but still retains a durable retry key.
     const ordinary = (group === "dashboard" && action === "reset-sign-in")
       || Boolean(authenticated && resolved.token && (
-        ["kv", "card", "comment", "feedback", "support", "operations", "notes"].includes(group ?? "") ||
+        ["kv", "card", "context", "feedback", "support", "operations"].includes(group ?? "") ||
         (group === "app" && ["upload", "update", "rename"].includes(action ?? "")) ||
         (group === "playlist" && ["create", "update", "patch", "rename", "delete", "promote"].includes(action ?? "")) ||
         (group === "reviews" && action === "withdraw") ||
@@ -557,6 +568,24 @@ export async function simpleGet(
   };
 }
 
+/** A show command whose answer carries `context`: the JSON as is in the envelope, the context as text after the rest in human output. */
+export async function showWithContext(
+  args: ParsedArgs,
+  runtime: CliRuntime,
+  resolved: ResolvedCommandConfig,
+  pathName: string,
+  title: string,
+  target: Pick<ContextTarget, "type" | "id">,
+): Promise<CommandResult> {
+  const client = clientFor(runtime, args, resolved.apiUrl, requireToken(resolved.token));
+  const response = await client.call({ method: "GET", path: pathName });
+  return {
+    envelope: jsonBody(response, client.requestId),
+    exitCode: ExitCode.Success,
+    human: [`${title}\n${JSON.stringify(withoutContextMembers(response.body), null, 2)}`, ...contextSectionLines(response.body, target)].join("\n"),
+  };
+}
+
 /** simpleGet for a cursor-paged list: every page is read, and data holds all the items with next_cursor null. */
 export function simpleList(
   args: ParsedArgs,
@@ -704,23 +733,6 @@ export async function readFeedbackBody(args: ParsedArgs, runtime: CliRuntime): P
     return await readFile(path.resolve(runtime.cwd(), file), "utf8");
   } catch (error) {
     throw usageError(`Cannot read --body-file: ${error instanceof Error ? error.message : "read failed"}`);
-  }
-}
-
-/**
- * `screen show` and `playlist show`: open notes about that resource, one extra
- * read. The envelope gains a notes_about_resource warning naming them, data
- * stays the resource, and human output lists them. A failed read adds nothing.
- */
-export async function resourceNotes(runtime: CliRuntime, client: ApiClient, type: NoteAboutType, id: string): Promise<{ warnings: Warning[]; lines: string[] }> {
-  try {
-    const response = await new NotesApi(client).list({ aboutId: id, limit: "5" });
-    const list = (response.body ?? {}) as NoteList;
-    const warning = resourceNotesWarning(list, type, id);
-    const lines = resourceNoteLines(list, runtime.now(), id);
-    return { warnings: warning ? [warning] : [], lines: lines.length ? ["", ...lines] : [] };
-  } catch {
-    return { warnings: [], lines: [] };
   }
 }
 

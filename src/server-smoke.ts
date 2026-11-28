@@ -105,7 +105,7 @@ async function main(): Promise<void> {
     assert.ok(pairingCookie, "pairing start must issue a localhost HttpOnly cookie");
     const pairingSession = await pairingStartResponse.json() as { code?: string };
     assert.match(pairingSession.code ?? "", /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$/);
-    const pairing = await run(["--api-url", apiUrl, "screen", "pair", pairingSession.code ?? "", "--name", "CLI pairing smoke"]);
+    const pairing = await run(["--api-url", apiUrl, "screen", "pair", pairingSession.code ?? "", "--name", "CLI pairing smoke", "--context", "Server smoke screen."]);
     const pairedScreen = pairing.data?.screen as Record<string, unknown> | undefined;
     screenId = String(pairedScreen?.id ?? "");
     screenRevision = Number(pairedScreen?.revision);
@@ -142,7 +142,7 @@ async function main(): Promise<void> {
     await run(["operations", "cancel", cancelDeclaration.operation?.id ?? ""]);
 
     await run(["app", "pack", app]);
-    const upload = await run(["app", "upload", app, "--no-wait"]);
+    const upload = await run(["app", "upload", app, "--no-wait", "--context", "Server smoke application."]);
     applicationId = String(upload.data?.id ?? "");
     const operationId = String(upload.data?.operation_id ?? "");
     assert.ok(applicationId && operationId, "application upload must return id and operation_id");
@@ -150,7 +150,7 @@ async function main(): Promise<void> {
     await run(["app", "show", applicationId]);
     await run(["app", "list"]);
 
-    const playlist = await run(["playlist", "create", playlistFile]);
+    const playlist = await run(["playlist", "create", playlistFile, "--context", "Server smoke playlist."]);
     playlistId = String(playlist.data?.id ?? "");
     playlistRevision = Number(playlist.data?.revision);
     assert.ok(playlistId && Number.isInteger(playlistRevision));
@@ -198,7 +198,7 @@ async function main(): Promise<void> {
     assert.equal(shownScreen.data?.state, "active");
     await run(["screen", "list"]);
 
-    const mediaUpload = await run(["media", "upload", mediaFile, "--timeout", "90000", "--poll-ms", "250"]);
+    const mediaUpload = await run(["media", "upload", mediaFile, "--context", "Server smoke media.", "--timeout", "90000", "--poll-ms", "250"]);
     const mediaOperation = mediaUpload.data?.operation as { result?: Record<string, unknown> } | undefined;
     mediaId = String(mediaOperation?.result?.media_id ?? "");
     assert.ok(mediaId, "terminal media operation must return media_id");

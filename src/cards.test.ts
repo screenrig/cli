@@ -363,12 +363,12 @@ test("playlist create/update validate schemas before uploading card JSON", async
   f.transport.on("POST", "/api/playlists", request => ok({ ...(request.body as object), id: "pl_MENU", revision: 1 }));
   f.transport.on("PUT", "/api/playlists/pl_MENU", request => ok({ ...(request.body as object), id: "pl_MENU", revision: 2 }));
   const bound = playlist({ title: "Lunch", theme: "neomustard" }, "menu-main");
-  const created = await f.invoke(["playlist", "create", "-"], JSON.stringify(bound));
+  const created = await f.invoke(["playlist", "create", "--context", "Test context.", "-"], JSON.stringify(bound));
   assert.equal(created.code, 0, created.stdout); assert.deepEqual(created.body.data.pages, bound.pages);
   assert.equal((await f.invoke(["playlist", "update", "pl_MENU", "-"], JSON.stringify(bound))).code, 0);
   const writes = f.transport.calls.filter(call => ["POST", "PUT"].includes(call.method)).length;
   for (const doc of [playlist({ title: 5 }, "menu-main"), playlist({ sections: [{ title: "Lunch" }] }, "menu-main"), playlist({}), playlist({ sections: [{ title: "x".repeat(31) }] }), playlist({ sections: [{ title: "Lunch" }], extra: true })]) {
-    const result = await f.invoke(["playlist", "create", "-"], JSON.stringify(doc)); assert.equal(result.code, 2, result.stdout);
+    const result = await f.invoke(["playlist", "create", "--context", "Test context.", "-"], JSON.stringify(doc)); assert.equal(result.code, 2, result.stdout);
   }
   assert.equal(f.transport.calls.filter(call => ["POST", "PUT"].includes(call.method)).length, writes);
   assert.equal((await f.invoke(["playlist", "validate", "-"], JSON.stringify(bound))).code, 0);
@@ -510,13 +510,13 @@ test("card create uses an explicit project parent, stdin params and a saved repl
   const f = await subsetFixture(t);
   const keys: string[] = [];
   f.transport.on("POST", `${selectedPath}/cards`, req => {
-    assert.deepEqual(req.body, { type: "menu", major: 1, params: { title: "Lunch" } });
+    assert.deepEqual(req.body, { type: "menu", major: 1, params: { title: "Lunch" }, context: "Test context." });
     assert.equal(req.headers?.["screenrig-project"], undefined);
     keys.push(req.headers!["idempotency-key"]!);
     if (keys.length === 1) throw networkError("lost response");
     return ok({ id: instanceId, revision: 1 });
   });
-  const argv = ["card", "create", "--type", "menu", "--major", "1", "--file", "-"];
+  const argv = ["card", "create", "--context", "Test context.", "--type", "menu", "--major", "1", "--file", "-"];
   assert.notEqual((await f.invoke(argv, '{"title":"Lunch"}')).code, 0);
   assert.equal((await f.invoke(argv, '{"title":"Lunch"}')).body.data.id, instanceId);
   assert.equal(keys[0], keys[1]);
@@ -569,7 +569,7 @@ test("instance data preserves revision refusals and rejects nonobject input befo
   const f = await subsetFixture(t);
   f.transport.on("PUT", `${instancePath}/data`, () => ({ status: 409, headers: {}, body: { code: "revision_conflict", status: 409, title: "Revision conflict" } }));
   assert.equal((await f.invoke(["card", "data", "put", instanceId, "--file", "-", "--expect-rev", "3"], "{}")).body.error.code, "revision_conflict");
-  for (const argv of [["card", "create", "--type", "menu"], ["card", "params", instanceId], ["card", "data", "put", instanceId]]) {
+  for (const argv of [["card", "create", "--context", "Test context.", "--type", "menu"], ["card", "params", instanceId], ["card", "data", "put", instanceId]]) {
     const count = f.transport.calls.length;
     assert.notEqual((await f.invoke([...argv, "--file", "-"], "[]")).code, 0);
     assert.equal(f.transport.calls.length, count);

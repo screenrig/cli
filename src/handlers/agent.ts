@@ -19,7 +19,9 @@ import { installSource } from "../install-source.js";
 import { serviceLogin, serviceLogout } from "../service-login.js";
 import { redactText } from "../redact.js";
 import { agentPlatform, validateAgent, validateAgentSelfStatus } from "../agent-identity.js";
-import { AGENT_SELF_PATH, notesHint, notesHintWarning, selfNoteCounts, selfNotesField, type NoteCounts } from "../agent-notes.js";
+import { selfContextField, selfContextLines } from "../object-context.js";
+
+const AGENT_SELF_PATH = "/api/agents/self";
 import { CLI_VERSION } from "../version.js";
 import { clientFor, commandHandler, credentialRetiredError, humanLines, identityForCommand, isPlainContactEmail, oauthSessionFor, oauthSessions, requireFlagValue, requirePrivateNoStore, sessionRuntime, type CommandResult, type ResolvedCommandConfig } from "../commands.js";
 
@@ -169,7 +171,7 @@ export async function login(args: ParsedArgs, runtime: CliRuntime, resolved: Res
   const self = await selfStatusFor(runtime, args, signedIn.apiUrl, token);
   // The grant's scope names the level; the server reports what caps it now.
   const levels = accessFields({ access, effective_access: self?.effective_access, access_limited_by: self?.access_limited_by });
-  return withNotesHint({
+  return {
     envelope: successEnvelope({
       status: "signed_in",
       project: context.project,
@@ -183,7 +185,7 @@ export async function login(args: ParsedArgs, runtime: CliRuntime, resolved: Res
       ["project", `${context.organization.name} / ${context.project.name} (${context.project.id})`],
       ...levels.lines,
     ]),
-  }, self ? selfNoteCounts(self) : undefined);
+  };
 }
 
 export async function logout(_args: ParsedArgs, runtime: CliRuntime, resolved: ResolvedCommandConfig): Promise<CommandResult> {
@@ -223,19 +225,7 @@ export function safeAgentSummary(agent: Agent) {
   };
 }
 
-/** New and due project notes: a notes_waiting warning in the envelope, and one line after human output. */
-export function withNotesHint(result: CommandResult, counts: NoteCounts | undefined): CommandResult {
-  const warning = notesHintWarning(counts);
-  const hint = notesHint(counts);
-  if (!warning || !hint) return result;
-  return {
-    ...result,
-    envelope: { ...result.envelope, warnings: [...result.envelope.warnings, warning] },
-    human: result.human ? `${result.human}\n${hint}` : hint,
-  };
-}
-
-/** The calling agent's self status (note counts, access levels). Any failure means none. */
+/** The calling agent's self status (access levels). Any failure means none. */
 export async function selfStatusFor(runtime: CliRuntime, args: ParsedArgs, apiUrl: string, token: string | undefined): Promise<Record<string, unknown> & { access?: AccessLevel; effective_access?: AccessLevel; access_limited_by?: "project" | "person" } | undefined> {
   if (!token) return undefined;
   try {
@@ -291,17 +281,17 @@ export async function agentStatus(
     const self = validateAgentSelfStatus(response.body);
     const agent = self.agent;
     const status = agent.state === "active" ? "active" : agent.state === "revoked" ? "disconnected" : "connecting";
-    const notes = selfNotesField(response.body);
+    const context = selfContextField(response.body);
     const levels = accessFields(self);
-    return withNotesHint({
+    return {
       envelope: successEnvelope({
         status, connection_ready: self.connection_ready, ...levels.data,
         ...(self.screen_scope ? { screen_scope: self.screen_scope } : {}),
         ...(self.person_screen_scope ? { person_screen_scope: self.person_screen_scope } : {}),
-        agent: safeAgentSummary(agent), ...(notes ? { notes } : {}),
+        agent: safeAgentSummary(agent), ...(context ? { context } : {}),
       }, { request_id: client.requestId }),
       exitCode: ExitCode.Success,
-      human: humanLines("Agent", [
+      human: [humanLines("Agent", [
         ["status", status],
         ["id", agent.id],
         ["name", agent.name],
@@ -314,8 +304,8 @@ export async function agentStatus(
         ["version", agent.version],
         ["connection_ready", self.connection_ready ? "true" : "false"],
         ["last_used_at", agent.last_used_at],
-      ]),
-    }, selfNoteCounts(response.body));
+      ]), ...selfContextLines(context)].join("\n"),
+    };
   } catch (err) {
     if (!(err instanceof CliError) || err.problem.code !== "unauthorized") throw err;
     const next = {

@@ -845,38 +845,6 @@ test("login --access propose asks for access:propose and reports the level the p
   }
 });
 
-test("a completed login names the agent's new and due project notes in a notes_waiting warning", async () => {
-  const self = { agent: { id: AGENT, name: "ScreenRig CLI", agent_type: "cli", capabilities: ["screens"], state: "active",
-    authenticated_requests: 0, metered_credits: 0, created_at: NOW.toISOString() }, connection_ready: true, notes: { open: 4, new: 3, due: 1 } };
-  const signIn = () => withDiscovery(new FakeTransport())
-    .on("POST", "/oauth/device_authorization", () => json(200, { device_code: "D".repeat(43), user_code: "BCDF-GHJK",
-      verification_uri: "https://screenrig.ai/dashboard/connect", verification_uri_complete: "https://screenrig.ai/dashboard/connect?code=BCDF-GHJK",
-      expires_in: 600, interval: 5 }))
-    .on("POST", "/oauth/token", () => tokenResponse(access(), refresh(1)))
-    .on("GET", "/api/project", () => projectBody())
-    .on("GET", "/api/agents/self", () => json(200, self, { "cache-control": "private, no-store" }));
-  for (const human of [false, true]) {
-    const h = await harness({ api_url: API });
-    try {
-      const transport = signIn();
-      const result = await h.cli([human ? "--human" : "--json", "login"], transport);
-      assert.equal(result.code, 0, result.stdout);
-      assert.equal(transport.calls.filter((call) => call.path === "/api/agents/self").length, 1);
-      const hint = "3 new project notes, 1 due for review: screenrig notes";
-      assert.equal(result.stderr.includes(hint), false);
-      if (human) {
-        assert.match(result.stdout, new RegExp(`Signed in\n[^]*\n${hint}\n$`));
-      } else {
-        const envelope = JSON.parse(result.stdout);
-        assert.equal(envelope.data.status, "signed_in");
-        assert.deepEqual(envelope.warnings, [{ code: "notes_waiting", message: "3 new project notes, 1 due for review: run screenrig notes" }]);
-      }
-    } finally {
-      await h.done();
-    }
-  }
-});
-
 test("login from a signed-in installation extends its grant and selects the approved project", async () => {
   const live = access();
   const config = grantConfig({}, live);

@@ -1,5 +1,6 @@
 import { positiveInteger, revision } from "./options.js";
 import type { CommandActionBinder } from "./types.js";
+import { addContextOptions } from "./context-options.js";
 import { handleAppPack, handleAppTypes, handleAppUpload, handleAppUpdate, handleAppList, handleAppShow, handleAppRename, handleAppDelete } from "../handlers/app.js";
 import { handleAppDev } from "../handlers/app-dev.js";
 import { handleAppReleases, handleAppUseRelease } from "../app-releases.js";
@@ -28,12 +29,13 @@ export function registerAppCommands(root: Command, bind: CommandActionBinder): v
     .argument("[directory]", "Directory to write screenrig.d.ts into; defaults to the current directory")
     .action(bind(handleAppTypes));
 
-  app.command("upload").description("Upload an application directory")
+  const upload = app.command("upload").description("Upload an application directory as a new application")
     .argument("<directory>", "Local directory")
     .option("--name <NAME>", "Set the application name")
     .option("--no-wait", "Return after acceptance without waiting for processing")
     .option("--poll-ms <MS>", "Set the operation polling interval", positiveInteger("poll-ms"))
     .action(bind(handleAppUpload));
+  addContextOptions(upload, "application");
 
   app.command("update").description("Publish a new application release")
     .argument("<id>", "Application identifier")

@@ -9,11 +9,11 @@ import { CliError } from "./problems.js";
 const usage = (error: unknown) => error instanceof CliError && error.problem.code === "usage_error";
 
 test("negated options only become flags when explicitly supplied", () => {
-  const plain = parseArgv(["media", "upload", "clip.mp4"]);
+  const plain = parseArgv(["media", "upload", "--context", "Test context.", "clip.mp4"]);
   for (const name of ["no-wait", "no-audio", "no-transcode", "no-progress"]) assert.equal(Object.hasOwn(plain.flags, name), false);
-  const provided = parseArgv(["media", "upload", "clip.mp4", "--no-wait", "--no-audio", "--no-progress"]);
+  const provided = parseArgv(["media", "upload", "--context", "Test context.", "clip.mp4", "--no-wait", "--no-audio", "--no-progress"]);
   for (const name of ["no-wait", "no-audio", "no-progress"]) assert.equal(provided.flags[name], true);
-  assert.equal(Object.hasOwn(parseArgv(["media", "upload", "clip.mp4"]).flags, "no-wait"), false, "parse state must not leak between invocations");
+  assert.equal(Object.hasOwn(parseArgv(["media", "upload", "--context", "Test context.", "clip.mp4"]).flags, "no-wait"), false, "parse state must not leak between invocations");
 });
 
 test("global options retain their meaning around nested command paths", () => {
@@ -29,12 +29,12 @@ test("global options retain their meaning around nested command paths", () => {
 
 test("missing option values cannot swallow switches or use text after the terminator", () => {
   for (const argv of [
-    ["app", "upload", "site", "--name", "--no-wait"],
-    ["app", "upload", "--name", "--no-wait", "--", "--name=--no-wait"],
+    ["app", "upload", "--context", "Test context.", "site", "--name", "--no-wait"],
+    ["app", "upload", "--context", "Test context.", "--name", "--no-wait", "--", "--name=--no-wait"],
     ["screen", "list", "--timeout", "--json"],
     ["--help", "-h"], ["--version", "-V"],
   ]) assert.throws(() => parseArgv(argv), usage);
-  assert.equal(parseArgv(["app", "upload", "site", "--name=--no-wait"]).flags.name, "--no-wait");
+  assert.equal(parseArgv(["app", "upload", "--context", "Test context.", "site", "--name=--no-wait"]).flags.name, "--no-wait");
   assert.equal(parseArgv(["app", "pack", "--", "--help"]).positionals[2], "--help");
 });
 

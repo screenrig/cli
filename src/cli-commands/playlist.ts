@@ -8,6 +8,7 @@ import { handlePlaylistPageAdd, handlePlaylistPageRemove, handlePlaylistPageRepl
 import { tagList } from "../campaigns.js";
 import { handlePlaylistFields, handlePlaylistInstances, templateClearOption, templateSetOption } from "../playlist-fields.js";
 import { subcommand } from "./subcommand.js";
+import { addContextOptions } from "./context-options.js";
 
 const REGIONS = ["header", "footer", "side"];
 const ORIENTATIONS = ["landscape", "portrait"];
@@ -58,6 +59,8 @@ export function registerPlaylistCommands(root: Command, bind: CommandActionBinde
     .addOption(new Option("--format-region <REGION>", REGION_HELP).choices(REGIONS))
     .addOption(new Option("--format-orientation <ORIENTATION>", ORIENTATION_HELP).choices(ORIENTATIONS))
     .action(bind(handlePlaylistCreate));
+  addContextOptions(create, "playlist", true);
+  addCommandNotes(create, "A playlist created from a file, --from-template or --starter needs --context TEXT or --context-file FILE (not with --dry-run, which creates nothing).");
   requireOptionGroup(create, "atMostOne", ["--from-template", "--starter", "--format-region"]);
   requireOptionGroup(create, "together", ["--format-region", "--format-orientation"]);
   requireOptionGroup(create, "requires", ["--set", "--from-template"]);

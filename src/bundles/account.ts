@@ -8,7 +8,7 @@ import { registerBillingCommands } from "../cli-commands/billing.js";
 import { registerAgentCommands } from "../cli-commands/agent.js";
 import { registerServiceClientCommands } from "../cli-commands/service-client.js";
 import { registerDashboardCommands } from "../cli-commands/dashboard.js";
-import { registerAgentNotesCommands } from "../cli-commands/agent-notes.js";
+import { registerContextCommands } from "../cli-commands/context.js";
 import { registerFeedbackCommands } from "../cli-commands/feedback.js";
 import { registerSupportCommands } from "../cli-commands/support.js";
 import { registerDoctorCommands } from "../cli-commands/doctor.js";
@@ -24,7 +24,7 @@ export function register(root: Command, bind: CommandActionBinder): void {
   registerAgentCommands(root, bind);
   registerServiceClientCommands(root, bind);
   registerDashboardCommands(root, bind);
-  registerAgentNotesCommands(root, bind);
+  registerContextCommands(root, bind);
   registerFeedbackCommands(root, bind);
   registerSupportCommands(root, bind);
   registerDoctorCommands(root, bind);

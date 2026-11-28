@@ -227,7 +227,7 @@ test("media upload reuses its earlier upload with one request for the media list
       status: 200, headers: {},
       body: { id: "op_EARLIER", kind: "media.upload", state: "succeeded", created_at: earlier.created_at, updated_at: earlier.updated_at, result: { media_id: earlier.id } },
     }));
-  const result = await cli(["--json", "media", "upload", file, "--no-transcode"], transport, env);
+  const result = await cli(["--json", "media", "upload", "--context", "Test context.", file, "--no-transcode"], transport, env);
   assert.equal(result.code, ExitCode.Success, result.stdout);
   assert.equal(result.envelope.data.reused, true);
   assert.equal(result.envelope.data.media_id, earlier.id);
@@ -249,7 +249,7 @@ test("media upload looks at the first page of the library only, whatever its siz
   const transport = new FakeTransport()
     .on("GET", "/api/project/capabilities", () => ({ status: 200, headers: {}, body: { media_video_bytes: 500_000_000 } }))
     .on("GET", "/api/media", (req) => listPage(req, Array.from({ length: 5 }, (_, n) => row(n)), 1));
-  await cli(["--json", "media", "upload", file, "--no-transcode", "--tag", "Lobby"], transport, env);
+  await cli(["--json", "media", "upload", "--context", "Test context.", file, "--no-transcode", "--tag", "Lobby"], transport, env);
   const lists = transport.calls.filter((call) => call.method === "GET" && call.path === "/api/media");
   assert.equal(lists.length, 1, "five pages in the library, one request made");
   assert.deepEqual(lists[0]?.query, { primitive: "video", tag: "Lobby" }, "the lookup is narrowed by what the upload names");
@@ -273,7 +273,7 @@ test("media upload reuses normalized media by its original upload identity", asy
       status: 200, headers: {},
       body: { id: "op_EARLIER", kind: "media.upload", state: "succeeded", created_at: earlier.created_at, updated_at: earlier.updated_at, result: { media_id: earlier.id } },
     }));
-  const result = await cli(["--json", "media", "upload", file, "--no-transcode"], transport, env);
+  const result = await cli(["--json", "media", "upload", "--context", "Test context.", file, "--no-transcode"], transport, env);
   assert.equal(result.code, ExitCode.Success, result.stdout);
   assert.equal(result.envelope.data.reused, true);
   assert.equal(result.envelope.data.media_id, earlier.id);

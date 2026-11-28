@@ -6,6 +6,8 @@ import type {
   OperationAccepted,
 } from "./adapters/protocol.js";
 import type { ApiClient } from "./client.js";
+import type { Warning } from "./envelope.js";
+import { contextBody, liftContextWarnings } from "./object-context.js";
 import { performSignedBodyPut, validateMediaUploadSession } from "./media-upload.js";
 import { CliError, usageError } from "./problems.js";
 import { fetchSignedRawPut, type CliRuntime } from "./runtime.js";
@@ -25,6 +27,8 @@ export interface DirectApplicationUpload {
   ifMatch?: string;
   /** Normalized name of a new application. */
   name?: string;
+  /** The new application's context; a release has none. */
+  context?: string;
   sdkVersion: string;
   packed: { archive: Uint8Array; sha256: string; compressed_bytes: number; expanded_bytes: number; file_count: number };
 }
@@ -39,10 +43,11 @@ const COMMIT_ATTEMPTS = 4;
  * start while its URL is valid. Answers the same accepted body the streamed
  * POST does, with the commit's response.
  */
-export async function uploadApplicationDirect(input: DirectApplicationUpload): Promise<{ accepted: OperationAccepted; response: TransportResponse }> {
+export async function uploadApplicationDirect(input: DirectApplicationUpload): Promise<{ accepted: OperationAccepted; response: TransportResponse; warnings: Warning[] }> {
   const { runtime, client, packed } = input;
   const declaration: ApplicationUploadDeclaration = {
     ...(input.name ? { name: input.name } : {}),
+    ...(input.applicationId ? {} : contextBody(input.context)),
     sha256: packed.sha256,
     compressed_bytes: packed.compressed_bytes,
     expanded_bytes: packed.expanded_bytes,
@@ -59,7 +64,8 @@ export async function uploadApplicationDirect(input: DirectApplicationUpload): P
   if (declared.headers["cache-control"] !== "private, no-store") {
     throw usageError("Application upload declaration did not return the required private, no-store cache policy.");
   }
-  const body = declared.body as ApplicationUploadSession;
+  const lifted = liftContextWarnings(declared.body);
+  const body = lifted.body as ApplicationUploadSession;
   const session = validateMediaUploadSession(body, runtime.now().getTime(), "Application upload");
   if (typeof body.application_id !== "string" || !body.application_id || typeof body.release_id !== "string" || !body.release_id) {
     throw usageError("Application upload declaration returned an invalid binding.");
@@ -73,6 +79,7 @@ export async function uploadApplicationDirect(input: DirectApplicationUpload): P
   return {
     accepted: { id: body.application_id, release_id: body.release_id, operation_id: session.operationId },
     response,
+    warnings: lifted.warnings,
   };
 }
 

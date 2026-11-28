@@ -21,7 +21,7 @@ const invalid = [
   ["screen", "list", "-x"],
   ["screen", "show", "scr_TEST", "--name=secret"],
   ["screen", "archive", "scr_TEST", "--expect-rev", "oops"],
-  ["media", "upload", "poster.png", "--no-transcode", "--codec", "h264"],
+  ["media", "upload", "--context", "Test context.", "poster.png", "--no-transcode", "--codec", "h264"],
   ["media", "update", "med_TEST", "--tag", "x", "--clear-tag", "--expect-rev", "1"],
   ["feedback", "bug", "Title", "--body", "x", "--body-file", "x.md"],
   ["kv", "set", "key", "--app-id", "app_TEST", "--json-value", "{}", "--file", "x"],
@@ -43,8 +43,8 @@ test("supported values, empty byte payload, and help paths remain valid", () => 
     ["playlist", "show", "pl_TEST"],
     ["app", "pack", "--", "--directory"],
     ["kv", "set", "key", "--app-id", "app_TEST", "--value-base64=", "--content-type", "text/plain"],
-    ["--help"], ["--version"], ["screen"], ["comment", "show"],
-    ["screen", "assign", "--help"], ["help", "comment", "show", "screen"], ["help", "help"],
+    ["--help"], ["--version"], ["screen"], ["context"],
+    ["screen", "assign", "--help"], ["help", "context", "show"], ["help", "help"],
   ]) assert.doesNotThrow(() => parseArgv(argv), JSON.stringify(argv));
   assert.equal(parseArgv(["app", "pack", "--", "--directory"]).positionals[2], "--directory");
 });
@@ -57,7 +57,8 @@ test("a lone - is accepted wherever the help documents stdin, and only there", (
     [["screen", "reboot-schedule", "set", "scr_TEST", "--file", "-"], "file"],
     [["notifications", "create", "--email", "owner", "--conditions", "screen_offline", "--audience", "-"], "audience"],
     [["notifications", "update", "ntf_AAAAAAAAAAAAAAAAAAAA", "--audience", "-"], "audience"],
-    [["comment", "set", "screen", "scr_TEST", "--file", "-"], "file"],
+    [["context", "set", "screen", "scr_TEST", "--file", "-"], "file"],
+    [["screen", "pair", "ABC234", "--context-file", "-"], "context-file"],
     [["playback", "plays", "--from", "7d", "--format", "csv", "--output", "-"], "output"],
     [["ads", "direct", "report", "adc_TEST", "--format", "csv", "--output", "-"], "output"],
   ] as const) {
@@ -86,6 +87,6 @@ test("an unknown subcommand is named when it is a plain command word", () => {
 });
 
 test("conflicting options are named by their declared flags", () => {
-  assert.throws(() => parseArgv(["media", "upload", "poster.png", "--no-transcode", "--codec", "h264"]),
+  assert.throws(() => parseArgv(["media", "upload", "--context", "Test context.", "poster.png", "--no-transcode", "--codec", "h264"]),
     (error: unknown) => error instanceof CliError && /--no-transcode cannot be used with --codec|--codec cannot be used with --no-transcode/.test(error.problem.detail));
 });

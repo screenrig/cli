@@ -144,7 +144,7 @@ test("silent delivery rejects unexpected audio; absent HEVC scan metadata stays 
 });
 
 test("signage flags parse without consuming positional files", () => {
-  const args = parseArgv(["media", "upload", "clip.mov", "--preset", "signage-1080p30", "--no-audio"]);
+  const args = parseArgv(["media", "upload", "--context", "Test context.", "clip.mov", "--preset", "signage-1080p30", "--no-audio"]);
   assert.equal(args.positionals.at(-1), "clip.mov");
   const options = transcodeOptionsFromArgs(args);
   assert.equal(options.preset, "signage-1080p30");
@@ -152,6 +152,6 @@ test("signage flags parse without consuming positional files", () => {
   assert.equal(options.codec, "h264");
   assert.equal(options.maxEdge, undefined, "no --max-edge leaves the 1920x1080 default to the video profile");
   assert.equal(options.maxFps, undefined, "no --max-fps leaves 30 fps, or the preset's rate, to the video profile");
-  assert.equal(transcodeOptionsFromArgs(parseArgv(["media", "upload", "clip.mov", "--preset", "signage-1080p60", "--codec", "hevc"])).preset, "signage-1080p60");
-  assert.equal(transcodeOptionsFromArgs(parseArgv(["media", "upload", "clip.mov", "--max-edge", "3840"])).maxEdge, 3840);
+  assert.equal(transcodeOptionsFromArgs(parseArgv(["media", "upload", "--context", "Test context.", "clip.mov", "--preset", "signage-1080p60", "--codec", "hevc"])).preset, "signage-1080p60");
+  assert.equal(transcodeOptionsFromArgs(parseArgv(["media", "upload", "--context", "Test context.", "clip.mov", "--max-edge", "3840"])).maxEdge, 3840);
 });

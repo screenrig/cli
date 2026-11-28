@@ -26,8 +26,9 @@ import { assertPlaylistValid, PLAYLIST_SERVER_CHECKS, playlistLint } from "../pl
 import { assertWirePages } from "../playlist-write-validation.js";
 import { uploadMediaFile, type MediaUploadTiming } from "../media-upload.js";
 import { exportPlaylistBundle, importPlaylistBundle } from "../playlist-bundle.js";
+import { contextBody, contextSectionLines, CREATE_CONTEXT_FLAGS, readContextText, withoutContextMembers } from "../object-context.js";
 import { validatePlaylistCards } from "../cards.js";
-import { clientFor, commandHandler, humanLines, jsonBody, libraryQuery, pendingReviewResult, playlistWriteResult, progressReporterFor, requireFlagValue, resolveProjectContext, resourceNotes, reviewNoteFrom, simpleList, transcodeOptionsFromArgs, type CommandResult, type ResolvedCommandConfig } from "../commands.js";
+import { clientFor, commandHandler, humanLines, jsonBody, libraryQuery, pendingReviewResult, playlistWriteResult, progressReporterFor, requireFlagValue, resolveProjectContext, reviewNoteFrom, simpleList, transcodeOptionsFromArgs, type CommandResult, type ResolvedCommandConfig } from "../commands.js";
 
 
 export const handlePlaylistValidate = commandHandler(async (args, runtime) => {
@@ -79,10 +80,8 @@ export const handlePlaylistShow = commandHandler(async (args, runtime, resolved)
   const client = clientFor(runtime, args, resolved.apiUrl, requireToken(resolved.token));
   const response = await callPlaylist(client, { method: "GET", id });
   if (!output && !flagBool(args.flags, "editable")) {
-    const requestId = client.requestId;
-    const notes = await resourceNotes(runtime, client, "playlist", id);
-    return { envelope: jsonBody(response, requestId, undefined, notes.warnings), exitCode: ExitCode.Success,
-      human: [`Playlist\n${JSON.stringify(response.body, null, 2)}`, ...notes.lines].join("\n") };
+    return { envelope: jsonBody(response, client.requestId), exitCode: ExitCode.Success,
+      human: [`Playlist\n${JSON.stringify(withoutContextMembers(response.body), null, 2)}`, ...contextSectionLines(response.body, { type: "playlist", id })].join("\n") };
   }
   const resource = response.body as { id: string; revision: number };
   if (resource.id !== id || !Number.isSafeInteger(resource.revision) || resource.revision < 1) throw usageError("Playlist response has invalid identity or revision.");
@@ -188,6 +187,7 @@ export async function playlistCreateUpdateAction(args: ParsedArgs, runtime: CliR
   if (!file || (action === "update" && !id)) {
     throw usageError(`playlist ${action} requires ${action === "update" ? "<id> <file>" : "<file>"}.`);
   }
+  const context = action === "create" ? await readContextText(args, runtime, CREATE_CONTEXT_FLAGS, true) : undefined;
   let parsed: Record<string, unknown>;
   try {
     parsed = await readAuthoringJson(file, runtime) as Record<string, unknown>;
@@ -218,7 +218,7 @@ export async function playlistCreateUpdateAction(args: ParsedArgs, runtime: CliR
   }
   const note = reviewNoteFrom(args);
   const response = action === "create"
-    ? await client.call({ method: "POST", path: "/api/playlists", idempotent: true, body, headers: note })
+    ? await client.call({ method: "POST", path: "/api/playlists", idempotent: true, body: { ...body, ...contextBody(context) }, headers: note })
     : await callPlaylist(client, {
       method: "PUT",
       id: id!,

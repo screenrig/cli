@@ -161,8 +161,8 @@ test("application acceptance followed by lost operation status replays the same 
     return fake;
   };
   const first = transport(); const second = transport();
-  assert.notEqual((await f.invoke(first, ["app", "upload", app])).code, 0);
-  assert.notEqual((await f.invoke(second, ["app", "upload", app])).code, 0);
+  assert.notEqual((await f.invoke(first, ["app", "upload", "--context", "Test context.", app])).code, 0);
+  assert.notEqual((await f.invoke(second, ["app", "upload", "--context", "Test context.", app])).code, 0);
   const upload = (fake: FakeTransport) => fake.calls.find(req => req.method === "POST");
   assert.ok(upload(first)?.headers?.["idempotency-key"]);
   assert.equal(upload(first)?.headers?.["idempotency-key"], upload(second)?.headers?.["idempotency-key"]);

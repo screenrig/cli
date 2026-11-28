@@ -1468,7 +1468,7 @@ test("transcode emits paired local start and finish events without pixels", asyn
   const source = path.join(dir, "clip.mp4");
   await writeFile(source, Buffer.alloc(128, 4));
   const { runtime } = fakeRuntime({ probe: probeJson(), progressSeconds: [6] });
-  const { logger, events } = createMemoryLogger({ command: ["media", "upload"] });
+  const { logger, events } = createMemoryLogger({ command: ["media", "upload", "--context", "Test context."] });
   runtime.logger = logger;
   const result = await transcodeForUpload({ runtime, filePath: source, options: DEFAULT_OPTIONS, videoBytes: STANDARD_VIDEO_BYTES });
   try {

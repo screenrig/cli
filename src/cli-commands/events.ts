@@ -9,7 +9,7 @@ export function registerEventsCommands(root: Command, bind: CommandActionBinder)
   events.command("list").description("List project events")
     .option("--after <CURSOR>", "Read events after this cursor")
     .option("--limit <N>", "Limit returned events", positiveInteger("limit"))
-    .option("--type <TYPE>", "Only this event type, or a family by a prefix ending in a dot (note.)", eventTypeOption)
+    .option("--type <TYPE>", "Only this event type, or a family by a prefix ending in a dot (screen.)", eventTypeOption)
     .addOption(new Option("--source <SOURCE>", "project (default) lists project events; log lists Player log records").choices(["project", "log"]))
     .option("--screen-id <ID>", "Only the events of this screen (with --source log, its Player log records)")
     .option("--playlist-id <ID>", "Only the project events of this playlist (not with --source log)")
@@ -18,6 +18,6 @@ export function registerEventsCommands(root: Command, bind: CommandActionBinder)
 
   events.command("follow").description("Stream project events")
     .option("--after <CURSOR>", "Read events after this cursor")
-    .option("--type <TYPE>", "Only this event type, or a family by a prefix ending in a dot (note.)", eventTypeOption)
+    .option("--type <TYPE>", "Only this event type, or a family by a prefix ending in a dot (screen.)", eventTypeOption)
     .action(bind(handleEventsFollow));
 }

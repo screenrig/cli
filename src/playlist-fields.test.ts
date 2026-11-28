@@ -113,18 +113,18 @@ test("playlist create --from-template sends the values and nothing else", async 
   const bodies: Array<{ body: unknown; headers: Record<string, string | undefined> | undefined }> = [];
   const transport = new FakeTransport().on("POST", "/api/playlists", (request) => { bodies.push({ body: request.body, headers: request.headers }); return answer(copy(), 201); });
   const invoke = await cli(t, transport);
-  const created = await invoke(["--json", "playlist", "create", "--from-template", TEMPLATE, "--name", "Monday", "--set", `logo=${IMAGE}`, "--set", "headline=Open late", "--note", "Monday notice"]);
+  const created = await invoke(["--json", "playlist", "create", "--context", "Test context.", "--from-template", TEMPLATE, "--name", "Monday", "--set", `logo=${IMAGE}`, "--set", "headline=Open late", "--note", "Monday notice"]);
   assert.equal(created.code, ExitCode.Success, created.output);
-  assert.deepEqual(bodies[0]!.body, { name: "Monday", from_template: { playlist_id: TEMPLATE, values: { logo: IMAGE, headline: "Open late" } } });
+  assert.deepEqual(bodies[0]!.body, { name: "Monday", from_template: { playlist_id: TEMPLATE, values: { logo: IMAGE, headline: "Open late" } }, context: "Test context." });
   assert.equal(bodies[0]!.headers?.["screenrig-review-note"], "Monday%20notice");
   assert.ok(bodies[0]!.headers?.["idempotency-key"]);
   for (const argv of [
-    ["playlist", "create", "--from-template", TEMPLATE, "--set", "headline=x"],
-    ["playlist", "create", "--from-template", "not-an-id", "--name", "x"],
-    ["playlist", "create", "lobby.json", "--from-template", TEMPLATE, "--name", "x"],
-    ["playlist", "create", "--from-template", TEMPLATE, "--starter", "urgent-notice"],
-    ["playlist", "create", "--set", "headline=x"],
-    ["playlist", "create"],
+    ["playlist", "create", "--context", "Test context.", "--from-template", TEMPLATE, "--set", "headline=x"],
+    ["playlist", "create", "--context", "Test context.", "--from-template", "not-an-id", "--name", "x"],
+    ["playlist", "create", "--context", "Test context.", "lobby.json", "--from-template", TEMPLATE, "--name", "x"],
+    ["playlist", "create", "--context", "Test context.", "--from-template", TEMPLATE, "--starter", "urgent-notice"],
+    ["playlist", "create", "--context", "Test context.", "--set", "headline=x"],
+    ["playlist", "create", "--context", "Test context."],
   ]) assert.equal((await invoke(["--json", ...argv])).code, ExitCode.Usage, argv.join(" "));
   assert.equal(bodies.length, 1, "refused before any request");
 });
@@ -133,7 +133,7 @@ test("--dry-run checks the values through expand and creates nothing", async (t)
   const expands: unknown[] = [];
   const transport = new FakeTransport().on("POST", `/api/playlists/${TEMPLATE}/expand`, (request) => { expands.push(request.body); return answer({ pages: [{ id: "notice" }] }); });
   const invoke = await cli(t, transport);
-  const dry = await invoke(["--json", "playlist", "create", "--from-template", TEMPLATE, "--set", "headline=Hello", "--dry-run"]);
+  const dry = await invoke(["--json", "playlist", "create", "--context", "Test context.", "--from-template", TEMPLATE, "--set", "headline=Hello", "--dry-run"]);
   assert.equal(dry.code, ExitCode.Success, dry.output);
   assert.deepEqual(expands, [{ values: { headline: "Hello" } }]);
   assert.equal(JSON.parse(dry.output).data.pages.length, 1);
@@ -143,9 +143,9 @@ test("--starter adds the built-in template, naming it only when asked", async (t
   const bodies: unknown[] = [];
   const transport = new FakeTransport().on("POST", "/api/playlists", (request) => { bodies.push(request.body); return answer({ id: TEMPLATE, name: "Urgent notice", revision: 1, pages: [] }, 201); });
   const invoke = await cli(t, transport);
-  assert.equal((await invoke(["--json", "playlist", "create", "--starter", "urgent-notice"])).code, ExitCode.Success);
-  assert.equal((await invoke(["--json", "playlist", "create", "--starter", "urgent-notice", "--name", "Fire notice"])).code, ExitCode.Success);
-  assert.deepEqual(bodies, [{ starter: "urgent-notice" }, { name: "Fire notice", starter: "urgent-notice" }]);
+  assert.equal((await invoke(["--json", "playlist", "create", "--context", "Test context.", "--starter", "urgent-notice"])).code, ExitCode.Success);
+  assert.equal((await invoke(["--json", "playlist", "create", "--context", "Test context.", "--starter", "urgent-notice", "--name", "Fire notice"])).code, ExitCode.Success);
+  assert.deepEqual(bodies, [{ starter: "urgent-notice", context: "Test context." }, { name: "Fire notice", starter: "urgent-notice", context: "Test context." }]);
 });
 
 test("playlist fields shows a template or a copy, and changes values with a PATCH", async (t) => {
@@ -220,12 +220,12 @@ test("playlist create from a file keeps fields and refuses a template that fails
   const ok = path.join(invoke.directory, "template.json");
   const withoutCard = (d: Record<string, any>) => { d.pages[0].primitives = primitives().filter((primitive) => primitive.primitive !== "card"); d.fields = fields().filter((field) => field.name !== "headline"); };
   await writeFile(ok, JSON.stringify(template(withoutCard)));
-  const created = await invoke(["--json", "playlist", "create", ok]);
+  const created = await invoke(["--json", "playlist", "create", "--context", "Test context.", ok]);
   assert.equal(created.code, ExitCode.Success, created.output);
   assert.deepEqual((bodies[0] as { fields: unknown }).fields, fields().filter((field) => field.name !== "headline"));
   const bad = path.join(invoke.directory, "bad.json");
   await writeFile(bad, JSON.stringify(template((d) => { withoutCard(d); d.fields.pop(); })));
-  assert.equal((await invoke(["--json", "playlist", "create", bad])).code, ExitCode.Usage);
+  assert.equal((await invoke(["--json", "playlist", "create", "--context", "Test context.", bad])).code, ExitCode.Usage);
   assert.equal(bodies.length, 1);
   const validated = await invoke(["--json", "playlist", "validate", bad]);
   assert.equal(validated.code, ExitCode.Usage, validated.output);

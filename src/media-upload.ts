@@ -5,7 +5,9 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { MediaCommit, MediaUploadDeclaration, MediaUploadSession, Operation } from "./adapters/protocol.js";
 import type { ApiClient } from "./client.js";
+import type { Warning } from "./envelope.js";
 import { ExitCode } from "./exit-codes.js";
+import { contextBody, liftContextWarnings } from "./object-context.js";
 import { quotedRevision } from "./if-match.js";
 import { isValidIdempotencyKey, newIdempotencyKey } from "./ids.js";
 import { lowInformationFilenameWarning } from "./media-filename.js";
@@ -414,6 +416,8 @@ export interface MediaFileUploadInput {
    * upload. A failed transfer then keeps that upload instead of cancelling it.
    */
   resumable?: boolean;
+  /** The context of the new media, sent on its declaration. A replacement keeps the media it replaces and sends none. */
+  context?: string;
   /** Called after declare succeeds and before the signed PUT. */
   onDeclared?: (session: ValidatedMediaUploadSession) => Promise<void>;
   /**
@@ -595,7 +599,7 @@ function uploadWarnings(prepared: PreparedMediaUpload, transcode: TranscodeResul
 export async function submitPreparedMedia(
   input: MediaFileUploadInput,
   preparedFile: PreparedMediaFile,
-): Promise<Pick<MediaFileUploadResult, "mediaId" | "operation"> & { timing: Omit<MediaUploadTiming, "prepare_ms"> }> {
+): Promise<Pick<MediaFileUploadResult, "mediaId" | "operation"> & { timing: Omit<MediaUploadTiming, "prepare_ms">; warnings: Warning[] }> {
   const { runtime, client } = input;
   const { prepared } = preparedFile;
   const declareKey = input.idempotencyKey ?? client.idempotencyKey;
@@ -609,12 +613,13 @@ export async function submitPreparedMedia(
     path: "/api/media/uploads",
     idempotent: true,
     idempotencyKey: declareKey,
-    body: prepared.declaration,
+    body: input.replace ? prepared.declaration : { ...prepared.declaration, ...contextBody(input.context) },
   });
   if (declarationResponse.headers["cache-control"] !== "private, no-store") {
     throw usageError("Media upload declaration did not return the required private, no-store cache policy.");
   }
-  const session = validateMediaUploadSession(declarationResponse.body as MediaUploadSession, runtime.now().getTime());
+  const declared = liftContextWarnings(declarationResponse.body);
+  const session = validateMediaUploadSession(declared.body as MediaUploadSession, runtime.now().getTime());
   const declare_ms = lap();
   if (input.onDeclared) {
     await input.onDeclared(session);
@@ -646,7 +651,7 @@ export async function submitPreparedMedia(
     });
     timing.processing_ms = lap();
   }
-  return { mediaId: readyMediaId(operation) ?? input.replace?.mediaId, operation, timing };
+  return { mediaId: readyMediaId(operation) ?? input.replace?.mediaId, operation, timing, warnings: declared.warnings };
 }
 
 /**
@@ -777,7 +782,7 @@ export async function uploadMediaFile(input: MediaFileUploadInput): Promise<Medi
     // A replacement is never "already uploaded": the server answers one that carries the same bytes itself.
     const existing = input.replace ? undefined : await existingUpload(input.client, preparedFile.prepared.declaration);
     const submitted = existing
-      ? { mediaId: existing.mediaId, operation: existing.operation, reused: true, timing: { prepare_ms } }
+      ? { mediaId: existing.mediaId, operation: existing.operation, reused: true, timing: { prepare_ms }, warnings: [] }
       : await submitPreparedMedia(input, preparedFile).then(({ timing, ...rest }) => ({ ...rest, reused: false, timing: { prepare_ms, ...timing } }));
     const stored = existing ?? (submitted.mediaId && !input.replace ? await storedMediaFilename(input.client, submitted.mediaId) : {});
     return {
@@ -796,7 +801,7 @@ export async function uploadMediaFile(input: MediaFileUploadInput): Promise<Medi
         ...(preparedFile.prepared.declaration.folder_id ? { folder_id: preparedFile.prepared.declaration.folder_id } : {}),
       },
       transcode: transcodeEnvelope(preparedFile.transcode),
-      warnings: uploadWarnings(preparedFile.prepared, preparedFile.transcode),
+      warnings: [...uploadWarnings(preparedFile.prepared, preparedFile.transcode), ...submitted.warnings],
     };
   } finally {
     await cleanupPreparedMediaFile(preparedFile);

@@ -8,6 +8,7 @@ import { quotedRevision } from "./if-match.js";
 import { usageError } from "./problems.js";
 import { pendingReviewOf } from "./reviews.js";
 import { successEnvelope } from "./envelope.js";
+import { contextBody, CREATE_CONTEXT_FLAGS, readContextText } from "./object-context.js";
 import { ExitCode } from "./exit-codes.js";
 
 /**
@@ -66,7 +67,7 @@ function playlistIdArg(args: ParsedArgs, command: string): string {
 }
 
 /** playlist create --from-template ID --name NAME [--set NAME=VALUE...] [--dry-run], or --starter urgent-notice [--name NAME]. */
-export async function createFromTemplate(args: ParsedArgs, client: ReturnType<typeof clientFor>) {
+export async function createFromTemplate(args: ParsedArgs, client: ReturnType<typeof clientFor>, context?: string) {
   const from = flagString(args.flags, "from-template");
   const starter = flagString(args.flags, "starter");
   const name = flagString(args.flags, "name");
@@ -75,7 +76,7 @@ export async function createFromTemplate(args: ParsedArgs, client: ReturnType<ty
   if (args.positionals[2] !== undefined) throw usageError("playlist create takes a file, --from-template ID or --starter KEY, not a file with either.");
   if (starter !== undefined) {
     if (Object.keys(values).length || flagBool(args.flags, "dry-run")) throw usageError("--starter takes no --set or --dry-run: fill the template with --from-template afterwards.");
-    return client.call({ method: "POST", path: "/api/playlists", idempotent: true, body: { ...(name ? { name } : {}), starter }, headers: reviewNoteFrom(args) });
+    return client.call({ method: "POST", path: "/api/playlists", idempotent: true, body: { ...(name ? { name } : {}), starter, ...contextBody(context) }, headers: reviewNoteFrom(args) });
   }
   if (!isResourceID(from!, "playlist")) throw usageError("--from-template takes a template's playlist ID (pl_...); playlist list --templates shows them.");
   if (flagBool(args.flags, "dry-run")) {
@@ -84,15 +85,16 @@ export async function createFromTemplate(args: ParsedArgs, client: ReturnType<ty
   if (!name) throw usageError("playlist create --from-template requires --name: the new playlist's name.");
   return client.call({
     method: "POST", path: "/api/playlists", idempotent: true,
-    body: { name, from_template: { playlist_id: from, values } }, headers: reviewNoteFrom(args),
+    body: { name, from_template: { playlist_id: from, values }, ...contextBody(context) }, headers: reviewNoteFrom(args),
   });
 }
 
 /** The result of playlist create --from-template or --starter; playlist create calls it once it has resolved its configuration. */
 export async function playlistCreateFromTemplate(args: ParsedArgs, runtime: CliRuntime, resolved: ResolvedCommandConfig): Promise<CommandResult> {
   const client = clientFor(runtime, args, resolved.apiUrl, requireToken(resolved.token));
-  const response = await createFromTemplate(args, client);
-  if (flagBool(args.flags, "dry-run")) {
+  const dryRun = flagBool(args.flags, "dry-run");
+  const response = await createFromTemplate(args, client, await readContextText(args, runtime, CREATE_CONTEXT_FLAGS, !dryRun));
+  if (dryRun) {
     const pages = isObject(response.body) && Array.isArray(response.body.pages) ? response.body.pages : [];
     return { envelope: jsonBody(response, client.requestId), exitCode: ExitCode.Success,
       human: `The playlist would hold ${pages.length} page(s). Nothing was created; run again without --dry-run to create it.` };

@@ -284,22 +284,15 @@ test("root help is compact and every command is discoverable through immediate c
     "kv webhook delete",
     "kv webhook update",
     "kv webhook deliveries",
-    "comment show screen",
-    "comment show playlist",
-    "comment set screen",
-    "comment set playlist",
-    "comment delete screen",
-    "comment delete playlist",
+    "context list",
+    "context show",
+    "context set",
+    "context delete",
     "operations show",
     "operations wait",
     "operations cancel",
     "events list",
     "events follow",
-    "notes list",
-    "notes show",
-    "notes add",
-    "notes confirm",
-    "notes resolve",
     "playback list",
     "playback plays",
     "playback totals",
@@ -438,7 +431,7 @@ test("explicit human inventory includes every leaf while default root stays comp
 });
 
 test("help paths, --help, and bare groups work before configuration or authentication", () => {
-  for (const path of [[], ["screen"], ["screen", "assign"], ["comment"], ["comment", "set"], ["comment", "set", "playlist"]]) {
+  for (const path of [[], ["screen"], ["screen", "assign"], ["context"], ["context", "set"], ["context", "show"]]) {
     const flagged = invoke([...path, "--help"]);
     assert.deepEqual(flagged, invoke(["help", ...path]));
     assert.deepEqual(flagged.data.path, path);
@@ -452,7 +445,7 @@ test("help paths, --help, and bare groups work before configuration or authentic
     assert.ok(option?.description);
   }
   assert.ok(action.options.some((option) => option.name === "--playlist-id" && option.type === "value"));
-  assert.deepEqual(invoke(["comment", "show", "--help"]).data.commands.map((item) => item.name), ["screen", "playlist"]);
+  assert.deepEqual(invoke(["context", "--help"]).data.commands.map((item) => item.name), ["list", "show", "set", "delete"]);
 });
 
 test("version aliases report version without needing a positional command", () => {
@@ -558,7 +551,7 @@ test("the canonical vocabulary is the only vocabulary", async () => {
   const { parseArgv } = await import("./argv.js");
   for (const [argv, flag, value] of [
     [["playlist", "init", "med_TEST", "--name", "Lobby", "--output", "out.json"], "screen-id", "scr_TEST"],
-    [["screen", "pair", "234567"], "name", "Lobby"],
+    [["screen", "pair", "--context", "Test context.", "234567"], "name", "Lobby"],
     [["screen", "provision", "--print-url"], "name", "Lobby"],
     [["kv", "get", "greeting"], "app-id", "app_TEST"],
     [["kv", "webhook", "create", "greeting"], "app-id", "app_TEST"],
@@ -569,7 +562,7 @@ test("the canonical vocabulary is the only vocabulary", async () => {
   // The retired spellings are unknown options.
   for (const [argv, spelling] of [
     [["playlist", "init", "med_TEST", "--name", "Lobby", "--output", "out.json"], "--screen"],
-    [["screen", "pair", "234567"], "--label"],
+    [["screen", "pair", "--context", "Test context.", "234567"], "--label"],
     [["screen", "provision", "--print-url"], "--label"],
     [["kv", "get", "greeting", "--app-id", "app_TEST"], "--application-id"],
     [["kv", "webhook", "create", "greeting"], "--application-id"],
@@ -611,8 +604,10 @@ test("value dependencies and mutation requirements fail before runtime access", 
   const runtime = new Proxy({}, { get() { throw new Error("Runtime must not be accessed"); } });
   for (const args of [
     ["kv", "set", "key", "--app-id", "app_TEST"],
-    ["comment", "set", "screen", "scr_TEST"],
-    ["comment", "set", "playlist", "pl_TEST"],
+    ["context", "set", "screen", "scr_TEST"],
+    ["context", "set", "screen", "scr_TEST", "--text", "a", "--file", "b"],
+    ["screen", "pair", "ABC234"],
+    ["project", "create", "Menu", "--context", "a", "--context-file", "b"],
     ["screen", "provision", "--open", "--print-url"],
     ["screen", "update", "scr_TEST", "--expect-rev", "1"],
     ["media", "update", "med_TEST", "--expect-rev", "1"],

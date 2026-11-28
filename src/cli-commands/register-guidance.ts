@@ -22,6 +22,5 @@ export function registerGuidance(root: Command): void {
     const command = guidanceCommand(root, path, "guidance");
     if (!command) continue;
     addCommandNotes(command, note);
-    if (path === "comment set") for (const child of command.commands) addCommandNotes(child, note);
   }
 }

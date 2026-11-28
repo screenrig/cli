@@ -11,9 +11,9 @@ const PROJECT_ROUTES = new Set([
   "card-types", "card-data", "cards", "media", "media-folders", "media/move", "media/uploads",
   "backgrounds/categories", "backgrounds/sets",
   "selectors/preview", "feedback/bugs", "feedback/features", "service-clients", "fleet-links", "webhooks", "notifications", "alerts", "alert-mutes",
-  "notes", "support/status", "support/conversations", "reviews", "agents/self", "agents/self/disconnect",
+  "context", "support/status", "support/conversations", "reviews", "agents/self", "agents/self/disconnect",
 ]);
-const GLOBAL_LISTS = new Set(["screens", "applications", "playlists", "media", "cards", "media-folders", "screen-folders", "notes"]);
+const GLOBAL_LISTS = new Set(["screens", "applications", "playlists", "media", "cards", "media-folders", "screen-folders"]);
 
 /** Apply selection to collections, local names, object-less operations and Library playlist reads. */
 export function projectRequest<T extends Pick<TransportRequest, "method" | "path" | "query">>(request: T, projectId?: string): T {

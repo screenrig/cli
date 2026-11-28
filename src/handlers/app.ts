@@ -17,7 +17,8 @@ import type { CliRuntime } from "../runtime.js";
 import { quotedRevision } from "../if-match.js";
 import { applicationNameHeaders, normalizeApplicationName } from "../application-name.js";
 import { directApplicationUploads, uploadApplicationDirect } from "../app-upload.js";
-import { clientFor, commandHandler, humanLines, jsonBody, requireFlagValue, simpleGet, simpleList, type CommandResult } from "../commands.js";
+import { clientFor, commandHandler, humanLines, jsonBody, requireFlagValue, showWithContext, simpleList, type CommandResult } from "../commands.js";
+import { applicationContextHeaders, CREATE_CONTEXT_FLAGS, liftContextWarnings, readContextText } from "../object-context.js";
 
 
 export const handleAppPack = commandHandler(appPack, false);
@@ -43,7 +44,7 @@ export const handleAppList = commandHandler(async (args, runtime, resolved) => {
 export const handleAppShow = commandHandler(async (args, runtime, resolved) => {
   const id = args.positionals[2];
   if (!id) throw usageError("app show requires an application id.");
-  return simpleGet(args, runtime, resolved, `/api/applications/${id}`, "Application");
+  return showWithContext(args, runtime, resolved, `/api/applications/${id}`, "Application", { type: "app", id });
 }, true);
 
 export const handleAppRename = commandHandler(async (args, runtime, resolved) => {
@@ -191,6 +192,7 @@ export async function appUpload(args: ParsedArgs, runtime: CliRuntime, resolved:
   requireFlagValue(args, "name", "Lobby board");
   const name = flagString(args.flags, "name");
   const nameHeaders = applicationNameHeaders(name);
+  const context = update ? undefined : await readContextText(args, runtime, CREATE_CONTEXT_FLAGS, true);
   const root = await requireAppDirectory(runtime, dir, update ? `app update ${id} ./DIRECTORY` : "app upload ./DIRECTORY");
   const token = requireToken(resolved.token);
   const client = clientFor(runtime, args, resolved.apiUrl, token);
@@ -204,12 +206,13 @@ export async function appUpload(args: ParsedArgs, runtime: CliRuntime, resolved:
   // store (declare, signed PUT, commit), so a slow uplink is not cut off by
   // the API's proxy. A server without direct uploads (no upload store) takes the
   // streamed POST.
-  const { accepted: body, response } = directApplicationUploads(capabilities)
+  const { accepted: body, response, warnings } = directApplicationUploads(capabilities)
     ? await uploadApplicationDirect({
       runtime, client, packed, sdkVersion: SDK_PROTOCOL_VERSION,
       ...(update ? { applicationId: id! } : {}),
       ...(ifMatch ? { ifMatch } : {}),
       ...(name !== undefined ? { name: normalizeApplicationName(name) } : {}),
+      ...(context !== undefined ? { context } : {}),
     })
     : await client.call({
       method: "POST",
@@ -223,9 +226,13 @@ export async function appUpload(args: ParsedArgs, runtime: CliRuntime, resolved:
         "screenrig-sdk-version": SDK_PROTOCOL_VERSION,
         ...(ifMatch ? { "if-match": ifMatch } : {}),
         ...nameHeaders,
+        ...applicationContextHeaders(context),
       },
       body: packed.archive,
-    }).then((streamed) => ({ accepted: streamed.body as OperationAccepted, response: streamed }));
+    }).then((streamed) => {
+      const lifted = liftContextWarnings(streamed.body);
+      return { accepted: lifted.body as OperationAccepted, response: streamed, warnings: lifted.warnings };
+    });
   const operation = !flagBool(args.flags, "no-wait") && body.operation_id
     ? await client.waitForOperation(body.operation_id, {
       timeoutMs: flagNumber(args.flags, "timeout") ?? 120_000,
@@ -237,7 +244,7 @@ export async function appUpload(args: ParsedArgs, runtime: CliRuntime, resolved:
   // commit answers the operation, not the accepted application. Its request and
   // operation ids stay on the envelope; data holds the same three members
   // regardless of waiting mode.
-  const accepted = jsonBody({ body, headers: response.headers }, client.requestId);
+  const accepted = jsonBody({ body, headers: response.headers }, client.requestId, undefined, warnings);
   return {
     envelope: {
       ...accepted,

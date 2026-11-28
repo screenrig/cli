@@ -6,6 +6,7 @@ import { handleCardPreview, handleCardCreate, handleCardList, handleCardShow, ha
 import { positiveInteger, revision } from "./options.js";
 import { requireOptionGroup } from "./notes.js";
 import type { CommandActionBinder } from "./types.js";
+import { addContextOptions } from "./context-options.js";
 import { cardTtl } from "../card-expiry.js";
 
 export function registerCardsCommands(root: Command, bind: CommandActionBinder): void {
@@ -31,11 +32,12 @@ export function registerCardsCommands(root: Command, bind: CommandActionBinder):
     .option("--now <ISO>", "Freeze the clock at this instant")
     .option("--timezone <ZONE>", "Render in this IANA timezone")
     .action(bind(handleCardPreview));
-  card.command("create").description("Create a card instance in the selected project")
+  const create = card.command("create").description("Create a card instance in the selected project")
     .requiredOption("--type <ID>", "Catalogue type from cards list", cardId)
     .option("--major <N>", "Select a catalogue major version", positiveInteger("major"))
     .requiredOption("--file <FILE>", "Read static params as a JSON object, or - for stdin")
     .action(bind(handleCardCreate));
+  addContextOptions(create, "card");
   card.command("list").description("List card instances across all pages").action(bind(handleCardList));
   card.command("show").description("Read a card instance by its global ID").argument("<id>", "Card instance ID (crd_...)", cardUid).action(bind(handleCardShow));
   card.command("params").description("Replace a card instance's static params")

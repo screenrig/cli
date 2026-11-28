@@ -388,7 +388,7 @@ test("media upload cancels the declared upload whose bytes could not be sent, so
   const cut: SignedRawPut = async () => { puts += 1; throw connectionReset(); };
 
   const transport = memoryBackend();
-  const failed = await runCli(dir, ["media", "upload", file, "--no-transcode"], transport, cut);
+  const failed = await runCli(dir, ["media", "upload", "--context", "Test context.", file, "--no-transcode"], transport, cut);
   assert.equal(failed.code, ExitCode.Network, JSON.stringify(failed.envelope));
   assert.equal(puts, 4);
   const error = failed.envelope.error;
@@ -400,13 +400,13 @@ test("media upload cancels the declared upload whose bytes could not be sent, so
   const writes = () => transport.calls.filter((call) => call.method === "POST").map((call) => call.path);
   assert.deepEqual(writes(), ["/api/media/uploads", `/api/operations/${operation}/cancel`]);
 
-  const rerun = await runCli(dir, ["media", "upload", file, "--no-transcode"], transport, async () => ({ status: 200 }));
+  const rerun = await runCli(dir, ["media", "upload", "--context", "Test context.", file, "--no-transcode"], transport, async () => ({ status: 200 }));
   assert.equal(rerun.code, 0, JSON.stringify(rerun.envelope));
   assert.equal(rerun.envelope.data.media_id, "med_AAAAAAAAAAAAAAAAAAAAAAAA");
 
   // An explicit --idempotency-key replays the same declaration on the rerun, so the upload is kept for it.
   const keyed = memoryBackend();
-  const kept = await runCli(dir, ["media", "upload", file, "--no-transcode", "--idempotency-key", "lobby-loop-upload-1"], keyed, cut);
+  const kept = await runCli(dir, ["media", "upload", "--context", "Test context.", file, "--no-transcode", "--idempotency-key", "lobby-loop-upload-1"], keyed, cut);
   assert.equal(kept.code, ExitCode.Network);
   assert.equal(kept.envelope.error.operation_id, operation);
   assert.equal(kept.envelope.error.hint, "Run the same command again to upload it again.");
@@ -431,7 +431,7 @@ test("media upload holds a video to the limit its project's plan states and asks
   await writeFile(picture, Buffer.from([0, 255, 1, 2]));
 
   const transport = memoryBackend({ videoBytes: 1_000_000 });
-  const refused = await runCli(dir, ["media", "upload", video, "--no-transcode"], transport, async () => ({ status: 200 }));
+  const refused = await runCli(dir, ["media", "upload", "--context", "Test context.", video, "--no-transcode"], transport, async () => ({ status: 200 }));
   assert.equal(refused.code, ExitCode.Usage, JSON.stringify(refused.envelope));
   assert.equal(
     refused.envelope.error.detail,
@@ -441,7 +441,7 @@ test("media upload holds a video to the limit its project's plan states and asks
   assert.equal(transport.calls.some((call) => call.path === "/api/media/uploads"), false, "nothing was declared");
 
   const still = memoryBackend({ videoBytes: 1_000_000 });
-  await runCli(dir, ["media", "upload", picture, "--no-transcode"], still, async () => ({ status: 200 }));
+  await runCli(dir, ["media", "upload", "--context", "Test context.", picture, "--no-transcode"], still, async () => ({ status: 200 }));
   assert.equal(still.calls.some((call) => call.path === "/api/project/capabilities"), false, "an image never asks for the video limit");
 });
 

@@ -36,6 +36,7 @@ for (const action of ["upload", "update"] as const) {
       const argv = ["--json", "app", action,
         ...(action === "update" ? ["app_EXISTING", appDir, ...(noWait ? [] : ["--expect-rev", "7"])] : [appDir]),
         ...(noWait ? ["--no-wait"] : ["--poll-ms", "1"]),
+        ...(action === "upload" ? ["--context", "Test context."] : []),
       ];
       const code = await run({
         argv, settings: fs.settings, stdout, stderr, fs, homedir: fs.homedir,

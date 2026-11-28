@@ -365,7 +365,7 @@ test("a wall playlist passes format through create, update, patch and an editabl
     .on("POST", "/api/playlists", answer)
     .on("PUT", "/api/playlists/pl_WALL", answer)
     .on("PATCH", "/api/playlists/pl_WALL", answer);
-  assert.equal((await invoke(transport, ["--json", "playlist", "create", "wall.json"])).code, 0);
+  assert.equal((await invoke(transport, ["--json", "playlist", "create", "--context", "Test context.", "wall.json"])).code, 0);
   assert.equal((await invoke(transport, ["--json", "playlist", "update", "pl_WALL", "wall.json"])).code, 0);
   assert.deepEqual(writes.map((request) => (request.body as { format?: unknown }).format), [format, format]);
 

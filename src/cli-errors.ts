@@ -6,15 +6,6 @@ import { CLI_VERSION, cliDistribution } from "./version.js";
 /** Commander diagnostics can contain raw option names/values. Never expose them. */
 export function commandError(error: CommanderError, command: Command): never {
   const path = commandPath(command).join(" ");
-  // Hints use only known command and flag names.
-  const has = (flag: string) => command.args.some((arg) => arg === `--${flag}` || arg.startsWith(`--${flag}=`));
-  if (path.startsWith("comment ")) {
-    if (command.commands.length) throw usageError("comment commands require screen <id> or playlist <id>.");
-    if (has("expect-rev")) throw usageError("comment commands do not take --expect-rev; last write wins and does not bump revision.");
-    if (has("page") && command.name() === "screen") throw usageError("comment screen commands do not take --page; use comment playlist <id> --page PAGE_ID.");
-    if (has("value-base64")) throw usageError("comment set requires --json-value or --file.");
-    if (error.code === "commander.conflictingOption") throw usageError("comment set requires exactly one of --json-value or --file.");
-  }
   switch (error.code) {
     case "commander.invalidArgument": {
       const option = command.options.find((candidate) => candidate.argChoices && error.message.startsWith(`error: option '${candidate.flags}'`));

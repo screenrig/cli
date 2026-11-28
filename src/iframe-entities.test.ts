@@ -30,7 +30,7 @@ async function author(t: TestContext) {
       status: 201, headers: {}, body: { ...(request.body as object), id: "pl_ENTITY", revision: 1 },
     }));
     let output = "";
-    const code = await run({ ...processRuntime(), argv: ["--config", config, "--json", "playlist", command, input],
+    const code = await run({ ...processRuntime(), argv: ["--config", config, "--json", "playlist", command, ...(command === "create" ? ["--context", "Test context."] : []), input],
       cwd: () => directory, settings: {}, transport, stdin: Readable.from([text]), isStdinTty: () => false,
       stdout: new Writable({ write(chunk, _encoding, done) { output += chunk; done(); } }),
       stderr: new Writable({ write(_chunk, _encoding, done) { done(); } }),
@@ -51,7 +51,7 @@ test("file and stdin validation and creation accept server-supported iframe enti
         const created = await invoke("create", input, document);
         assert.equal(created.code, 0, `${key} ${prefix} ${input}: ${created.output}`);
         assert.deepEqual(created.calls.map(call => [call.method, call.path]), [["POST", "/api/playlists"]]);
-        assert.deepEqual(created.calls[0]!.body, document, "the server receives the authored embed unchanged");
+        assert.deepEqual(created.calls[0]!.body, { ...document, context: "Test context." }, "the server receives the authored embed unchanged");
       }
     }
   }

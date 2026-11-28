@@ -151,7 +151,7 @@ for (const method of ["key", "secret"] as const) {
       ["media", "list", "--folder", UPLOADER_FOLDER],
       ["playlist", "page", "replace", UPLOADER_PLAYLIST, "regular", "--media", UPLOADER_MEDIA],
       ["playlist", "page", "add", UPLOADER_PLAYLIST, "--page-id", "lunch", "--media", UPLOADER_MEDIA],
-      ["media", "upload", imageFile, "--folder", UPLOADER_FOLDER, "--no-transcode", "--no-wait"],
+      ["media", "upload", "--context", "Test context.", imageFile, "--folder", UPLOADER_FOLDER, "--no-transcode", "--no-wait"],
     ];
     for (const command of commands) {
       const result = await cli(dir, ["--json", ...command], transport, signedPut);

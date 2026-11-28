@@ -41,7 +41,7 @@ test("object-less writes and local names use project parents, while object IDs r
 });
 
 test("list and catalogue narrowing preserves filters; no selection leaves the server to decide", () => {
-  for (const path of ["/api/screens", "/api/cards", "/api/media", "/api/playlists", "/api/applications", "/api/notes", "/api/card-types", "/api/card-types/menu"]) {
+  for (const path of ["/api/screens", "/api/cards", "/api/media", "/api/playlists", "/api/applications", "/api/card-types", "/api/card-types/menu"]) {
     const request = { method: "GET" as const, path, query: { after: "cursor" } };
     assert.deepEqual(projectRequest(request, id), { ...request, query: { after: "cursor", project: id } });
     assert.deepEqual(projectRequest(request), request);

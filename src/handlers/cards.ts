@@ -12,7 +12,8 @@ import { parseRetryAfter, unexpectedResponseError, usageError } from "../problem
 import type { CliRuntime } from "../runtime.js";
 import { quotedRevision } from "../if-match.js";
 import { cardId, cardUid, cardProperties, cardDetailsHuman, feedQuery, type CardDetails, type CardSummary } from "../cards.js";
-import { clientFor, commandHandler, jsonBody, simpleGet, simpleList } from "../commands.js";
+import { clientFor, commandHandler, createdJsonBody, jsonBody, showWithContext, simpleGet, simpleList } from "../commands.js";
+import { contextBody, CREATE_CONTEXT_FLAGS, readContextText } from "../object-context.js";
 
 
 export const handleCardsList = commandHandler(async (args, runtime, resolved) => {
@@ -76,14 +77,15 @@ export const handleCardCreate = commandHandler(async (args, runtime, resolved) =
   const params = await cardObjectFile(args, runtime);
   const type = cardId(flagString(args.flags, "type")!);
   const major = flagNumber(args.flags, "major");
+  const context = await readContextText(args, runtime, CREATE_CONTEXT_FLAGS, true);
   const client = clientFor(runtime, args, resolved.apiUrl, requireToken(resolved.token));
   const response = await client.call({ method: "POST", path: "/api/cards", idempotent: true,
-    body: { type, params, ...(major !== undefined ? { major } : {}) } });
-  return { envelope: jsonBody(response, client.requestId), exitCode: ExitCode.Success, human: `Created card ${(response.body as { id: string }).id}` };
+    body: { type, params, ...(major !== undefined ? { major } : {}), ...contextBody(context) } });
+  return { envelope: createdJsonBody(response, client.requestId), exitCode: ExitCode.Success, human: `Created card ${(response.body as { id: string }).id}` };
 });
 
 export const handleCardList = commandHandler(async (args, runtime, resolved) => simpleList(args, runtime, resolved, "/api/cards", "Card instances"));
-export const handleCardShow = commandHandler(async (args, runtime, resolved) => simpleGet(args, runtime, resolved, `/api/cards/${cardInstanceId(args)}`, "Card instance"));
+export const handleCardShow = commandHandler(async (args, runtime, resolved) => showWithContext(args, runtime, resolved, `/api/cards/${cardInstanceId(args)}`, "Card instance", { type: "card", id: cardInstanceId(args) }));
 export const handleCardParams = commandHandler(async (args, runtime, resolved) => {
   const id = cardInstanceId(args);
   const params = await cardObjectFile(args, runtime);

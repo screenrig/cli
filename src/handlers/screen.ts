@@ -46,7 +46,8 @@ import { clearProvisionRetryState, provisionRetryState } from "../provisioning-s
 import { formatBytes } from "../media/progress.js";
 import { validateProvisioningUrls } from "../provisioning-url.js";
 import { aspectMismatchWarnings } from "../aspect-mismatch.js";
-import { clientFor, commandHandler, humanLines, isScreenId, jsonBody, pendingReviewResult, requireFlagValue, requirePrivateNoStore, resolveDownloadOutput, resourceNotes, reviewNoteFrom, simpleGet, simpleList, uptimeDays, type CommandResult, type ResolvedCommandConfig } from "../commands.js";
+import { contextBody, contextSectionLines, CREATE_CONTEXT_FLAGS, readContextText, withoutContextMembers } from "../object-context.js";
+import { clientFor, commandHandler, createdJsonBody, humanLines, isScreenId, jsonBody, pendingReviewResult, requireFlagValue, requirePrivateNoStore, resolveDownloadOutput, reviewNoteFrom, simpleGet, simpleList, uptimeDays, type CommandResult, type ResolvedCommandConfig } from "../commands.js";
 
 
 /** The filters of screen list as query parameters; --audience is added by the handler, which may read a file or stdin for it. */
@@ -522,7 +523,7 @@ export const handleScreenPair = commandHandler(async (args, runtime, resolved) =
   const code = canonicalPairingCode(rawCode, "screen pair CODE");
   const label = flagString(args.flags, "name");
   const folder = flagString(args.flags, "folder");
-  const request: PairScreen = { code, ...(label ? { label } : {}), ...(folder !== undefined ? { folder_id: screenFolderId(folder, "--folder") } : {}) };
+  const request: PairScreen = { code, ...(label ? { label } : {}), ...(folder !== undefined ? { folder_id: screenFolderId(folder, "--folder") } : {}), ...contextBody(await readContextText(args, runtime, CREATE_CONTEXT_FLAGS, true)) };
   const response = await client.call({
     method: "POST",
     path: "/api/screens/pair",
@@ -542,7 +543,7 @@ export const handleScreenPair = commandHandler(async (args, runtime, resolved) =
     reason: "The Player finishes pairing the next time it contacts the service, with nothing to do on the display. screen show reports state active and online true once it has; assign a playlist with screen assign meanwhile or after.",
   } : undefined;
   return {
-    envelope: jsonBody(response, client.requestId, next ? { next } : undefined),
+    envelope: createdJsonBody(response, client.requestId, next ? { next } : undefined),
     exitCode: ExitCode.Success,
     human: humanLines("Screen paired", [
       ["code", code],
@@ -564,14 +565,13 @@ export const handleScreenShow = commandHandler(async (args, runtime, resolved) =
   const response = await client.call({ method: "GET", path: `/api/screens/${id}` });
   const screen = response.body as Screen | undefined;
   const requestId = client.requestId;
-  const notes = await resourceNotes(runtime, client, "screen", id);
   const warnings = [...screenStorageWarnings(id, screen, runtime.now()), ...displayWarnings(id, screen?.display)];
   return {
-    envelope: jsonBody(response, requestId, undefined, [...notes.warnings, ...warnings]),
+    envelope: jsonBody(response, requestId, undefined, warnings),
     exitCode: ExitCode.Success,
     human: [
       "Screen",
-      JSON.stringify(response.body, null, 2),
+      JSON.stringify(withoutContextMembers(response.body), null, 2),
       ...(screenTags(screen).length ? [`Tags: ${screenTags(screen).join(", ")}`] : []),
       ...screenFolderLine(screen),
       ...screenFactsLines(screen),
@@ -603,7 +603,7 @@ export const handleScreenShow = commandHandler(async (args, runtime, resolved) =
       ...networkSummaryLines(screen),
       ...outageLines(screen),
       ...commandLines(screen),
-      ...notes.lines,
+      ...contextSectionLines(response.body, { type: "screen", id }),
     ].join("\n"),
   };
 }, true);

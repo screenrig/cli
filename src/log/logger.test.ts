@@ -233,7 +233,7 @@ test("HTTP startHttp uses explicit id and params over the path", () => {
 });
 
 test("params round-trip on a local finish", () => {
-  const { logger, events } = createMemoryLogger({ command: ["media", "upload"] });
+  const { logger, events } = createMemoryLogger({ command: ["media", "upload", "--context", "Test context."] });
   const span = logger.startLocal({
     op: "media.transcode",
     id: "med_roundtrip",
@@ -258,7 +258,7 @@ test("local finish uses capture_id as id when id is empty", () => {
 });
 
 test("token-like values never appear in params", () => {
-  const { logger, events } = createMemoryLogger({ command: ["media", "upload"] });
+  const { logger, events } = createMemoryLogger({ command: ["media", "upload", "--context", "Test context."] });
   const token = "eyJhbGciOiJub25lIn0.eyJ0ZXN0Ijp0cnVlfQ.signature_tokidAAAAAAAAAAAAAAAA_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
   const span = logger.startLocal({
     op: "media.signed_put",
@@ -303,7 +303,7 @@ test("token-like values never appear in params", () => {
 });
 
 test("redaction strips tokens, authorization, signed URLs, and pixels from serialized lines", () => {
-  const { logger, events } = createMemoryLogger({ command: ["media", "upload"] });
+  const { logger, events } = createMemoryLogger({ command: ["media", "upload", "--context", "Test context."] });
   logger.emit({
     kind: "local",
     phase: "start",
@@ -487,7 +487,7 @@ test("enrollment rewrite keeps log_socket", async () => {
 });
 
 test("quiet local spans emit start/finish only and suppress nested progress", () => {
-  const { logger, events } = createMemoryLogger({ command: ["media", "upload-batch"] });
+  const { logger, events } = createMemoryLogger({ command: ["media", "upload-batch", "--context", "Test context."] });
   const item = logger.startLocal({ op: "media.upload.batch.item", quiet: true, message: "still.png" });
   item.progress({ percent: 10 });
   const nested = logger.startLocal({ op: "media.transcode" });
@@ -504,7 +504,7 @@ test("quiet local spans emit start/finish only and suppress nested progress", ()
 });
 
 test("local spans tag start, progress, finish, and error from op", () => {
-  const { logger, events } = createMemoryLogger({ command: ["media", "upload"] });
+  const { logger, events } = createMemoryLogger({ command: ["media", "upload", "--context", "Test context."] });
   const span = logger.startLocal({ op: "media.transcode", message: "ffmpeg" });
   span.progress({ percent: 10 });
   span.finish();

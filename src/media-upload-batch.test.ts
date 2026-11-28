@@ -281,6 +281,8 @@ test("120 accepted then a 429 with Retry-After is honoured and the item succeeds
         "--json",
         "media",
         "upload-batch",
+        "--context",
+        "Test context.",
         manifest,
         "--state",
         statePath,
@@ -351,6 +353,8 @@ test("a second run skips accepted hashes and reports resumed", async () => {
         "--json",
         "media",
         "upload-batch",
+        "--context",
+        "Test context.",
         manifest,
         "--state",
         statePath,
@@ -375,6 +379,8 @@ test("a second run skips accepted hashes and reports resumed", async () => {
         "--json",
         "media",
         "upload-batch",
+        "--context",
+        "Test context.",
         manifest,
         "--state",
         statePath,
@@ -561,7 +567,7 @@ test("state file is 0600 and replaced atomically", async () => {
   const backend = batchTransport();
   try {
     const result = await withRuntime(
-      ["--json", "media", "upload-batch", manifest, "--state", statePath, "--no-transcode", "--no-progress", "--concurrency", "1"],
+      ["--json", "media", "upload-batch", "--context", "Test context.", manifest, "--state", statePath, "--no-transcode", "--no-progress", "--concurrency", "1"],
       backend.transport,
       { configDir, cwdDir, fs: fsLike },
     );
@@ -734,7 +740,7 @@ for (const pageSize of [undefined, 1]) test(`409 resource_conflict on a terminal
     : listPage(req, listed, pageSize));
   try {
     const result = await withRuntime(
-      ["--json", "media", "upload-batch", manifest, "--state", statePath, "--no-transcode", "--no-progress", "--concurrency", "1"],
+      ["--json", "media", "upload-batch", "--context", "Test context.", manifest, "--state", statePath, "--no-transcode", "--no-progress", "--concurrency", "1"],
       transport,
       { configDir, cwdDir, fs: fsLike },
     );
@@ -825,7 +831,7 @@ for (const finished of [
   }));
   try {
     const result = await withRuntime(
-      ["--json", "media", "upload-batch", manifest, "--state", statePath, "--no-transcode", "--no-progress", "--concurrency", "1"],
+      ["--json", "media", "upload-batch", "--context", "Test context.", manifest, "--state", statePath, "--no-transcode", "--no-progress", "--concurrency", "1"],
       transport,
       { configDir, cwdDir, fs: fsLike, signedRawPut: async () => ({ status: 200 }) },
     );
@@ -859,7 +865,7 @@ test("declare records the operation id in state before the signed PUT", async ()
   const backend = batchTransport();
   try {
     const result = await withRuntime(
-      ["--json", "media", "upload-batch", manifest, "--state", statePath, "--no-transcode", "--no-progress", "--concurrency", "1"],
+      ["--json", "media", "upload-batch", "--context", "Test context.", manifest, "--state", statePath, "--no-transcode", "--no-progress", "--concurrency", "1"],
       backend.transport,
       {
         configDir,
@@ -893,14 +899,14 @@ test("media upload-batch accepts automatic state and rejects a bad concurrency",
   const manifest = await writeManifest(cwdDir, [path.join(cwdDir, "still.png")]);
   try {
     const missing = await withRuntime(
-      ["--json", "media", "upload-batch", manifest, "--no-transcode"],
+      ["--json", "media", "upload-batch", "--context", "Test context.", manifest, "--no-transcode"],
       new FakeTransport(),
       { configDir, cwdDir, fs: fsLike },
     );
     assert.notEqual(missing.code, ExitCode.Usage);
     assert.doesNotMatch(missing.stdout, /requires --state/);
     const bad = await withRuntime(
-      ["--json", "media", "upload-batch", manifest, "--state", "s.json", "--concurrency", "9", "--no-transcode"],
+      ["--json", "media", "upload-batch", "--context", "Test context.", manifest, "--state", "s.json", "--concurrency", "9", "--no-transcode"],
       new FakeTransport(),
       { configDir, cwdDir, fs: fsLike },
     );
@@ -919,7 +925,7 @@ test("batch uploads resume from automatic private state without --state", async 
   try {
     const file = await writePng(cwdDir, "one.png", "one-bytes");
     const manifest = await writeManifest(cwdDir, [file]);
-    const argv = ["media", "upload-batch", manifest, "--no-transcode", "--no-progress"];
+    const argv = ["media", "upload-batch", "--context", "Test context.", manifest, "--no-transcode", "--no-progress"];
     const first = batchTransport();
     const result = await withRuntime(argv, first.transport, {configDir,cwdDir,fs:fsLike});
     assert.equal(result.code, ExitCode.Success, result.stdout);

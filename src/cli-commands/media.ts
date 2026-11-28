@@ -6,6 +6,7 @@ import { type Command, Option } from "commander";
 import { SIGNAGE_PRESETS } from "../media/video-profile.js";
 import { addCommandNotes, addCommandExamples, requireOptionGroup } from "./notes.js";
 import { connectionIdOption } from "../connection-ids.js";
+import { addContextOptions } from "./context-options.js";
 import {
   handleMediaSyncAccountAdd, handleMediaSyncAccountAddDropbox, handleMediaSyncAccountAddGoogleDrive, handleMediaSyncAccountConnect, handleMediaSyncAccountDelete,
   handleMediaSyncAccountList, handleMediaSyncAccountShow, handleMediaSyncAccountTest, handleMediaSyncAccountUpdate, handleMediaSyncCreate,
@@ -29,7 +30,7 @@ function syncCreateOptions(command: Command): Command {
 export function registerMediaCommands(root: Command, bind: CommandActionBinder): void {
   const media = root.command("media").description("Upload and manage images, videos, and soundtrack audio");
 
-  media.command("upload").description("Upload an image, video, or audio track")
+  const uploadCommand = media.command("upload").description("Upload an image, video, or audio track")
     .argument("<file>", "Local input file")
     .option("--content-type <TYPE>", "Declare the content MIME type")
     .option("--tag <TAG>", "Set the media tag")
@@ -45,6 +46,7 @@ export function registerMediaCommands(root: Command, bind: CommandActionBinder):
     .addOption(new Option("--preset <PRESET>", "Video size and one constant rate: signage-1080p30, signage-1080p60 or signage-4k30 (default: fit 1920x1080 at 30 fps)").choices([...SIGNAGE_PRESETS]).conflicts(["transcode"]))
     .addOption(new Option("--no-audio", "Remove the audio track when transcoding").conflicts(["transcode"]))
     .action(bind(handleMediaUpload));
+  addContextOptions(uploadCommand, "file");
 
   media.command("replace").description("Replace a media item's file in place; its id, playlists and schedules keep working")
     .argument("<id>", "Media identifier (med_...)")
@@ -83,7 +85,7 @@ export function registerMediaCommands(root: Command, bind: CommandActionBinder):
     .requiredOption("--number <N>", "Version number to delete, as media versions lists it (required)", positiveInteger("number"))
     .action(bind(handleMediaVersionDelete));
 
-  media.command("upload-batch").description("Upload a manifest with resumable state")
+  const uploadBatch = media.command("upload-batch").description("Upload a manifest with resumable state")
     .argument("<manifest.json>", "Upload manifest file")
     .option("--state <FILE>", "Override the automatic private resumable state file")
     .option("--concurrency <N>", "Set concurrent batch uploads", positiveInteger("concurrency"))
@@ -99,6 +101,7 @@ export function registerMediaCommands(root: Command, bind: CommandActionBinder):
     .addOption(new Option("--preset <PRESET>", "Video size and one constant rate: signage-1080p30, signage-1080p60 or signage-4k30 (default: fit 1920x1080 at 30 fps)").choices([...SIGNAGE_PRESETS]).conflicts(["transcode"]))
     .addOption(new Option("--no-audio", "Remove the audio track when transcoding").conflicts(["transcode"]))
     .action(bind(handleMediaUploadBatch));
+  addContextOptions(uploadBatch, "files");
 
   media.command("show").description("Inspect media")
     .argument("<id>", "Media identifier")

@@ -202,7 +202,7 @@ for (const identityAlias of [true, false]) {
       assert.equal(req.query?.project, C);
       return { status: 200, headers: {}, body: { items: [], next_cursor: null } };
     });
-    const created = await f.invoke("project", "create", "Branch");
+    const created = await f.invoke("project", "create", "--context", "Test context.", "Branch");
     assert.equal(created.code, 0, created.out);
     const saved = (await f.saved())!;
     assert.equal(saved.project_id, C);
@@ -221,7 +221,7 @@ for (const identityAlias of [true, false]) {
 test("a full project token subset refuses creation before writing anything", async t => {
   const token = subset(...Array.from({ length: 64 }, (_, i) => `prj_${String(i).padStart(24, "A")}`));
   const f = await fixture(t, { ...initial(), token, identity_token: token });
-  const created = await f.invoke("project", "create", "Branch");
+  const created = await f.invoke("project", "create", "--context", "Test context.", "Branch");
   assert.notEqual(created.code, 0);
   assert.equal(created.result.error.code, "config_error");
   assert.match(created.result.error.detail, /64|subset/);
@@ -242,7 +242,7 @@ test("a lost creation refresh keeps the previous selection and replays both writ
     keys.push(req.headers?.["idempotency-key"]);
     return { status: 201, headers: { "cache-control": "no-store" }, body: context(C, "Branch") };
   });
-  const failed = await f.invoke("project", "create", "Branch");
+  const failed = await f.invoke("project", "create", "--context", "Test context.", "Branch");
   assert.notEqual(failed.code, 0);
   const pending = (await f.saved())!;
   assert.equal(pending.project_id, A);
@@ -253,7 +253,7 @@ test("a lost creation refresh keeps the previous selection and replays both writ
   const renewed = fakeSessionJwt({ sub: `agent:${AGENT.id}`, sid: "grt_PRINCIPALS", exp: 4102444801, scope: SCOPE,
     projects: { [A]: [...AGENT_CAPABILITIES] } });
   await writeConfigAtomic(f.configPath, { ...pending, token: renewed, identity_token: renewed }, f.fs);
-  const retried = await f.invoke("project", "create", "Branch");
+  const retried = await f.invoke("project", "create", "--context", "Test context.", "Branch");
   assert.equal(retried.code, 0, retried.out);
   assert.ok(keys[0]);
   assert.equal(keys[1], keys[0]);
@@ -271,7 +271,7 @@ test("a refresh response omitting the created project cannot select it", async t
   const f = await fixture(t, { ...initial(), token, identity_token: token });
   f.renews({ [[A, C].join(" ")]: token });
   f.transport.on("POST", "/api/projects", () => ({ status: 201, headers: { "cache-control": "no-store" }, body: context(C, "Branch") }));
-  const created = await f.invoke("project", "create", "Branch");
+  const created = await f.invoke("project", "create", "--context", "Test context.", "Branch");
   assert.notEqual(created.code, 0);
   assert.equal(created.result.error.code, "config_error");
   assert.equal((await f.saved())?.project_id, A);
@@ -296,11 +296,11 @@ test("a captured create retry stays in A while another process selects B", async
     assert.equal(req.headers?.["idempotency-key"], key);
     return { status: 201, headers: { "cache-control": "no-store" }, body: context(C, "Menu") };
   });
-  const failed = await f.invoke("project", "create", "Menu");
+  const failed = await f.invoke("project", "create", "--context", "Test context.", "Menu");
   assert.notEqual(failed.code, 0);
   assert.equal((await f.saved())?.project_id, B);
   assert.equal(Object.keys((await f.saved())?.projects?.[A]?.pending_writes ?? {}).length, 1);
-  const retried = await f.invoke("--project-id", A, "project", "create", "Menu");
+  const retried = await f.invoke("--project-id", A, "project", "create", "--context", "Test context.", "Menu");
   assert.equal(retried.code, 0, retried.out);
   const saved = (await f.saved())!;
   assert.equal(saved.project_id, C); assert.equal(saved.token, refreshed);
@@ -328,14 +328,14 @@ test("identity without a current project lets the server place the project and p
     if (bodies.length === 2) return { status: 409, headers: problem, body: refusal };
     return { status: 201, headers: { "cache-control": "no-store" }, body: context(C, "Menu") };
   });
-  const named = await f.invoke("project", "create", "Menu", "--organization", "Second");
+  const named = await f.invoke("project", "create", "--context", "Test context.", "Menu", "--organization", "Second");
   assert.equal(named.result.error.code, "free_organization_limit");
   assert.equal(named.result.error.hint, hint);
-  const fallback = await f.invoke("project", "create", "Menu", "--organization", "Third");
+  const fallback = await f.invoke("project", "create", "--context", "Test context.", "Menu", "--organization", "Third");
   assert.equal(fallback.result.error.code, "free_organization_limit");
-  const placed = await f.invoke("project", "create", "Menu");
+  const placed = await f.invoke("project", "create", "--context", "Test context.", "Menu");
   assert.equal(placed.code, 0, placed.out);
-  assert.deepEqual(bodies, [{ name: "Menu", organization_name: "Second" }, { name: "Menu", organization_name: "Third" }, { name: "Menu" }]);
+  assert.deepEqual(bodies, [{ name: "Menu", context: "Test context.", organization_name: "Second" }, { name: "Menu", context: "Test context.", organization_name: "Third" }, { name: "Menu", context: "Test context." }]);
   assert.equal(placed.result.data.organization.name, "Acme");
   assert.equal((await f.saved())?.project_id, C);
 });
@@ -457,7 +457,7 @@ test("identity without a current project creates in an explicit organization and
   f.transport.on("POST", "/api/projects", async req => {
     assert.equal(req.headers?.authorization, "Bearer " + IDENTITY);
     assert.equal(req.headers?.["screenrig-project"], undefined);
-    assert.deepEqual(req.body, { name: "Menu", organization_name: "Acme" });
+    assert.deepEqual(req.body, { name: "Menu", context: "Test context.", organization_name: "Acme" });
     if (++attempts === 1) {
       key = req.headers?.["idempotency-key"];
       await writeConfigAtomic(f.configPath, selectProject((await f.saved())!, B), f.fs);
@@ -466,12 +466,12 @@ test("identity without a current project creates in an explicit organization and
     assert.equal(req.headers?.["idempotency-key"], key);
     return { status: 201, headers: { "cache-control": "no-store" }, body: context(C, "Menu") };
   });
-  assert.notEqual((await f.invoke("project", "create", "Menu", "--organization", "Acme")).code, 0);
+  assert.notEqual((await f.invoke("project", "create", "--context", "Test context.", "Menu", "--organization", "Acme")).code, 0);
   assert.equal((await f.saved())?.project_id, B);
   const recovery = await f.invoke("recovery", "list");
   assert.equal(recovery.code, 0, recovery.out);
   assert.equal(recovery.result.data.entries[0]?.scope, "identity");
-  const created = await f.invoke("project", "create", "Menu", "--organization", "Acme");
+  const created = await f.invoke("project", "create", "--context", "Test context.", "Menu", "--organization", "Acme");
   assert.equal(created.code, 0, created.out);
   assert.equal((await f.saved())?.project_id, C);
   assert.equal((await f.saved())?.identity_writes, undefined);

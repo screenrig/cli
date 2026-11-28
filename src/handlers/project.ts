@@ -1,6 +1,7 @@
 // Command handlers for the project commands, loaded on demand.
 import { planFeatureFields, validateProjectCapabilities } from "../project-capabilities.js";
 import { isResourceID } from "../generated/resource-ids.js";
+import { contextBody, contextSectionLines, CREATE_CONTEXT_FLAGS, liftContextWarnings, readContextText } from "../object-context.js";
 import { cacheProjectContexts, contextFromProject, projectName as validateDisplayName, validateProjectContext } from "../project-context.js";
 import { open } from "node:fs/promises";
 import path from "node:path";
@@ -49,13 +50,13 @@ export async function projectShow(args: ParsedArgs, runtime: CliRuntime, resolve
   return {
     envelope,
     exitCode: ExitCode.Success,
-    human: humanLines("Project", [
+    human: [humanLines("Project", [
       ["id", project.id],
       ["name", project.name],
       ["revision", project.revision !== undefined ? String(project.revision) : undefined],
       ["token", describeTokenPresence(token)],
       ["request_id", client.requestId],
-    ]),
+    ]), ...contextSectionLines(project, { type: "project", id: project.id })].join("\n"),
   };
 }
 
@@ -104,13 +105,14 @@ export async function projectCreate(args: ParsedArgs, runtime: CliRuntime, resol
   const projects = claims?.projects ? Object.keys(claims.projects) : claims?.prj ? [claims.prj] : [];
   if (projects.length >= 64) throw configError("The current token already carries 64 projects. Narrow its subset with project token --projects ID,ID before creating another project.");
   const client = clientFor(runtime, args, identity.apiUrl, identity.identityToken);
-  const body: ProjectCreate = { name, ...(organizationId ? { organization_id: organizationId } : {}),
+  const body: ProjectCreate = { name, ...contextBody(await readContextText(args, runtime, CREATE_CONTEXT_FLAGS, true)), ...(organizationId ? { organization_id: organizationId } : {}),
     ...(organizationName !== undefined ? { organization_name: validateDisplayName(organizationName, "Organization name") } : {}) };
   const response = await client.call({ method: "POST", path: "/api/projects", body, idempotent: true });
   if (!(headerValue(response.headers, "cache-control") ?? "").split(",").map(value => value.trim().toLowerCase()).includes("no-store")) {
     throw configError("The project create response did not prohibit storage.");
   }
-  const context = validateProjectContext(response.body as CreatedProject);
+  const lifted = liftContextWarnings(response.body);
+  const context = validateProjectContext(lifted.body as CreatedProject);
   // Creation adds consent to the grant, but the current access token still
   // carries its old subset. Renew it before selecting the new project.
   if (!projects.includes(context.project.id)) {
@@ -121,7 +123,7 @@ export async function projectCreate(args: ParsedArgs, runtime: CliRuntime, resol
     }
   }
   await cacheProjectContexts(runtime, identity, [context], { identityToken: identity.identityToken, select: context.project.id });
-  return { envelope: successEnvelope({ project: context.project, organization: context.organization, ...(context.owner_user_id ? { owner_user_id: context.owner_user_id } : {}) }, { request_id: client.requestId }),
+  return { envelope: successEnvelope({ project: context.project, organization: context.organization, ...(context.owner_user_id ? { owner_user_id: context.owner_user_id } : {}) }, { request_id: client.requestId, warnings: lifted.warnings }),
     exitCode: ExitCode.Success, human: `Created ${context.organization.name} / ${context.project.name} (${context.project.id})` };
 }
 

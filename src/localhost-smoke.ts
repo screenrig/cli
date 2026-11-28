@@ -136,7 +136,7 @@ async function main(): Promise<void> {
 
   try {
     await run("--api-url", apiUrl, "agent", "enroll", "--email", "smoke@example.com", "--organization", "Smoke organization");
-    const pairing = await run("--api-url", apiUrl, "screen", "pair", "abc234", "--name", "Pairing smoke");
+    const pairing = await run("--api-url", apiUrl, "screen", "pair", "abc234", "--name", "Pairing smoke", "--context", "Smoke screen.");
     const pairingData = pairing.data as { public_url?: string; screen?: { id?: string } };
     assert.equal(pairingData.screen?.id, "scr_PAIRINGAAAAAAAAAAAAAAAA");
     assert.equal(pairingData.public_url, "https://play.screenrig.ai/player/s/scr_public_pairing");
@@ -147,7 +147,7 @@ async function main(): Promise<void> {
     // take the release id from the publication operation result, and pin that
     // release in an application primitive. The release id is the only handle a
     // playlist accepts; the application id is for `kv` alone.
-    const upload = await run("app", "upload", app, "--name", "Smoke board", "--poll-ms", "1");
+    const upload = await run("app", "upload", app, "--name", "Smoke board", "--context", "Smoke application.", "--poll-ms", "1");
     const uploadData = upload.data as {
       application?: { id?: string };
       operation?: { state?: string; result?: { release_id?: string } };
@@ -207,35 +207,21 @@ async function main(): Promise<void> {
         },
       ],
     }));
-    await run("playlist", "create", playlist);
+    await run("playlist", "create", playlist, "--context", "Smoke playlist.");
     await run("playlist", "list");
     await run("playlist", "show", "pl_AAAAAAAAAAAAAAAAAAAAAAAA");
     await run("playlist", "update", "pl_AAAAAAAAAAAAAAAAAAAAAAAA", playlist, "--expect-rev", "1");
-    const commentsSet = await run(
-      "comment",
-      "set",
-      "screen",
-      "scr_PAIRINGAAAAAAAAAAAAAAAA",
-      "--json-value",
-      "{\"note\":\"lobby\"}",
-    );
-    assert.deepEqual((commentsSet.data as { comments?: unknown }).comments, { note: "lobby" });
-    const commentsShown = await run("comment", "show", "screen", "scr_PAIRINGAAAAAAAAAAAAAAAA");
-    assert.deepEqual((commentsShown.data as { comments?: unknown }).comments, { note: "lobby" });
-    await run(
-      "comment",
-      "set",
-      "playlist",
-      "pl_AAAAAAAAAAAAAAAAAAAAAAAA",
-      "--page",
-      "board",
-      "--json-value",
-      "{\"slot\":\"hero\"}",
-    );
-    await run("comment", "show", "playlist", "pl_AAAAAAAAAAAAAAAAAAAAAAAA", "--page", "board");
-    await run("comment", "delete", "screen", "scr_PAIRINGAAAAAAAAAAAAAAAA");
-    const commentsCleared = await run("comment", "show", "screen", "scr_PAIRINGAAAAAAAAAAAAAAAA");
-    assert.equal((commentsCleared.data as { comments?: unknown }).comments, null);
+    const contextSet = await run("context", "set", "screen", "scr_PAIRINGAAAAAAAAAAAAAAAA", "--text", "Lobby screen: the front desk display.");
+    assert.equal((contextSet.data as { revision?: number }).revision, 1);
+    const contextShown = await run("context", "show", "screen", "scr_PAIRINGAAAAAAAAAAAAAAAA");
+    assert.equal((contextShown.data as { context?: string }).context, "Lobby screen: the front desk display.");
+    await run("context", "set", "page", "board", "--playlist-id", "pl_AAAAAAAAAAAAAAAAAAAAAAAA", "--text", "The hero slot.");
+    await run("context", "show", "page", "board", "--playlist-id", "pl_AAAAAAAAAAAAAAAAAAAAAAAA");
+    const contextListed = await run("context", "list");
+    assert.equal(((contextListed.data as { items?: unknown[] }).items ?? []).length, 2);
+    await run("context", "delete", "screen", "scr_PAIRINGAAAAAAAAAAAAAAAA");
+    const contextCleared = await run("context", "show", "screen", "scr_PAIRINGAAAAAAAAAAAAAAAA");
+    assert.equal((contextCleared.data as { context?: unknown }).context, null);
     await run("screen", "list");
     await run("screen", "show", "scr_PAIRINGAAAAAAAAAAAAAAAA");
     // The playlist schedules a page, and a schedule is a civil rule, so the
@@ -260,7 +246,7 @@ async function main(): Promise<void> {
     // assertion on what this smoke owns: the declare, signed PUT, and commit route
     // carry the source bytes through unchanged. The transcode path is covered by
     // src/media/transcode.test.ts and src/cli.test.ts with a fake process runner.
-    const mediaUpload = await run("media", "upload", media, "--no-transcode", "--tag", "lobby", "--poll-ms", "1");
+    const mediaUpload = await run("media", "upload", media, "--no-transcode", "--tag", "lobby", "--context", "Smoke media.", "--poll-ms", "1");
     assert.deepEqual(signedUploadBytes, mediaBytes);
     const mediaOperation = (mediaUpload.data as { operation?: { result?: { media_id?: string } } }).operation;
     const mediaId = mediaOperation?.result?.media_id ?? "med_AAAAAAAAAAAAAAAAAAAAAAAA";

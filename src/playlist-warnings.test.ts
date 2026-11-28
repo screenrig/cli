@@ -90,7 +90,7 @@ test("playlist create, update and patch lift answer warnings into the envelope a
       .on("PATCH", `/api/playlists/${PLAYLIST}`, answer(200))
       .on("GET", "/api/screens", () => json(200, { items: [], next_cursor: null }));
     for (const argv of [
-      ["--json", "playlist", "create", "lobby.json"],
+      ["--json", "playlist", "create", "--context", "Test context.", "lobby.json"],
       ["--json", "playlist", "update", PLAYLIST, "lobby.json"],
       ["--json", "playlist", "patch", PLAYLIST, "--name", "Lobby loop"],
     ]) {
@@ -99,10 +99,10 @@ test("playlist create, update and patch lift answer warnings into the envelope a
       assert.equal(result.envelope.data.id, PLAYLIST);
       assertLifted(result.envelope, PLAYLIST);
     }
-    const human = await cli(["--human", "playlist", "create", "lobby.json"], transport, env);
+    const human = await cli(["--human", "playlist", "create", "--context", "Test context.", "lobby.json"], transport, env);
     assert.match(human.stdout, /Playlist created\.\nwarning: .*X-Frame-Options/);
     const clean = new FakeTransport().on("POST", "/api/playlists", () => json(201, { id: PLAYLIST, revision: 1, name: "Lobby" }));
-    const none = await cli(["--json", "playlist", "create", "lobby.json"], clean, env);
+    const none = await cli(["--json", "playlist", "create", "--context", "Test context.", "lobby.json"], clean, env);
     assert.deepEqual(none.envelope.warnings, []);
   } finally {
     await rm(env.dir, { recursive: true, force: true });
@@ -114,11 +114,11 @@ test("a pending_review answer carries the framing warning beside the review warn
   try {
     const review = { id: "rvw_X", kind: "playlist_change", state: "pending", url: "https://screenrig.ai/dashboard/reviews/rvw_X", subject: { type: "playlist", id: PLAYLIST, name: "Lobby" }, impact: { screens: 0 } };
     const transport = new FakeTransport().on("POST", "/api/playlists", () => json(202, { status: "pending_review", review, playlist: { id: PLAYLIST, revision: 1 }, warnings: [FRAMING] }));
-    const result = await cli(["--json", "playlist", "create", "lobby.json"], transport, env);
+    const result = await cli(["--json", "playlist", "create", "--context", "Test context.", "lobby.json"], transport, env);
     assert.equal(result.code, 0, result.stdout);
     assert.deepEqual(result.envelope.warnings.map((item: any) => item.code), ["pending_review", "iframe_framing_refused"]);
     assertLifted(result.envelope, PLAYLIST, true);
-    const human = await cli(["--human", "playlist", "create", "lobby.json"], transport, env);
+    const human = await cli(["--human", "playlist", "create", "--context", "Test context.", "lobby.json"], transport, env);
     assert.match(human.stdout, /Playlist change waiting for review[\s\S]*warning: .*X-Frame-Options/);
   } finally {
     await rm(env.dir, { recursive: true, force: true });
@@ -202,7 +202,7 @@ test("playlist writes, screen writes and a fleet assign lift the screen_fact_mis
       .on("GET", `/api/playlists/${PLAYLIST}`, () => json(200, { id: PLAYLIST, revision: 1, name: "Lobby", pages: [] }))
       .on("GET", `/api/screens/${SCREEN}`, () => json(200, { id: SCREEN, revision: 3, timezone: "UTC" }));
     for (const argv of [
-      ["--json", "playlist", "create", "lobby.json"],
+      ["--json", "playlist", "create", "--context", "Test context.", "lobby.json"],
       ["--json", "screen", "update", SCREEN, "--field", "kiosk_id=A1"],
       ["--json", "screen", "assign", SCREEN, "--playlist-id", PLAYLIST],
       ["--json", "screen", "set-timezone", SCREEN, "--timezone", "UTC"],

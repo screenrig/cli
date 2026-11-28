@@ -956,25 +956,11 @@ export function memoryBackend(options: {
       code: "not_found",
     },
   });
-  const invalidComments = (): TransportResponse => ({
-    status: 400,
+  const invalidContext = (detail: string): TransportResponse => ({
+    status: 422,
     headers: { "content-type": "application/problem+json" },
-    body: {
-      type: "https://screenrig.ai/problems/invalid-request",
-      title: "Invalid request",
-      status: 400,
-      detail: "comments must be a JSON object",
-      code: "invalid_request",
-    },
+    body: { type: "https://screenrig.ai/problems/context-too-large", title: "Context too large", status: 422, detail, code: "context_too_large" },
   });
-  const commentsFromBody = (body: unknown): Record<string, unknown> | undefined => {
-    if (!body || typeof body !== "object" || Array.isArray(body)) return undefined;
-    const comments = (body as { comments?: unknown }).comments;
-    if (!comments || typeof comments !== "object" || Array.isArray(comments)) return undefined;
-    const compact = JSON.stringify(comments);
-    if (Buffer.byteLength(compact, "utf8") > 1024) return undefined;
-    return comments as Record<string, unknown>;
-  };
   const playlistPage = (playlist: Record<string, unknown> | undefined, pageId: string): Record<string, unknown> | undefined => {
     const pages = playlist?.pages;
     if (!Array.isArray(pages)) return undefined;
@@ -983,69 +969,66 @@ export function memoryBackend(options: {
     ));
   };
 
-  transport.on("GET", /^\/api\/comment\/playlist\/[^/]+\/page\/[^/]+$/, (req) => {
-    const parts = req.path.split("/");
-    const playlist = playlists.get(decodeURIComponent(parts[4] ?? ""));
-    const page = playlistPage(playlist, decodeURIComponent(parts[6] ?? ""));
-    if (!playlist || !page) return notFound("Playlist page not found");
-    return { status: 200, headers: {}, body: { comments: page.comments ?? null } };
-  });
-  transport.on("PUT", /^\/api\/comment\/playlist\/[^/]+\/page\/[^/]+$/, (req) => {
-    const parts = req.path.split("/");
-    const playlist = playlists.get(decodeURIComponent(parts[4] ?? ""));
-    const page = playlistPage(playlist, decodeURIComponent(parts[6] ?? ""));
-    const comments = commentsFromBody(req.body);
-    if (!playlist || !page) return notFound("Playlist page not found");
-    if (!comments) return invalidComments();
-    page.comments = comments;
-    return { status: 200, headers: {}, body: { comments } };
-  });
-  transport.on("DELETE", /^\/api\/comment\/playlist\/[^/]+\/page\/[^/]+$/, (req) => {
-    const parts = req.path.split("/");
-    const playlist = playlists.get(decodeURIComponent(parts[4] ?? ""));
-    const page = playlistPage(playlist, decodeURIComponent(parts[6] ?? ""));
-    if (!playlist || !page) return notFound("Playlist page not found");
-    delete page.comments;
+  // Object context: one text per object. Screens, playlists and pages must exist; the other types are taken as given.
+  const contexts = new Map<string, { type: string; id: string; parent_id?: string; text: string; revision: number; history: Array<{ revision: number; context: string }> }>();
+  const contextKey = (type: string, id: string, parent = ""): string => `${type}/${parent}/${id}`;
+  const contextExists = (type: string, id: string, parent: string | undefined): boolean => {
+    if (type === "screen") return screens.has(id);
+    if (type === "playlist") return playlists.has(id);
+    if (type === "page") return Boolean(playlistPage(playlists.get(parent ?? ""), id));
+    return true;
+  };
+  const contextAnswer = (type: string, id: string, parent?: string): Record<string, unknown> => {
+    const entry = contexts.get(contextKey(type, id, parent));
+    return {
+      type, id, ...(parent ? { parent_id: parent } : {}), name: id, context: entry?.text ?? null, revision: entry?.revision ?? 0,
+      ...(entry ? { updated_at: "2026-11-28T12:00:00Z", updated_by: { kind: "agent", id: "agt_AAAAAAAAAAAAAAAAAAAAAAAA", name: "ScreenRig CLI" } } : {}),
+      chain: [],
+    };
+  };
+  const contextWrite = (req: { body?: unknown; headers?: Record<string, string> }, type: string, id: string, parent?: string): TransportResponse => {
+    if (!contextExists(type, id, parent)) return notFound("Object not found");
+    const text = String((req.body as { context?: unknown } | undefined)?.context ?? "").trim();
+    const entry = contexts.get(contextKey(type, id, parent));
+    const guard = req.headers?.["if-match"];
+    if (guard !== undefined && guard !== `"${entry?.revision ?? 0}"`) {
+      return { status: 412, headers: { "content-type": "application/problem+json" }, body: { type: "https://screenrig.ai/problems/revision-conflict", title: "Revision conflict", status: 412, detail: "The context changed.", code: "revision_conflict", current_revision: entry?.revision ?? 0 } };
+    }
+    if (Buffer.byteLength(text, "utf8") > 8192) return invalidContext("context is over 8 KiB");
+    if (!text) {
+      contexts.delete(contextKey(type, id, parent));
+      return { status: 200, headers: {}, body: contextAnswer(type, id, parent) };
+    }
+    const revision = (entry?.revision ?? 0) + 1;
+    contexts.set(contextKey(type, id, parent), { type, id, ...(parent ? { parent_id: parent } : {}), text, revision, history: [...(entry ? [...entry.history, { revision: entry.revision, context: entry.text }] : [])] });
+    return { status: 200, headers: {}, body: contextAnswer(type, id, parent) };
+  };
+  const contextDelete = (type: string, id: string, parent?: string): TransportResponse => {
+    if (!contextExists(type, id, parent)) return notFound("Object not found");
+    contexts.delete(contextKey(type, id, parent));
     return { status: 204, headers: {}, body: undefined };
+  };
+  const contextHistory = (type: string, id: string, parent?: string): TransportResponse => {
+    if (!contextExists(type, id, parent)) return notFound("Object not found");
+    const items = [...(contexts.get(contextKey(type, id, parent))?.history ?? [])].reverse().map((item) => ({ ...item, updated_at: "2026-11-28T11:00:00Z" }));
+    return { status: 200, headers: {}, body: { items, next_cursor: null } };
+  };
+  const segment = (req: { path: string }, index: number): string => decodeURIComponent(req.path.split("/")[index] ?? "");
+
+  transport.on("GET", "/api/context", (req) => {
+    const type = req.query?.type;
+    const items = [...contexts.values()].filter((entry) => type === undefined || entry.type === type).reverse()
+      .map((entry) => ({ type: entry.type, id: entry.id, ...(entry.parent_id ? { parent_id: entry.parent_id } : {}), name: entry.id, revision: entry.revision, bytes: Buffer.byteLength(entry.text, "utf8"), updated_at: "2026-11-28T12:00:00Z" }));
+    return { status: 200, headers: {}, body: { items, next_cursor: null } };
   });
-  transport.on("GET", /^\/api\/comment\/playlist\/[^/]+$/, (req) => {
-    const playlist = playlists.get(decodeURIComponent(req.path.split("/").pop() ?? ""));
-    if (!playlist) return notFound("Playlist not found");
-    return { status: 200, headers: {}, body: { comments: playlist.comments ?? null } };
-  });
-  transport.on("PUT", /^\/api\/comment\/playlist\/[^/]+$/, (req) => {
-    const playlist = playlists.get(decodeURIComponent(req.path.split("/").pop() ?? ""));
-    const comments = commentsFromBody(req.body);
-    if (!playlist) return notFound("Playlist not found");
-    if (!comments) return invalidComments();
-    playlist.comments = comments;
-    return { status: 200, headers: {}, body: { comments } };
-  });
-  transport.on("DELETE", /^\/api\/comment\/playlist\/[^/]+$/, (req) => {
-    const playlist = playlists.get(decodeURIComponent(req.path.split("/").pop() ?? ""));
-    if (!playlist) return notFound("Playlist not found");
-    delete playlist.comments;
-    return { status: 204, headers: {}, body: undefined };
-  });
-  transport.on("GET", /^\/api\/comment\/screen\/[^/]+$/, (req) => {
-    const screen = screens.get(decodeURIComponent(req.path.split("/").pop() ?? ""));
-    if (!screen) return notFound("Screen not found");
-    return { status: 200, headers: {}, body: { comments: screen.comments ?? null } };
-  });
-  transport.on("PUT", /^\/api\/comment\/screen\/[^/]+$/, (req) => {
-    const screen = screens.get(decodeURIComponent(req.path.split("/").pop() ?? ""));
-    const comments = commentsFromBody(req.body);
-    if (!screen) return notFound("Screen not found");
-    if (!comments) return invalidComments();
-    screen.comments = comments;
-    return { status: 200, headers: {}, body: { comments } };
-  });
-  transport.on("DELETE", /^\/api\/comment\/screen\/[^/]+$/, (req) => {
-    const screen = screens.get(decodeURIComponent(req.path.split("/").pop() ?? ""));
-    if (!screen) return notFound("Screen not found");
-    delete screen.comments;
-    return { status: 204, headers: {}, body: undefined };
-  });
+  transport.on("GET", /^\/api\/context\/[^/]+\/[^/]+$/, (req) => contextExists(segment(req, 3), segment(req, 4), undefined) ? { status: 200, headers: {}, body: contextAnswer(segment(req, 3), segment(req, 4)) } : notFound("Object not found"));
+  transport.on("PUT", /^\/api\/context\/[^/]+\/[^/]+$/, (req) => contextWrite(req, segment(req, 3), segment(req, 4)));
+  transport.on("DELETE", /^\/api\/context\/[^/]+\/[^/]+$/, (req) => contextDelete(segment(req, 3), segment(req, 4)));
+  transport.on("GET", /^\/api\/context\/[^/]+\/[^/]+\/history$/, (req) => contextHistory(segment(req, 3), segment(req, 4)));
+  transport.on("GET", /^\/api\/playlists\/[^/]+\/pages\/[^/]+\/context$/, (req) => contextExists("page", segment(req, 5), segment(req, 3)) ? { status: 200, headers: {}, body: contextAnswer("page", segment(req, 5), segment(req, 3)) } : notFound("Playlist page not found"));
+  transport.on("PUT", /^\/api\/playlists\/[^/]+\/pages\/[^/]+\/context$/, (req) => contextWrite(req, "page", segment(req, 5), segment(req, 3)));
+  transport.on("DELETE", /^\/api\/playlists\/[^/]+\/pages\/[^/]+\/context$/, (req) => contextDelete("page", segment(req, 5), segment(req, 3)));
+  transport.on("GET", /^\/api\/playlists\/[^/]+\/pages\/[^/]+\/context\/history$/, (req) => contextHistory("page", segment(req, 5), segment(req, 3)));
 
   // Playlist schedules and takeover, simplified: the first schedule entry is
   // treated as matching now. Precedence is takeover, schedule, default.

@@ -1,6 +1,7 @@
 import { addCommandExamples, addCommandNotes, requireOptionGroup } from "./notes.js";
 import { NOTE_HELP, positiveInteger, reportFormatOption, reportOutputOption, reviewNoteOption, revision, screenTagOption, screenTagListOption, securityPatchDateOption, toastDuration, webEngineOption } from "./options.js";
 import type { CommandActionBinder } from "./types.js";
+import { addContextOptions } from "./context-options.js";
 import type { CommandHandler } from "../commands.js";
 import { handleScreenScheduleRestore, handleScreenSchedulePreview, handleScreenScheduleRevisions } from "../handlers/screen-schedule-change.js";
 import { calendarInstantOption } from "../change-control.js";
@@ -49,11 +50,12 @@ export function registerScreenCommands(root: Command, bind: CommandActionBinder)
     .option("--note <TEXT>", NOTE_HELP, reviewNoteOption)
     .action(bind(handleScreenPublish));
 
-  screen.command("pair").description("Claim a Player pairing code")
+  const pair = screen.command("pair").description("Claim a Player pairing code")
     .argument("<code...>", "Player pairing code as shown; spaces and dashes are ignored")
     .option("--name <NAME>", "Set the screen name")
     .option("--folder <ID>", "Put the screen in this screen folder (sfd_...); omitted leaves it at the project root. An agent limited to screen folders must name a folder of its scope", screenFolderIdOption("--folder"))
     .action(bind(handleScreenPair));
+  addContextOptions(pair, "screen");
 
   screen.command("provision").description("Create a screen and browser handoff")
     .addOption(new Option("--open", "Open the browser Player handoff").conflicts(["printUrl"]))

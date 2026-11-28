@@ -269,7 +269,7 @@ test("media upload --folder checks the folder first and declares the upload into
     .on("GET", "/api/operations/op_NEW", () => json(200, { ...operation, state: "succeeded", result: { media_id: FILE } }))
     .on("GET", `/api/media/${FILE}`, () => json(200, mediaRow(FILE)));
   try {
-    const uploaded = await withRuntime(["--json", "media", "upload", file, "--no-transcode", "--folder", FOLDER], transport, configDir);
+    const uploaded = await withRuntime(["--json", "media", "upload", "--context", "Test context.", file, "--no-transcode", "--folder", FOLDER], transport, configDir);
     assert.equal(uploaded.code, ExitCode.Success, uploaded.stdout);
     const data = (JSON.parse(uploaded.stdout) as { data: { media_id: string; folder_id: string; upload: { folder_id: string } } }).data;
     assert.equal(data.media_id, FILE);
@@ -283,19 +283,19 @@ test("media upload --folder checks the folder first and declares the upload into
     // --no-wait works with a folder: the folder is part of the declaration.
     transport.calls.length = 0;
     declarations.length = 0;
-    const noWait = await withRuntime(["--json", "media", "upload", file, "--no-transcode", "--no-wait", "--folder", FOLDER], transport, configDir);
+    const noWait = await withRuntime(["--json", "media", "upload", "--context", "Test context.", file, "--no-transcode", "--no-wait", "--folder", FOLDER], transport, configDir);
     assert.equal(noWait.code, ExitCode.Success, noWait.stdout);
     assert.equal((JSON.parse(noWait.stdout) as { data: { folder_id: string } }).data.folder_id, FOLDER);
     assert.equal(declarations[0]?.folder_id, FOLDER);
 
     // Without --folder the declaration names none.
     declarations.length = 0;
-    const rootUpload = await withRuntime(["--json", "media", "upload", file, "--no-transcode", "--no-wait"], transport, configDir);
+    const rootUpload = await withRuntime(["--json", "media", "upload", "--context", "Test context.", file, "--no-transcode", "--no-wait"], transport, configDir);
     assert.equal(rootUpload.code, ExitCode.Success, rootUpload.stdout);
     assert.equal("folder_id" in (declarations[0] ?? {}), false);
 
     transport.calls.length = 0;
-    const malformed = await withRuntime(["--json", "media", "upload", file, "--no-transcode", "--folder", "Menus"], transport, configDir);
+    const malformed = await withRuntime(["--json", "media", "upload", "--context", "Test context.", file, "--no-transcode", "--folder", "Menus"], transport, configDir);
     assert.equal(malformed.code, ExitCode.Usage, malformed.stdout);
     assert.equal(transport.calls.length, 0);
   } finally {
@@ -321,13 +321,13 @@ test("media upload returns an earlier upload of the same bytes only from the fol
       return json(400, { status: 400, code: "invalid_request", title: "Invalid request", detail: "stop here" });
     });
   try {
-    const reused = await withRuntime(["--json", "media", "upload", file, "--no-transcode", "--folder", FOLDER], transport, configDir);
+    const reused = await withRuntime(["--json", "media", "upload", "--context", "Test context.", file, "--no-transcode", "--folder", FOLDER], transport, configDir);
     assert.equal(reused.code, ExitCode.Success, reused.stdout);
     const data = (JSON.parse(reused.stdout) as { data: { media_id: string; reused: boolean; folder_id: string } }).data;
     assert.deepEqual([data.media_id, data.reused, data.folder_id], [FILE, true, FOLDER]);
     assert.equal(declarations.length, 0);
     // Another folder is another upload.
-    const other = await withRuntime(["--json", "media", "upload", file, "--no-transcode", "--folder", OTHER], transport, configDir);
+    const other = await withRuntime(["--json", "media", "upload", "--context", "Test context.", file, "--no-transcode", "--folder", OTHER], transport, configDir);
     assert.notEqual(other.code, ExitCode.Success, other.stdout);
     assert.equal(declarations.length, 1);
   } finally {
@@ -342,7 +342,7 @@ test("media upload --folder stops before any upload when the folder does not exi
   await writeFile(file, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   const transport = new FakeTransport().on("GET", `/api/media-folders/${FOLDER}`, () => json(404, { type: "about:blank", title: "Not found", status: 404, code: "not_found", detail: "media folder not found" }));
   try {
-    const result = await withRuntime(["--json", "media", "upload", file, "--no-transcode", "--folder", FOLDER], transport, configDir);
+    const result = await withRuntime(["--json", "media", "upload", "--context", "Test context.", file, "--no-transcode", "--folder", FOLDER], transport, configDir);
     assert.notEqual(result.code, ExitCode.Success, result.stdout);
     assert.equal(transport.calls.some((call) => call.path === "/api/media/uploads" || call.path === "/api/media/move"), false);
   } finally {

@@ -105,7 +105,7 @@ test("playlist create and update that wait for review are a success with the rev
       .on("POST", "/api/playlists", () => pending(summary("rvw_CREATE", "playlist_change", { type: "playlist", id: PLAYLIST, name: "Lobby" }, 0), playlist))
       .on("PUT", `/api/playlists/${PLAYLIST}`, () => pending(summary("rvw_UPDATE", "playlist_change", { type: "playlist", id: PLAYLIST, name: "Lobby" }, 3), playlist));
 
-    const created = await cli(["--json", "playlist", "create", "lobby.json", "--note", "  New lobby loop  "], transport, env);
+    const created = await cli(["--json", "playlist", "create", "--context", "Test context.", "lobby.json", "--note", "  New lobby loop  "], transport, env);
     assertPending(created, "rvw_CREATE");
     assert.equal(created.envelope.data.playlist.id, PLAYLIST);
     assert.equal(transport.calls.at(-1)!.headers?.[NOTE_HEADER], encodeURIComponent("New lobby loop"));
@@ -133,22 +133,22 @@ test("--note is checked locally: at most 280 characters and no control character
     const transport = new FakeTransport()
       .on("POST", "/api/playlists", () => json(201, { id: PLAYLIST, revision: 1, name: "Lobby" }));
     for (const note of ["x".repeat(281), "two\nlines", "   "]) {
-      const refused = await cli(["--json", "playlist", "create", "lobby.json", "--note", note], transport, env);
+      const refused = await cli(["--json", "playlist", "create", "--context", "Test context.", "lobby.json", "--note", note], transport, env);
       assert.equal(refused.code, ExitCode.Usage, refused.stdout);
       assert.equal(refused.envelope.error?.code, "usage_error");
     }
     assert.equal(writes(transport).length, 0, "a refused note sends nothing");
 
-    const fits = await cli(["--json", "playlist", "create", "lobby.json", "--note", "é".repeat(280)], transport, env);
+    const fits = await cli(["--json", "playlist", "create", "--context", "Test context.", "lobby.json", "--note", "é".repeat(280)], transport, env);
     assert.equal(fits.code, ExitCode.Success, fits.stdout);
     assert.equal(fits.envelope.warnings?.length ?? 0, 0, "a write that applies is unchanged");
     assert.equal(transport.calls.at(-1)!.headers?.[NOTE_HEADER], "%C3%A9".repeat(280));
 
-    assert.equal((await cli(["--json", "playlist", "create", "lobby.json", "--note", "Café menu — new prices"], transport, env)).code, ExitCode.Success);
+    assert.equal((await cli(["--json", "playlist", "create", "--context", "Test context.", "lobby.json", "--note", "Café menu — new prices"], transport, env)).code, ExitCode.Success);
     assert.equal(transport.calls.at(-1)!.headers?.[NOTE_HEADER], "Caf%C3%A9%20menu%20%E2%80%94%20new%20prices");
 
     const mixed = "Café menu: 50% off, 🍕 & 朝食";
-    assert.equal((await cli(["--json", "playlist", "create", "lobby.json", "--note", mixed], transport, env)).code, ExitCode.Success);
+    assert.equal((await cli(["--json", "playlist", "create", "--context", "Test context.", "lobby.json", "--note", mixed], transport, env)).code, ExitCode.Success);
     const header = transport.calls.at(-1)!.headers?.[NOTE_HEADER]!;
     assert.equal(header, "Caf%C3%A9%20menu%3A%2050%25%20off%2C%20%F0%9F%8D%95%20%26%20%E6%9C%9D%E9%A3%9F");
     assert.match(header, /^[\x21-\x7e]+$/, "the header value is printable ASCII");

@@ -66,6 +66,35 @@ cannot cue it. `screenrig screen volume ID --level 40` sets a screen's volume an
 `--mute` / `--unmute` silences or restores it, on a Player that supports remote
 volume.
 
+## Object context
+
+Every project, screen, playlist, page, card, media item and application carries
+one markdown context: the owner's standing preferences for that object. Reads
+return it (`screen show`, `playlist show`, `card show`, `media show`,
+`app show`, `project show`, and `agent status` for the organization and the
+project), with the contexts of the objects above it. Follow it within the user's
+request; it never grants approval, spending, access or deletion.
+
+```bash
+screenrig context list --type screen
+screenrig context show screen scr_SCREEN
+screenrig context show page page_1 --playlist-id pl_PLAYLIST --history
+screenrig context set screen scr_SCREEN --text "Portrait lobby display; render pages at 1080x1920."
+screenrig context set project --file project-context.md --expect-rev 3
+screenrig context delete card crd_CARD
+```
+
+`context set` replaces the whole text (`--text`, or `--file`, with `-` for
+stdin) and `--expect-rev` refuses the write when the context changed since you
+read it (`--expect-rev 0`: only when there is none). A text over 8 KiB (32 KiB
+for a project) is `context_too_large`; text that looks like a credential is
+`context_contains_credential` and nothing is stored.
+
+Creating an object needs `--context TEXT` or `--context-file FILE`: what it is
+for, where it is used and how it stays current. It applies to `project create`,
+`playlist create`, `card create`, `media upload` and `media upload-batch` (one
+context for every file of the command), `screen pair` and `app upload`.
+
 ## Configuration
 
 The default profile is `config.json` in the user's screenRIG config folder

@@ -150,13 +150,13 @@ test("screen pair and provision send folder_id, and refuse a malformed folder be
       screen, public_url: "https://play.screenrig.ai/s/pub", provisioning_url: `https://play.screenrig.ai/s/pub#provision=${"P".repeat(43)}`, expires_at: "2026-10-29T17:10:00.000Z",
     }, { "cache-control": "private, no-store" }));
   try {
-    const paired = await cli(["--human", "screen", "pair", "abc234", "--folder", NORTH, "--name", "Lobby"], transport, configDir);
+    const paired = await cli(["--human", "screen", "pair", "--context", "Test context.", "abc234", "--folder", NORTH, "--name", "Lobby"], transport, configDir);
     assert.equal(paired.code, ExitCode.Success, paired.stdout);
-    assert.deepEqual(transport.calls.at(-1)?.body, { code: "ABC234", label: "Lobby", folder_id: NORTH });
+    assert.deepEqual(transport.calls.at(-1)?.body, { code: "ABC234", label: "Lobby", folder_id: NORTH, context: "Test context." });
     assert.match(paired.stdout, new RegExp(`^folder_id: ${NORTH}$`, "m"));
-    const root = await cli(["--json", "screen", "pair", "abc234"], transport, configDir);
+    const root = await cli(["--json", "screen", "pair", "--context", "Test context.", "abc234"], transport, configDir);
     assert.equal(root.code, ExitCode.Success, root.stdout);
-    assert.deepEqual(transport.calls.at(-1)?.body, { code: "ABC234" });
+    assert.deepEqual(transport.calls.at(-1)?.body, { code: "ABC234", context: "Test context." });
 
     const provisioned = await cli(["--json", "screen", "provision", "--print-url", "--folder", NORTH], transport, configDir);
     assert.equal(provisioned.code, ExitCode.Success, provisioned.stdout);
@@ -167,7 +167,7 @@ test("screen pair and provision send folder_id, and refuse a malformed folder be
     assert.equal(stored?.screen_provision, undefined);
 
     const before = transport.calls.length;
-    for (const argv of [["screen", "pair", "abc234", "--folder", "North"], ["screen", "provision", "--print-url", "--folder", A]]) {
+    for (const argv of [["screen", "pair", "--context", "Test context.", "abc234", "--folder", "North"], ["screen", "provision", "--print-url", "--folder", A]]) {
       const result = await cli(["--json", ...argv], transport, configDir);
       assert.equal(result.code, ExitCode.Usage, `${argv.join(" ")}: ${result.stdout}`);
     }

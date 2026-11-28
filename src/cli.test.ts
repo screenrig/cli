@@ -132,7 +132,7 @@ test("--request-id goes on the first HTTP request of the invocation and every re
   assert.ok(sent.length > 1, JSON.stringify(sent));
   assert.equal(sent[0], requested);
   assert.equal(new Set(sent).size, sent.length);
-  const tooLong = await withRuntime(["--json", "--request-id", `req_${"a".repeat(65)}`, "screen", "pair", "abc234", "--name", "Lobby"], transport, { fs: fsLike });
+  const tooLong = await withRuntime(["--json", "--request-id", `req_${"a".repeat(65)}`, "screen", "pair", "--context", "Test context.", "abc234", "--name", "Lobby"], transport, { fs: fsLike });
   assert.equal((JSON.parse(tooLong.stdout) as { error: { code: string } }).error.code, "usage_error");
 });
 
@@ -140,7 +140,7 @@ test("pairing requires explicit enrollment and then preserves the original pairi
   const transport = memoryBackend();
   const configDir = await testTemp("explicit-enrollment-pair-");
   const fsLike = { mkdir, open, rename, rm, chmod, stat, homedir: () => configDir, settings: { XDG_CONFIG_HOME: configDir } };
-  const missing = await withRuntime(["--json", "screen", "pair", "abc234", "--name", "Lobby"], transport, { fs: fsLike });
+  const missing = await withRuntime(["--json", "screen", "pair", "--context", "Test context.", "abc234", "--name", "Lobby"], transport, { fs: fsLike });
   assert.equal(missing.code, ExitCode.Auth);
   const blocked = JSON.parse(missing.stdout) as { error: { code: string; next: { command: string } } };
   assert.equal(blocked.error.code, "not_enrolled");
@@ -153,7 +153,7 @@ test("pairing requires explicit enrollment and then preserves the original pairi
     { fs: fsLike },
   );
   assert.equal(enrolled.code, 0, enrolled.stdout);
-  const paired = await withRuntime(["--json", "screen", "pair", "abc234", "--name", "Lobby"], transport, { fs: fsLike });
+  const paired = await withRuntime(["--json", "screen", "pair", "--context", "Test context.", "abc234", "--name", "Lobby"], transport, { fs: fsLike });
   assert.equal(paired.code, 0, paired.stdout);
   const envelope = JSON.parse(paired.stdout) as {
     ok: boolean;
@@ -182,7 +182,7 @@ test("pairing requires explicit enrollment and then preserves the original pairi
   const verification = transport.calls.find((call) => call.path === "/api/project");
   assert.match(verification?.headers?.authorization ?? "", /^Bearer eyJ/);
   const pairing = transport.calls.find((call) => call.path === "/api/screens/pair");
-  assert.deepEqual(pairing?.body, { code: "ABC234", label: "Lobby" });
+  assert.deepEqual(pairing?.body, { code: "ABC234", label: "Lobby", context: "Test context." });
   for (const call of transport.calls) {
     assert.ok(!call.path.includes("/bootstrap"));
     assert.ok(!JSON.stringify(call.body ?? {}).includes("bootstrap"));
@@ -1105,25 +1105,25 @@ test("agent disconnect shares the last-agent guard and explicit allow-lockout ov
 
 test("screen pair normalizes safe lowercase input and reports canonical uppercase", async () => {
   const transport = memoryBackend();
-  const result = await withAuthenticatedRuntime(["--human", "screen", "pair", "abc234", "--name", "Lobby"], transport);
+  const result = await withAuthenticatedRuntime(["--human", "screen", "pair", "--context", "Test context.", "abc234", "--name", "Lobby"], transport);
   assert.equal(result.code, 0, result.stdout);
   assert.match(result.stdout, /Screen paired/);
   assert.match(result.stdout, /code: ABC234/);
-  assert.deepEqual(transport.calls.at(-1)?.body, { code: "ABC234", label: "Lobby" });
+  assert.deepEqual(transport.calls.at(-1)?.body, { code: "ABC234", label: "Lobby", context: "Test context." });
 });
 
 test("screen pair accepts the code as the Player groups it", async () => {
   for (const code of [["ABC 234"], ["ABC", "234"], ["abc-234"], [" abc\t234 "]]) {
     const transport = memoryBackend();
-    const result = await withAuthenticatedRuntime(["--json", "screen", "pair", ...code], transport);
+    const result = await withAuthenticatedRuntime(["--json", "screen", "pair", "--context", "Test context.", ...code], transport);
     assert.equal(result.code, 0, result.stdout);
-    assert.deepEqual(transport.calls.at(-1)?.body, { code: "ABC234" });
+    assert.deepEqual(transport.calls.at(-1)?.body, { code: "ABC234", context: "Test context." });
   }
 });
 
 test("screen pair rejects ambiguous or malformed codes before claiming", async () => {
   const transport = memoryBackend();
-  const result = await withAuthenticatedRuntime(["--json", "screen", "pair", "ABCI01"], transport);
+  const result = await withAuthenticatedRuntime(["--json", "screen", "pair", "--context", "Test context.", "ABCI01"], transport);
   assert.equal(result.code, ExitCode.Usage);
   assert.equal(transport.calls.some((call) => call.path === "/api/screens/pair"), false);
   assert.match(result.stdout, /23456789ABCDEFGHJKMNPQRSTUVWXYZ/);
@@ -3200,7 +3200,7 @@ test("control-plane payloads and mutation idempotency match the v0.2 architectur
   await mkdir(appDir, { recursive: true });
   await writeFile(path.join(appDir, "index.html"), "<!doctype html><html><head></head><body>ok</body></html>");
 
-  let result = await withRuntime(["--json", "app", "upload", appDir, "--no-wait"], transport, { fs: fsLike });
+  let result = await withRuntime(["--json", "app", "upload", "--context", "Test context.", appDir, "--no-wait"], transport, { fs: fsLike });
   assert.equal(result.code, 0, result.stdout);
   const capIdx = transport.calls.findIndex((call) => call.method === "GET" && call.path === "/api/capabilities");
   const packPostIdx = transport.calls.findIndex((call) => call.method === "POST" && call.path === "/api/applications");
@@ -3219,11 +3219,11 @@ test("control-plane payloads and mutation idempotency match the v0.2 architectur
   assert.equal(uploadEnvelope.data.application.operation_id, "op_AAAAAAAAAAAAAAAAAAAAAAAA");
   assert.equal(uploadEnvelope.operation_id, "op_AAAAAAAAAAAAAAAAAAAAAAAA");
 
-  result = await withRuntime(["--json", "screen", "pair", "ABC234", "--name", "Lobby"], transport, { fs: fsLike });
+  result = await withRuntime(["--json", "screen", "pair", "--context", "Test context.", "ABC234", "--name", "Lobby"], transport, { fs: fsLike });
   assert.equal(result.code, 0, result.stdout);
   const pairingCall = transport.calls.at(-1);
   assert.equal(pairingCall?.path, "/api/screens/pair");
-  assert.deepEqual(pairingCall?.body, { code: "ABC234", label: "Lobby" });
+  assert.deepEqual(pairingCall?.body, { code: "ABC234", label: "Lobby", context: "Test context." });
   assert.ok(pairingCall?.headers?.["idempotency-key"]);
   const pairingEnvelope = JSON.parse(result.stdout) as {
     ok: true;
@@ -3269,7 +3269,7 @@ test("media upload returns usage error and makes no /media/uploads call", async 
     { api_url: "https://api.screenrig.ai", project_id: "prj_AAAAAAAAAAAAAAAAAAAAAAAA", project_name: "Screens", organization_id: "org_AAAAAAAAAAAAAAAAAAAAAAAA", organization_name: "Example organization", token: "eyJhbGciOiJub25lIn0.eyJ0ZXN0Ijp0cnVlfQ.signature_tokidAAAAAAAAAAAAAAAA_secretsecretsecretsecretsecr" },
     fsLike,
   );
-  const result = await withRuntime(["--json", "media", "upload", "hello.txt"], transport, { fs: fsLike });
+  const result = await withRuntime(["--json", "media", "upload", "--context", "Test context.", "hello.txt"], transport, { fs: fsLike });
   assert.equal(result.code, ExitCode.Usage);
   const envelope = JSON.parse(result.stdout) as { ok: false; error: { code: string } };
   assert.equal(envelope.error.code, "usage_error");
@@ -3289,7 +3289,7 @@ test("media upload refuses lossless WebP before declare", async () => {
   const file = path.join(configDir, "mark.webp");
   await writeFile(file, losslessWebpFixture());
   const result = await withRuntime(
-    ["--json", "media", "upload", file, "--no-transcode"],
+    ["--json", "media", "upload", "--context", "Test context.", file, "--no-transcode"],
     transport,
     { fs: fsLike },
   );
@@ -3358,7 +3358,7 @@ test("media upload transcodes before declaring, and uploads only the transcoded 
   };
 
   let signedRequest: Record<string, unknown> | undefined;
-  const result = await withRuntime(["--json", "media", "upload", source], transport, {
+  const result = await withRuntime(["--json", "media", "upload", "--context", "Test context.", source], transport, {
     fs: fsLike,
     runProcess: runProcess as unknown as NonNullable<CliRuntime["runProcess"]>,
     signedRawPut: async (request) => {
@@ -3443,7 +3443,7 @@ test("media upload refuses a --content-type the bytes contradict before ffprobe,
   let signedPuts = 0;
   try {
     for (const extra of [[], ["--no-transcode"]]) {
-      const result = await withRuntime(["--json", "media", "upload", source, "--content-type", "video/mp4", ...extra], transport, {
+      const result = await withRuntime(["--json", "media", "upload", "--context", "Test context.", source, "--content-type", "video/mp4", ...extra], transport, {
         fs: fsLike,
         runProcess: runProcess as unknown as NonNullable<CliRuntime["runProcess"]>,
         signedRawPut: async () => {
@@ -4283,7 +4283,7 @@ test("a storage quota rejection stops with delete-or-upgrade guidance and the us
   await writeFile(file, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 1, 2, 3]));
   try {
     const result = await withRuntime(
-      ["--json", "media", "upload", file, "--no-transcode"],
+      ["--json", "media", "upload", "--context", "Test context.", file, "--no-transcode"],
       transport,
       { fs: fsLike },
     );
@@ -4318,7 +4318,7 @@ test("a 402 from an older server stops the retry and names no pay command", asyn
   const file = path.join(configDir, "pixel.png");
   await writeFile(file, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 1, 2, 3]));
   try {
-    const result = await withRuntime(["--json", "media", "upload", file, "--no-transcode"], transport, { fs: fsLike });
+    const result = await withRuntime(["--json", "media", "upload", "--context", "Test context.", file, "--no-transcode"], transport, { fs: fsLike });
     assert.equal(result.code, 8, `402 maps to the Client exit code: ${result.stdout}`);
     const envelope = JSON.parse(result.stdout) as { error: { code: string; status: number; hint?: string; next?: unknown } };
     assert.equal(envelope.error.code, "payment_required");
@@ -4367,7 +4367,7 @@ test("media upload validates transcode flags even when transcoding is off", asyn
   try {
     for (const bad of [["--webp-quality", "500"], ["--codec", "vp9"], ["--max-edge", "99999"], ["--max-fps", "0"], ["--max-fps", "oops"], ["--max-edge"], ["--preset"], ["--preset", "unknown"], ["--preset", "signage-1080p30"], ["--no-audio"], ["--no-audio=false"]]) {
       const result = await withRuntime(
-        ["--json", "media", "upload", file, "--no-transcode", ...bad],
+        ["--json", "media", "upload", "--context", "Test context.", file, "--no-transcode", ...bad],
         transport,
         { fs: fsLike },
       );
@@ -4392,7 +4392,7 @@ test("media upload warns on a low-information filename without blocking the uplo
   await writeFile(file, Buffer.from([0, 0, 0, 24, 102, 116, 121, 112]));
   try {
     const result = await withRuntime(
-      ["--json", "media", "upload", file, "--no-transcode"],
+      ["--json", "media", "upload", "--context", "Test context.", file, "--no-transcode"],
       transport,
       {
         fs: fsLike,
@@ -4430,7 +4430,7 @@ test("media upload rerun returns the existing media instead of uploading again, 
   const file = path.join(configDir, "lobby-loop.mp4");
   await writeFile(file, Buffer.from([0, 0, 0, 24, 102, 116, 121, 112]));
   const upload = async (...extra: string[]) => {
-    const result = await withRuntime(["--json", "media", "upload", file, "--no-transcode", ...extra], transport, { fs: fsLike, signedRawPut: async () => ({ status: 200 }) });
+    const result = await withRuntime(["--json", "media", "upload", "--context", "Test context.", file, "--no-transcode", ...extra], transport, { fs: fsLike, signedRawPut: async () => ({ status: 200 }) });
     assert.equal(result.code, 0, result.stdout);
     return JSON.parse(result.stdout).data as { media_id: string; reused: boolean; operation: { state: string }; timing: Record<string, number> };
   };
@@ -4488,7 +4488,7 @@ test("a credit header adds no warning beside generic_filename", async () => {
   await writeFile(file, Buffer.from([0, 0, 0, 24, 102, 116, 121, 112]));
   try {
     const result = await withRuntime(
-      ["--json", "media", "upload", file, "--no-transcode"],
+      ["--json", "media", "upload", "--context", "Test context.", file, "--no-transcode"],
       transport,
       {
         fs: fsLike,
@@ -4563,157 +4563,6 @@ test("control-plane KV writes use binary-safe OpenAPI payloads and idempotency",
     );
     assert.equal(result.code, ExitCode.Usage);
     assert.equal((JSON.parse(result.stdout) as { error: { code: string } }).error.code, "usage_error");
-  } finally {
-    await rm(configDir, { recursive: true, force: true });
-  }
-});
-
-test("comment show, set, and delete bind word commands to /api/comment routes", async () => {
-  const transport = memoryBackend();
-  const configDir = await testTemp("comment-");
-  const fsLike = { mkdir, open, rename, rm, chmod, stat, homedir: () => configDir, settings: { XDG_CONFIG_HOME: configDir } };
-  await writeConfigAtomic(
-    path.join(configDir, "screenrig", "config.json"),
-    { api_url: "https://api.screenrig.ai", project_id: "prj_AAAAAAAAAAAAAAAAAAAAAAAA", project_name: "Screens", organization_id: "org_AAAAAAAAAAAAAAAAAAAAAAAA", organization_name: "Example organization", token: "eyJhbGciOiJub25lIn0.eyJ0ZXN0Ijp0cnVlfQ.signature_tokidAAAAAAAAAAAAAAAA_secretsecretsecretsecretsecr" },
-    fsLike,
-  );
-  const commentsFile = path.join(configDir, "comments.json");
-  await writeFile(commentsFile, '{"slot":"hero"}');
-  const playlistFile = path.join(configDir, "playlist.json");
-  await writeFile(playlistFile, JSON.stringify({
-    name: "Lobby",
-    pages: [{
-      id: "poster",
-      canvas: { width: 1920, height: 1080, viewport_fit: "contain", background: "#000000FF" },
-      transition: { type: "crossfade", duration_ms: 200 },
-      advance: { mode: "duration", after_ms: 8000 },
-      primitives: [{
-        id: "hero",
-        primitive: "iframe",
-        src: "https://example.com/",
-        title: "Lobby",
-        rect: { x: 0, y: 0, width: 1920, height: 1080 },
-        layer: 0,
-        content_fit: "fill",
-      }],
-    }],
-  }));
-  try {
-    const paired = await withRuntime(["--json", "screen", "pair", "ABC234"], transport, { fs: fsLike });
-    assert.equal(paired.code, ExitCode.Success, paired.stdout);
-    const screenId = "scr_PAIRINGAAAAAAAAAAAAAAAA";
-    const created = await withRuntime(["--json", "playlist", "create", playlistFile], transport, { fs: fsLike, cwd: () => configDir });
-    assert.equal(created.code, ExitCode.Success, created.stdout);
-    const playlistId = "pl_AAAAAAAAAAAAAAAAAAAAAAAA";
-
-    const unset = await withRuntime(["--json", "comment", "show", "screen", screenId], transport, { fs: fsLike });
-    assert.equal(unset.code, ExitCode.Success, unset.stdout);
-    assert.deepEqual(JSON.parse(unset.stdout).data, { comments: null });
-    assert.equal(transport.calls.at(-1)?.path, `/api/comment/screen/${screenId}`);
-    assert.equal(transport.calls.at(-1)?.method, "GET");
-
-    const setScreen = await withRuntime(
-      ["--json", "comment", "set", "screen", screenId, "--json-value", '{"note":"lobby"}'],
-      transport,
-      { fs: fsLike },
-    );
-    assert.equal(setScreen.code, ExitCode.Success, setScreen.stdout);
-    const setCall = transport.calls.at(-1);
-    assert.equal(setCall?.method, "PUT");
-    assert.equal(setCall?.path, `/api/comment/screen/${screenId}`);
-    assert.ok(setCall?.headers?.["idempotency-key"], "comment set must carry Idempotency-Key");
-    assert.equal(setCall?.headers?.["if-match"], undefined);
-    assert.deepEqual(setCall?.body, { comments: { note: "lobby" } });
-    assert.deepEqual(JSON.parse(setScreen.stdout).data, { comments: { note: "lobby" } });
-
-    const shownScreen = await withRuntime(["--json", "screen", "show", screenId], transport, { fs: fsLike });
-    assert.equal(shownScreen.code, ExitCode.Success, shownScreen.stdout);
-    assert.deepEqual(JSON.parse(shownScreen.stdout).data.comments, { note: "lobby" });
-    const revisionAfterComments = JSON.parse(shownScreen.stdout).data.revision;
-
-    const shownComments = await withRuntime(["--json", "comment", "show", "screen", screenId], transport, { fs: fsLike });
-    assert.deepEqual(JSON.parse(shownComments.stdout).data, { comments: { note: "lobby" } });
-
-    const setPlaylist = await withRuntime(
-      ["--json", "comment", "set", "playlist", playlistId, "--file", "comments.json"],
-      transport,
-      { fs: fsLike, cwd: () => configDir },
-    );
-    assert.equal(setPlaylist.code, ExitCode.Success, setPlaylist.stdout);
-    assert.equal(transport.calls.at(-1)?.path, `/api/comment/playlist/${playlistId}`);
-    assert.deepEqual(transport.calls.at(-1)?.body, { comments: { slot: "hero" } });
-
-    const setPage = await withRuntime(
-      ["--json", "comment", "set", "playlist", playlistId, "--page", "poster", "--json-value", '{"why":"hero"}'],
-      transport,
-      { fs: fsLike },
-    );
-    assert.equal(setPage.code, ExitCode.Success, setPage.stdout);
-    assert.equal(transport.calls.at(-1)?.path, `/api/comment/playlist/${playlistId}/page/poster`);
-    assert.deepEqual(JSON.parse(setPage.stdout).data, { comments: { why: "hero" } });
-
-    const shownPlaylist = await withRuntime(["--json", "playlist", "show", playlistId], transport, { fs: fsLike });
-    assert.equal(shownPlaylist.code, ExitCode.Success, shownPlaylist.stdout);
-    const playlistBody = JSON.parse(shownPlaylist.stdout).data as {
-      comments?: unknown;
-      pages?: Array<{ comments?: unknown }>;
-      revision?: number;
-    };
-    assert.deepEqual(playlistBody.comments, { slot: "hero" });
-    assert.deepEqual(playlistBody.pages?.[0]?.comments, { why: "hero" });
-    assert.equal(playlistBody.revision, 1);
-
-    const deleted = await withRuntime(["--json", "comment", "delete", "screen", screenId], transport, { fs: fsLike });
-    assert.equal(deleted.code, ExitCode.Success, deleted.stdout);
-    assert.equal(transport.calls.at(-1)?.method, "DELETE");
-    assert.ok(transport.calls.at(-1)?.headers?.["idempotency-key"], "comment delete must carry Idempotency-Key");
-    const afterDelete = await withRuntime(["--json", "comment", "show", "screen", screenId], transport, { fs: fsLike });
-    assert.deepEqual(JSON.parse(afterDelete.stdout).data, { comments: null });
-    const screenAfterDelete = await withRuntime(["--json", "screen", "show", screenId], transport, { fs: fsLike });
-    assert.equal(JSON.parse(screenAfterDelete.stdout).data.comments, undefined);
-    assert.equal(JSON.parse(screenAfterDelete.stdout).data.revision, revisionAfterComments);
-
-    const pageDelete = await withRuntime(
-      ["--json", "comment", "delete", "playlist", playlistId, "--page", "poster"],
-      transport,
-      { fs: fsLike },
-    );
-    assert.equal(pageDelete.code, ExitCode.Success, pageDelete.stdout);
-    assert.equal(transport.calls.at(-1)?.path, `/api/comment/playlist/${playlistId}/page/poster`);
-  } finally {
-    await rm(configDir, { recursive: true, force: true });
-  }
-});
-
-test("comment set rejects non-objects, oversize payloads, and last-write-wins flags before calling the server", async () => {
-  const transport = memoryBackend();
-  const configDir = await testTemp("comment-usage-");
-  const fsLike = { mkdir, open, rename, rm, chmod, stat, homedir: () => configDir, settings: { XDG_CONFIG_HOME: configDir } };
-  await writeConfigAtomic(
-    path.join(configDir, "screenrig", "config.json"),
-    { api_url: "https://api.screenrig.ai", project_id: "prj_AAAAAAAAAAAAAAAAAAAAAAAA", project_name: "Screens", organization_id: "org_AAAAAAAAAAAAAAAAAAAAAAAA", organization_name: "Example organization", token: "eyJhbGciOiJub25lIn0.eyJ0ZXN0Ijp0cnVlfQ.signature_tokidAAAAAAAAAAAAAAAA_secretsecretsecretsecretsecr" },
-    fsLike,
-  );
-  const commentCalls = () => transport.calls.filter((call) => String(call.path).startsWith("/api/comment/"));
-  try {
-    await withRuntime(["--json", "screen", "pair", "ABC234"], transport, { fs: fsLike });
-    const cases: Array<[string[], RegExp]> = [
-      [["comment", "set", "screen"], /requires <id>/],
-      [["comment", "show", "device", "scr_PAIRINGAAAAAAAAAAAAAAAA"], /screen <id> or playlist <id>/],
-      [["comment", "set", "screen", "scr_PAIRINGAAAAAAAAAAAAAAAA", "--json-value", "[]"], /JSON object/],
-      [["comment", "set", "screen", "scr_PAIRINGAAAAAAAAAAAAAAAA", "--json-value", '{"note":"x"}', "--file", "x.json"], /exactly one of --json-value or --file/],
-      [["comment", "set", "screen", "scr_PAIRINGAAAAAAAAAAAAAAAA", "--value-base64", "e30="], /--json-value or --file/],
-      [["comment", "set", "screen", "scr_PAIRINGAAAAAAAAAAAAAAAA", "--json-value", '{"note":"x"}', "--expect-rev", "1"], /do not take --expect-rev/],
-      [["comment", "set", "screen", "scr_PAIRINGAAAAAAAAAAAAAAAA", "--page", "poster", "--json-value", '{"note":"x"}'], /do not take --page/],
-      [["comment", "show", "playlist", "pl_AAAAAAAAAAAAAAAAAAAAAAAA", "--page", "1poster"], /playlist page id/],
-      [["comment", "set", "screen", "scr_PAIRINGAAAAAAAAAAAAAAAA", "--json-value", `{"x":"${"a".repeat(1017)}"}`], /1024 bytes/],
-    ];
-    for (const [argv, detail] of cases) {
-      const result = await withRuntime(["--json", ...argv], transport, { fs: fsLike });
-      assert.equal(result.code, ExitCode.Usage, result.stdout);
-      assert.match(JSON.parse(result.stdout).error.detail as string, detail);
-    }
-    assert.equal(commentCalls().length, 0, "invalid comment commands must not reach the server");
   } finally {
     await rm(configDir, { recursive: true, force: true });
   }
@@ -4911,7 +4760,7 @@ test("media, operation, screen credential, and K/V revision commands bind the fr
   };
   try {
     // --no-transcode keeps this a pure route/idempotency/signed-PUT assertion.
-    let result = await withRuntime(["--json", "media", "upload", file, "--no-transcode"], transport, runtimeExtra);
+    let result = await withRuntime(["--json", "media", "upload", "--context", "Test context.", file, "--no-transcode"], transport, runtimeExtra);
     assert.equal(result.code, 0, result.stdout);
     assert.equal(signedRequest?.method, "PUT");
     assert.equal(signedRequest?.credentials, "omit");
@@ -4939,7 +4788,7 @@ test("media, operation, screen credential, and K/V revision commands bind the fr
     assert.equal(result.code, 0, result.stdout);
     assert.equal((JSON.parse(result.stdout) as { data: { state: string } }).data.state, "cancelled");
 
-    result = await withRuntime(["--json", "screen", "pair", "ABC234"], transport, runtimeExtra);
+    result = await withRuntime(["--json", "screen", "pair", "--context", "Test context.", "ABC234"], transport, runtimeExtra);
     const paired = (JSON.parse(result.stdout) as { data: { screen: { id: string; revision: number } } }).data.screen;
     result = await withRuntime(["--json", "screen", "rotate-public-id", paired.id, "--expect-rev", String(paired.revision)], transport, runtimeExtra);
     assert.equal(result.code, 0, result.stdout);
@@ -4980,7 +4829,7 @@ test("screen archive, unarchive, archived list, and retired unbind drive the rea
     fsLike,
   );
   try {
-    const paired = await withRuntime(["--json", "screen", "pair", "ABC234"], transport, { fs: fsLike });
+    const paired = await withRuntime(["--json", "screen", "pair", "--context", "Test context.", "ABC234"], transport, { fs: fsLike });
     assert.equal(paired.code, 0, paired.stdout);
     const screen = (JSON.parse(paired.stdout) as { data: { screen: { id: string; revision: number } } }).data.screen;
 
@@ -5071,7 +4920,7 @@ test("screen archive, unarchive, archived list, and retired unbind drive the rea
     );
     assert.equal(revoked.code, ExitCode.Usage, revoked.stdout);
     assert.equal(transport.calls.length, callsBeforeRevoke);
-    assert.equal(transport.calls.length, callsBeforeDelete + 3, "delete, show and its notes read reach the server; an unknown command does not");
+    assert.equal(transport.calls.length, callsBeforeDelete + 2, "delete and show reach the server; an unknown command does not");
 
     const badState = await withRuntime(["--json", "screen", "list", "--state", "active"], transport, { fs: fsLike });
     assert.equal(badState.code, ExitCode.Usage, badState.stdout);
@@ -5209,7 +5058,7 @@ test("screen set-timezone --clear removes the override and the screen follows it
 test("screen show prints the effective timezone with its source and the quiet ad slots", async () => {
   const transport = memoryBackend();
   const { configDir, fsLike } = await scheduledPlaylistFixture(false, "tz-show-");
-  await withRuntime(["--json", "screen", "pair", "ABC234"], transport, { fs: fsLike });
+  await withRuntime(["--json", "screen", "pair", "--context", "Test context.", "ABC234"], transport, { fs: fsLike });
   const id = "scr_PAIRINGAAAAAAAAAAAAAAAA";
   const show = async () => (await withRuntime(["--human", "screen", "show", id], transport, { fs: fsLike })).stdout;
   assert.match(await show(), /^Timezone: UTC \(default: the device reports no zone\)$/m);
@@ -5244,8 +5093,8 @@ test("screen set-timezone needs an id and exactly one of --timezone and --clear"
 test("a scheduled playlist assigns to a screen with no timezone override", async () => {
   const transport = memoryBackend();
   const { configDir, fsLike, file } = await scheduledPlaylistFixture(true, "tz-assign-refuse-");
-  await withRuntime(["--json", "screen", "pair", "ABC234"], transport, { fs: fsLike });
-  await withRuntime(["--json", "playlist", "create", file], transport, { fs: fsLike });
+  await withRuntime(["--json", "screen", "pair", "--context", "Test context.", "ABC234"], transport, { fs: fsLike });
+  await withRuntime(["--json", "playlist", "create", "--context", "Test context.", file], transport, { fs: fsLike });
   transport.calls.length = 0;
 
   const result = await withRuntime(
@@ -5288,8 +5137,8 @@ test("a page disabled outright assigns", async () => {
     file,
     JSON.stringify({ name: "Lobby", pages: [basePage, { ...basePage, id: "off", visibility: { enabled: false } }] }),
   );
-  await withRuntime(["--json", "screen", "pair", "ABC234"], transport, { fs: fsLike });
-  await withRuntime(["--json", "playlist", "create", file], transport, { fs: fsLike });
+  await withRuntime(["--json", "screen", "pair", "--context", "Test context.", "ABC234"], transport, { fs: fsLike });
+  await withRuntime(["--json", "playlist", "create", "--context", "Test context.", file], transport, { fs: fsLike });
 
   const result = await withRuntime(
     ["--json", "screen", "assign", "scr_PAIRINGAAAAAAAAAAAAAAAA", "--playlist-id", "pl_AAAAAAAAAAAAAAAAAAAAAAAA", "--expect-rev", "1"],
@@ -5305,8 +5154,8 @@ test("data-only playlists create, assign and update", async t => {
   const { configDir, fsLike, file } = await scheduledPlaylistFixture(true, "data-only-", { enabled: true, data: { key: "agenda", path: "/active", equals: true } });
   t.after(() => rm(configDir, { recursive: true, force: true }));
   for (const argv of [
-    ["screen", "pair", "ABC234"],
-    ["playlist", "create", file],
+    ["screen", "pair", "--context", "Test context.", "ABC234"],
+    ["playlist", "create", "--context", "Test context.", file],
     ["screen", "assign", "scr_PAIRINGAAAAAAAAAAAAAAAA", "--playlist-id", "pl_AAAAAAAAAAAAAAAAAAAAAAAA", "--expect-rev", "1"],
     ["playlist", "update", "pl_AAAAAAAAAAAAAAAAAAAAAAAA", file, "--expect-rev", "1"],
   ]) {
@@ -5321,8 +5170,8 @@ test("data-only playlists create, assign and update", async t => {
 test("an unscheduled playlist assigns", async () => {
   const transport = memoryBackend();
   const { configDir, fsLike, file } = await scheduledPlaylistFixture(false, "tz-assign-plain-");
-  await withRuntime(["--json", "screen", "pair", "ABC234"], transport, { fs: fsLike });
-  await withRuntime(["--json", "playlist", "create", file], transport, { fs: fsLike });
+  await withRuntime(["--json", "screen", "pair", "--context", "Test context.", "ABC234"], transport, { fs: fsLike });
+  await withRuntime(["--json", "playlist", "create", "--context", "Test context.", file], transport, { fs: fsLike });
 
   const result = await withRuntime(
     ["--json", "screen", "assign", "scr_PAIRINGAAAAAAAAAAAAAAAA", "--playlist-id", "pl_AAAAAAAAAAAAAAAAAAAAAAAA", "--expect-rev", "1"],
@@ -5336,8 +5185,8 @@ test("an unscheduled playlist assigns", async () => {
 test("a scheduled playlist assigns to a screen with a timezone override", async () => {
   const transport = memoryBackend();
   const { configDir, fsLike, file } = await scheduledPlaylistFixture(true, "tz-assign-ok-");
-  await withRuntime(["--json", "screen", "pair", "ABC234"], transport, { fs: fsLike });
-  await withRuntime(["--json", "playlist", "create", file], transport, { fs: fsLike });
+  await withRuntime(["--json", "screen", "pair", "--context", "Test context.", "ABC234"], transport, { fs: fsLike });
+  await withRuntime(["--json", "playlist", "create", "--context", "Test context.", file], transport, { fs: fsLike });
   await withRuntime(
     ["--json", "screen", "set-timezone", "scr_PAIRINGAAAAAAAAAAAAAAAA", "--timezone", "America/Los_Angeles", "--expect-rev", "1"],
     transport,
@@ -5356,8 +5205,8 @@ test("a scheduled playlist assigns to a screen with a timezone override", async 
 test("one screen update that sets both a playlist and a timezone sends one patch and reads no screen", async () => {
   const transport = memoryBackend();
   const { configDir, fsLike, file } = await scheduledPlaylistFixture(true, "tz-update-both-");
-  await withRuntime(["--json", "screen", "pair", "ABC234"], transport, { fs: fsLike });
-  await withRuntime(["--json", "playlist", "create", file], transport, { fs: fsLike });
+  await withRuntime(["--json", "screen", "pair", "--context", "Test context.", "ABC234"], transport, { fs: fsLike });
+  await withRuntime(["--json", "playlist", "create", "--context", "Test context.", file], transport, { fs: fsLike });
   transport.calls.length = 0;
 
   const result = await withRuntime(
@@ -5522,7 +5371,7 @@ test("screen show prints optional player-reported observation", async () => {
 
 test("screen show still works when observation is absent", async () => {
   const transport = memoryBackend();
-  const { code, configDir } = await withAuthenticatedRuntime(["--json", "screen", "pair", "ABC234"], transport);
+  const { code, configDir } = await withAuthenticatedRuntime(["--json", "screen", "pair", "--context", "Test context.", "ABC234"], transport);
   assert.equal(code, ExitCode.Success);
   const fsLike = { mkdir, open, rename, rm, chmod, stat, homedir: () => configDir, settings: { XDG_CONFIG_HOME: configDir } };
 
@@ -5541,7 +5390,7 @@ test("screen show still works when observation is absent", async () => {
 
 test("screen update cannot send observation", async () => {
   const transport = memoryBackend();
-  const { code, configDir } = await withAuthenticatedRuntime(["--json", "screen", "pair", "ABC234"], transport);
+  const { code, configDir } = await withAuthenticatedRuntime(["--json", "screen", "pair", "--context", "Test context.", "ABC234"], transport);
   assert.equal(code, ExitCode.Success);
   const fsLike = { mkdir, open, rename, rm, chmod, stat, homedir: () => configDir, settings: { XDG_CONFIG_HOME: configDir } };
   transport.calls.length = 0;
@@ -5683,7 +5532,7 @@ test("screen show still works when last_online_at and last_ip are absent", async
 
 test("screen update cannot send online, last_online_at, or last_ip", async () => {
   const transport = memoryBackend();
-  const { code, configDir } = await withAuthenticatedRuntime(["--json", "screen", "pair", "ABC234"], transport);
+  const { code, configDir } = await withAuthenticatedRuntime(["--json", "screen", "pair", "--context", "Test context.", "ABC234"], transport);
   assert.equal(code, ExitCode.Success);
   const fsLike = { mkdir, open, rename, rm, chmod, stat, homedir: () => configDir, settings: { XDG_CONFIG_HOME: configDir } };
   transport.calls.length = 0;
@@ -5785,7 +5634,7 @@ test("screen show omits absent host fields and the whole block without a host", 
   await rm(configDir, { recursive: true, force: true });
 
   const memory = memoryBackend();
-  const paired = await withAuthenticatedRuntime(["--json", "screen", "pair", "ABC234"], memory);
+  const paired = await withAuthenticatedRuntime(["--json", "screen", "pair", "--context", "Test context.", "ABC234"], memory);
   assert.equal(paired.code, ExitCode.Success);
   const pairedFs = { mkdir, open, rename, rm, chmod, stat, homedir: () => paired.configDir, settings: { XDG_CONFIG_HOME: paired.configDir } };
   const human = await withRuntime(["--human", "screen", "show", "scr_PAIRINGAAAAAAAAAAAAAAAA"], memory, { fs: pairedFs });
@@ -6259,7 +6108,7 @@ test("screen list adds the reason column only when an archived screen reports on
 
 test("screen reload posts the reload route with an idempotency key and returns reload_id", async () => {
   const transport = memoryBackend({ now: () => new Date("2026-08-14T17:00:00.000Z") });
-  const paired = await withAuthenticatedRuntime(["--json", "screen", "pair", "ABC234"], transport);
+  const paired = await withAuthenticatedRuntime(["--json", "screen", "pair", "--context", "Test context.", "ABC234"], transport);
   assert.equal(paired.code, ExitCode.Success, paired.stdout);
   const fsLike = { mkdir, open, rename, rm, chmod, stat, homedir: () => paired.configDir, settings: { XDG_CONFIG_HOME: paired.configDir } };
   const reloadCalls = () => transport.calls.filter((call) => call.path === "/api/screens/scr_PAIRINGAAAAAAAAAAAAAAAA/reload");
@@ -6442,7 +6291,7 @@ test("screen recover confirms a pending offer with a fresh idempotency key and p
 
 test("screen recover through the memory backend clears recovery_pending", async () => {
   const transport = memoryBackend();
-  const { code, configDir } = await withAuthenticatedRuntime(["--json", "screen", "pair", "ABC234"], transport);
+  const { code, configDir } = await withAuthenticatedRuntime(["--json", "screen", "pair", "--context", "Test context.", "ABC234"], transport);
   assert.equal(code, ExitCode.Success);
   const fsLike = { mkdir, open, rename, rm, chmod, stat, homedir: () => configDir, settings: { XDG_CONFIG_HOME: configDir } };
   const notOffered = await withRuntime(["--json", "screen", "recover", "scr_PAIRINGAAAAAAAAAAAAAAAA"], transport, { fs: fsLike });
@@ -6503,8 +6352,8 @@ test("screen recover rejects a missing id before any request", async () => {
 test("adding a schedule to a playlist a screen already runs needs no timezone override", async () => {
   const transport = memoryBackend();
   const { configDir, fsLike, file } = await scheduledPlaylistFixture(false, "tz-playlist-update-");
-  await withRuntime(["--json", "screen", "pair", "ABC234"], transport, { fs: fsLike });
-  await withRuntime(["--json", "playlist", "create", file], transport, { fs: fsLike });
+  await withRuntime(["--json", "screen", "pair", "--context", "Test context.", "ABC234"], transport, { fs: fsLike });
+  await withRuntime(["--json", "playlist", "create", "--context", "Test context.", file], transport, { fs: fsLike });
   await withRuntime(
     ["--json", "screen", "assign", "scr_PAIRINGAAAAAAAAAAAAAAAA", "--playlist-id", "pl_AAAAAAAAAAAAAAAAAAAAAAAA", "--expect-rev", "1"],
     transport,
@@ -6536,9 +6385,9 @@ test("app upload given a packed archive or a missing path is a usage error namin
   await writeFile(archive, "packed bytes");
   try {
     for (const [argv, detail] of [
-      [["app", "upload", archive], /is a file\. Pass the built application directory/],
+      [["app", "upload", "--context", "Test context.", archive], /is a file\. Pass the built application directory/],
       [["app", "update", "app_AAAAAAAAAAAAAAAAAAAAAAAA", archive], /is a file\. Pass the built application directory/],
-      [["app", "upload", path.join(configDir, "missing")], /does not exist\. Pass the built application directory/],
+      [["app", "upload", "--context", "Test context.", path.join(configDir, "missing")], /does not exist\. Pass the built application directory/],
     ] as const) {
       const transport = new FakeTransport();
       const result = await withRuntime(["--json", ...argv], transport, { fs: fsLike });
@@ -6567,7 +6416,7 @@ test("app upload reports the release id an application primitive needs", async (
   await mkdir(appDir, { recursive: true });
   await writeFile(path.join(appDir, "index.html"), "<!doctype html><html><head></head><body>ok</body></html>");
 
-  const result = await withRuntime(["--json", "app", "upload", appDir, "--poll-ms", "1"], transport, { fs: fsLike });
+  const result = await withRuntime(["--json", "app", "upload", "--context", "Test context.", appDir, "--poll-ms", "1"], transport, { fs: fsLike });
   assert.equal(result.code, ExitCode.Success, result.stdout);
   const envelope = JSON.parse(result.stdout) as {
     data: { application: { id: string; release_id: string }; operation: { state: string } };
@@ -6692,7 +6541,7 @@ test("playlist create forwards swipe transition and object enter on a full page"
   };
   const file = path.join(configDir, "playlist.json");
   await writeFile(file, JSON.stringify({ name: "Lobby", pages: [fullPage] }));
-  const result = await withRuntime(["--json", "playlist", "create", file], transport, { fs: fsLike });
+  const result = await withRuntime(["--json", "playlist", "create", "--context", "Test context.", file], transport, { fs: fsLike });
   assert.equal(result.code, ExitCode.Success, result.stdout);
   const posted = transport.calls.find((call) => call.method === "POST" && call.path === "/api/playlists");
   const body = posted?.body as { pages: Array<Record<string, unknown>> };
@@ -6717,7 +6566,7 @@ test("playlist create refuses a text primitive and points at media upload and ca
       pages: [{ id: "intro", primitives: [{ id: "title", primitive: "text", text: "Welcome" }] }],
     }),
   );
-  const result = await withRuntime(["--json", "playlist", "create", file], transport, { fs: fsLike });
+  const result = await withRuntime(["--json", "playlist", "create", "--context", "Test context.", file], transport, { fs: fsLike });
   assert.equal(result.code, ExitCode.Usage, result.stdout);
   const envelope = JSON.parse(result.stdout) as { error: { code: string; detail: string; next?: { command: string } } };
   assert.equal(envelope.error.code, "usage_error");
@@ -6763,7 +6612,7 @@ test("playback list, media filters, media update, and app --name bind the consum
     assert.equal(badDay.code, ExitCode.Usage, badDay.stdout);
 
     const namedUpload = await withRuntime(
-      ["--json", "app", "upload", appDir, "--name", "Lobby board", "--no-wait"],
+      ["--json", "app", "upload", "--context", "Test context.", appDir, "--name", "Lobby board", "--no-wait"],
       transport,
       { fs: fsLike },
     );
@@ -6771,7 +6620,7 @@ test("playback list, media filters, media update, and app --name bind the consum
     const appCall = transport.calls.find((call) => call.method === "POST" && call.path === "/api/applications");
     assert.equal(appCall?.headers?.["screenrig-application-name"], "Lobby board");
     const unicodeName = "Engineering — Fleet and usage lab";
-    const unicodeUpload = await withRuntime(["--json", "app", "upload", appDir, "--name", unicodeName, "--no-wait"], transport, { fs: fsLike });
+    const unicodeUpload = await withRuntime(["--json", "app", "upload", "--context", "Test context.", appDir, "--name", unicodeName, "--no-wait"], transport, { fs: fsLike });
     assert.equal(unicodeUpload.code, ExitCode.Success, unicodeUpload.stdout);
     const unicodeCall = transport.calls.filter((call) => call.method === "POST" && call.path === "/api/applications").at(-1)!;
     assert.equal(unicodeCall.headers?.["screenrig-application-name"], undefined);
@@ -6780,7 +6629,7 @@ test("playback list, media filters, media update, and app --name bind the consum
 
 
     const mediaUpload = await withRuntime(
-      ["--json", "media", "upload", mediaFile, "--no-transcode", "--tag", "lobby"],
+      ["--json", "media", "upload", "--context", "Test context.", mediaFile, "--no-transcode", "--tag", "lobby"],
       transport,
       { fs: fsLike, signedRawPut: async () => ({ status: 200 }) },
     );
@@ -6964,7 +6813,7 @@ for (const prefix of ["development_", "qa_", "stage_"]) test(`enrollment and pai
     const enrolled = await withRuntime(["agent", "enroll", "--organization", "Example organization", "--email", "owner@example.com"], transport, { fs: fsLike });
     assert.equal(enrolled.code, 0, enrolled.stdout);
     assert.equal(JSON.parse(enrolled.stdout).data.agent.id, prefix + TEST_AGENT.id);
-    const paired = await withRuntime(["screen", "pair", "abc234", "--name", "Lobby"], transport, { fs: fsLike });
+    const paired = await withRuntime(["screen", "pair", "--context", "Test context.", "abc234", "--name", "Lobby"], transport, { fs: fsLike });
     assert.equal(paired.code, 0, paired.stdout);
     assert.ok(JSON.parse(paired.stdout).data.screen.id.startsWith(prefix + "scr_"));
     assert.doesNotMatch(enrolled.stdout + paired.stdout, /eyJhbGciOiJub25lIn0.eyJ0ZXN0Ijp0cnVlfQ.signature_/);

@@ -18,7 +18,7 @@ const KEEP = new Set([
   "operations",
   "events",
   "feedback",
-  "comment",
+  "context",
   "playback",
   "capabilities",
   "enrollments",
