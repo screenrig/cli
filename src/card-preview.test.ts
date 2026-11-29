@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
+import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { inflateSync } from "node:zlib";
 import { withCardPreview, type CardPreviewInput } from "./card-preview.js";
@@ -41,22 +42,107 @@ function decodePng(png: Buffer): { width: number; height: number; data: Uint8Arr
   return { width, height, data: rgba };
 }
 
-/** Serves a stub public card renderer (`script`) in place of the site's and returns a runtime that drives the test browser. */
-function stubPublicRenderer(t: TestContext, directory: string, script: string): CliRuntime {
-  const assets = new Map([["/cards/renderer.js", script], ["/cards/sandbox.js", ""], ["/cards/fonts.css", ""]]);
-  const link = (src: string) => ({ src, sha256: createHash("sha256").update(assets.get(src)!).digest("hex") });
+/** The smallest valid WebAssembly module, and the wasm2js file that stands in for it (a classic script that defines the instantiator). */
+const ENGINE_WASM = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+const ENGINE_WASM2JS = "window.cardmlCoreInstantiate=function(){return {}};";
+
+/**
+ * Serves a stub public card renderer (`script`) in place of the site's and returns a runtime that drives the test browser.
+ * `engine` links the CardML engine's two files as an index of CardML 2 cards does; `tamper` serves other bytes under a link's digest.
+ */
+function stubPublicRenderer(t: TestContext, directory: string, script: string, options: { engine?: boolean; tamper?: string } = {}): CliRuntime {
+  const assets = new Map<string, string | Buffer>([["/cards/renderer.js", script], ["/cards/sandbox.js", ""], ["/cards/fonts.css", ""]]);
+  const digest = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+  const link = (src: string) => ({ src, sha256: digest(assets.get(src)!) });
+  const web: Record<string, unknown> = { script: link("/cards/renderer.js"), sandbox: link("/cards/sandbox.js"), fonts: link("/cards/fonts.css") };
+  if (options.engine) {
+    assets.set("/cards/_web/cardml_core.wasm", ENGINE_WASM);
+    assets.set("/cards/_web/cardml_core.wasm2js.js", ENGINE_WASM2JS);
+    web.engine = { wasm: link("/cards/_web/cardml_core.wasm"), wasm2js: link("/cards/_web/cardml_core.wasm2js.js") };
+  }
+  if (options.tamper) assets.set(options.tamper, "not what the index promised");
   t.mock.method(globalThis, "fetch", async (url: string | URL | Request) => {
     const pathname = new URL(String(url)).pathname;
-    if (pathname === "/cards/index.json") return Response.json({ web: { script: link("/cards/renderer.js"), sandbox: link("/cards/sandbox.js"), fonts: link("/cards/fonts.css") } });
+    if (pathname === "/cards/index.json") return Response.json({ web });
     assert.ok(assets.has(pathname), `unexpected asset ${pathname}`);
     return new Response(assets.get(pathname));
   });
   return { ...processRuntime(), homedir: () => directory, settings: { ...process.env, TMPDIR: directory, SCREENRIG_BROWSER: process.env.SCREENRIG_TEST_BROWSER } };
 }
 
-test("standalone card pixels occupy the reported layout rectangle, as in a playlist", {
-  skip: process.platform === "win32" || !process.env.SCREENRIG_TEST_BROWSER,
-}, async t => {
+const browser = { skip: process.platform === "win32" || !process.env.SCREENRIG_TEST_BROWSER };
+
+/**
+ * A renderer that loads the CardML engine the way the drop-in's core does (an XMLHttpRequest for the module, compiled with
+ * WebAssembly.compile, else the wasm2js file as a script), so the page's policy and the asset pipe are what decide.
+ */
+const ENGINE_RENDERER = `(function(){
+  let core=null;
+  window.ScreenRigCards={
+    configure(options){if(options.cardmlCore!==undefined)core=options.cardmlCore;},
+    versions(){return {cards:{clock:'2.0.0'}}}, manifest(){return {}}, place(){return {x:0,y:0,w:320,h:180,rotation:0}},
+    mount(element,options){
+      if(!core){options.onFailed('cardml-core-missing');return {};}
+      const x=new XMLHttpRequest();
+      x.open('GET',core.wasm);x.responseType='arraybuffer';
+      x.onload=()=>WebAssembly.compile(x.response).then(()=>{element.dataset.engine='wasm';element.style.background='#33aa55';options.onReady();},
+        error=>options.onFailed('wasm-refused: '+error.message));
+      x.onerror=()=>options.onFailed('xhr-blocked');
+      x.send();
+      return {};
+    }
+  };
+})();`;
+
+test("a card with no model draws with the engine the index links, fetched, verified and handed to the page", browser, async t => {
+  const directory = await testTemp("card-preview-engine-");
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const runtime = stubPublicRenderer(t, directory, ENGINE_RENDERER, { engine: true });
+  await withCardPreview({ apiUrl: "https://example.test", runtime }, async renderer => {
+    const answer = await renderer.render({ card: "clock", width: 320, height: 180 });
+    assert.deepEqual([...decodePng(answer.png).data.subarray(0, 3)], [0x33, 0xaa, 0x55]);
+  });
+  // The files are kept by digest, so the next preview reads them from the cache.
+  const cached = await readdir(path.join(directory, ".cache", "screenrig", "preview"));
+  assert.ok(cached.includes(createHash("sha256").update(ENGINE_WASM).digest("hex")));
+  assert.ok(cached.includes(createHash("sha256").update(ENGINE_WASM2JS).digest("hex")));
+});
+
+test("an engine file that fails its digest stops the preview before a browser starts", async t => {
+  const directory = await testTemp("card-preview-engine-bad-");
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const tamper of ["/cards/_web/cardml_core.wasm", "/cards/_web/cardml_core.wasm2js.js"]) {
+    const runtime = stubPublicRenderer(t, directory, ENGINE_RENDERER, { engine: true, tamper });
+    await assert.rejects(withCardPreview({ apiUrl: "https://example.test", runtime }, async () => assert.fail("no browser")), /failed its digest/);
+    t.mock.restoreAll();
+    await rm(path.join(directory, ".cache"), { recursive: true, force: true });
+  }
+});
+
+test("a malformed engine link is refused", async t => {
+  const directory = await testTemp("card-preview-engine-link-");
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ web: { script: { src: "/cards/a.js", sha256: "0".repeat(64) }, sandbox: { src: "/cards/b.js", sha256: "0".repeat(64) }, fonts: { src: "/cards/c.css", sha256: "0".repeat(64) }, engine: { wasm: { src: "/cards/e.wasm", sha256: "0".repeat(64) } } } }));
+  await assert.rejects(withCardPreview({ apiUrl: "https://example.test", runtime: { ...processRuntime(), homedir: () => directory } }, async () => assert.fail("no browser")), /Invalid public renderer asset reference/);
+});
+
+test("a card of an index with no engine draws as before, with nothing configured for the engine", browser, async t => {
+  const directory = await testTemp("card-preview-no-engine-");
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const script = `window.ScreenRigCards={
+    configure(options){window.configured=Object.keys(options).sort().join();}, versions(){return {cards:{clock:'1.0.0'}}}, manifest(){return {}},
+    place(){return {x:0,y:0,w:320,h:180,rotation:0}},
+    mount(element,options){element.style.background=window.configured==='cardmlSandbox'?'#33aa55':'#cc3300';options.onReady();return {};}
+  };`;
+  const runtime = stubPublicRenderer(t, directory, script);
+  await withCardPreview({ apiUrl: "https://example.test", runtime }, async renderer => {
+    const answer = await renderer.render({ card: "clock", width: 320, height: 180 });
+    const pixels = decodePng(answer.png).data;
+    assert.deepEqual([...pixels.subarray(0, 3)], [0x33, 0xaa, 0x55]);
+  });
+});
+
+test("standalone card pixels occupy the reported layout rectangle, as in a playlist", browser, async t => {
   const directory = await testTemp("card-preview-layout-");
   t.after(() => rm(directory, { recursive: true, force: true }));
   // A solid renderer exposes the host's viewport and clipping without fonts,

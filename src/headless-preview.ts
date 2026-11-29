@@ -8,7 +8,9 @@ import { usageError } from "./problems.js";
 import { redactText } from "./redact.js";
 
 const PREVIEW_ORIGIN = "https://screenrig-preview.invalid";
-const PREVIEW_CSP = "default-src 'self' blob: data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'none'";
+// The CardML engine is a WebAssembly module its drop-in fetches with an XMLHttpRequest, hence 'wasm-unsafe-eval' and connect-src
+// 'self'. 'self' is the reserved origin, whose every request is fulfilled through the pipe or answered 404: nothing else connects.
+export const PREVIEW_CSP = "default-src 'self' blob: data:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'";
 
 export interface PreviewAsset { bytes: Buffer; type: string }
 

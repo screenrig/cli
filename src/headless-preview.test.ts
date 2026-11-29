@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { access, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { withPreviewBrowser } from "./headless-preview.js";
+import { PREVIEW_CSP, withPreviewBrowser } from "./headless-preview.js";
 import { testTemp } from "./test-temp.js";
 
 const unix = { skip: process.platform === "win32" };
@@ -131,7 +131,8 @@ test("preview delivers the document and binary assets privately, retaining CSP a
   const document = responses.get("document");
   assert.equal(document.responseCode, 200);
   assert.equal(Buffer.from(document.body, "base64").toString(), HTML);
-  assert.match(document.responseHeaders.find((header: any) => header.name === "Content-Security-Policy").value, /connect-src 'none'/);
+  const policy = document.responseHeaders.find((header: any) => header.name === "Content-Security-Policy").value;
+  assert.equal(policy, PREVIEW_CSP);
   assert.equal(responses.get("asset").responseCode, 200);
   assert.deepEqual(Buffer.from(responses.get("asset").body, "base64"), bytes);
   for (const name of ["missing", "external"]) {
@@ -165,6 +166,35 @@ test("real Chromium renders scripts, images and a worker with all browser networ
   const result = await withPreviewBrowser({ ...process.env, TMPDIR: directory, SCREENRIG_BROWSER: wrapper }, browser => browser.render(html, 320, 180, assets));
   assert.deepEqual(result.result, { worker: "ready", imageWidth: 8 });
   assert.deepEqual(result.png.subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+});
+
+test("the page policy lets the CardML engine compile and load, and connects only to the page's own origin", () => {
+  const directive = (name: string) => PREVIEW_CSP.split(";").map(part => part.trim().split(/\s+/)).find(part => part[0] === name)?.slice(1);
+  assert.deepEqual(directive("connect-src"), ["'self'"]);
+  assert.ok(directive("script-src")!.includes("'wasm-unsafe-eval'"));
+  assert.ok(!directive("script-src")!.includes("'unsafe-eval'"));
+  assert.ok(!PREVIEW_CSP.includes("*") && !/https?:/.test(PREVIEW_CSP));
+});
+
+test("real Chromium compiles WebAssembly and reads a private asset by XHR, and still reaches nothing else", { skip: process.platform === "win32" || !process.env.SCREENRIG_TEST_BROWSER }, async t => {
+  const directory = await testTemp("preview-wasm-");
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const assets = new Map([
+    ["/engine.wasm", { type: "application/wasm", bytes: Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]) }],
+    ["/ready.js", { type: "text/javascript", bytes: Buffer.from(`
+      const get = (url) => new Promise((resolve) => { const x = new XMLHttpRequest(); x.open('GET', url); x.responseType = 'arraybuffer'; x.onload = () => resolve(x.response); x.onerror = () => resolve(null); x.send(); });
+      (async () => {
+        const module = await get('/engine.wasm');
+        const compiled = await WebAssembly.compile(module).then(() => true, () => false);
+        const external = await get('https://example.test/engine.wasm');
+        const data = await get('data:application/wasm;base64,AGFzbQEAAAA=');
+        window.previewResult = { bytes: module && module.byteLength, compiled, external: external === null, data: data === null };
+        window.previewReady = true;
+      })();`) }],
+  ]);
+  const html = '<!doctype html><body><script src="/ready.js"></script>';
+  const result = await withPreviewBrowser({ ...process.env, TMPDIR: directory, SCREENRIG_BROWSER: process.env.SCREENRIG_TEST_BROWSER }, browser => browser.render(html, 320, 180, assets));
+  assert.deepEqual(result.result, { bytes: 8, compiled: true, external: true, data: true });
 });
 
 test("startup failure rejects promptly, including when the browser exits before work", unix, async t => {

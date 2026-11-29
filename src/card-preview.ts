@@ -19,6 +19,24 @@ export interface CardPreviewInput {
   placement?: { rect?: { x: number; y: number; width: number; height: number }; strips: string[]; bars?: string[] };
 }
 
+/** JSON for a <script> body: no `<` can end the element. */
+const inlineJson = (value: unknown): string => JSON.stringify(value).replace(/</g, "\\u003c");
+
+const ASSET_TYPES: Record<string, string> = { ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm" };
+
+/**
+ * The renderer's files, in the order the page needs them: the drop-in, the CardML 1 sandbox, the fonts and, when the
+ * index links one, the CardML engine that draws a card with no model (`wasm`, and `wasm2js` where WebAssembly is refused).
+ */
+function rendererLinks(web: Json): { links: Json[]; engine: { wasm: string; wasm2js: string } | undefined } {
+  const engine = web.engine;
+  if (engine !== undefined && (!engine || typeof engine.wasm?.src !== "string" || typeof engine.wasm2js?.src !== "string")) throw usageError("Invalid public renderer asset reference.");
+  return {
+    links: [web.script, web.sandbox, web.fonts, ...(web.font_files ?? []), ...(engine ? [engine.wasm, engine.wasm2js] : [])],
+    engine: engine && { wasm: engine.wasm.src, wasm2js: engine.wasm2js.src },
+  };
+}
+
 /** Public renderer bytes are verified before a local browser ever sees project data. */
 export async function withCardPreview<T>(options: { apiUrl: string; runtime: CliRuntime; client?: ApiClient }, work: (renderer: LocalCardPreview) => Promise<T>): Promise<T> {
   const origin = new URL(options.apiUrl);
@@ -30,7 +48,8 @@ export async function withCardPreview<T>(options: { apiUrl: string; runtime: Cli
   const assets = new Map<string, PreviewAsset>();
   const cache = path.join(options.runtime.homedir(), ".cache", "screenrig", "preview");
   await mkdir(cache, { recursive: true });
-  for (const link of [index.web.script, index.web.sandbox, index.web.fonts, ...(index.web.font_files ?? [])]) {
+  const { links, engine } = rendererLinks(index.web);
+  for (const link of links) {
     if (typeof link.src !== "string" || !/^\/cards\//.test(link.src) || !/^[a-f0-9]{64}$/.test(link.sha256)) throw usageError("Invalid public renderer asset reference.");
     const filename = path.join(cache, link.sha256);
     let bytes = await readFile(filename).catch(() => undefined);
@@ -42,7 +61,7 @@ export async function withCardPreview<T>(options: { apiUrl: string; runtime: Cli
       if (bytes.length > 32 * 1024 * 1024 || !valid(bytes)) throw usageError("Public card renderer asset failed its digest or size check.");
       await writeFile(filename, bytes);
     }
-    assets.set(new URL(link.src, origin).pathname, { bytes, type: link.src.endsWith(".js") ? "text/javascript" : link.src.endsWith(".css") ? "text/css" : "font/ttf" });
+    assets.set(new URL(link.src, origin).pathname, { bytes, type: ASSET_TYPES[path.extname(link.src)] ?? "font/ttf" });
   }
   return await withPreviewBrowser(options.runtime.settings, async (browser: PreviewBrowser) => work({
       async render(input) {
@@ -69,7 +88,7 @@ export async function withCardPreview<T>(options: { apiUrl: string; runtime: Cli
           } catch { unrendered.push(`Card image ${id} unavailable`); return ""; }
         }
         const resolved = { ...input, params: await resolveMedia(input.params), data: await resolveMedia(input.data) };
-        const payload = JSON.stringify(resolved).replace(/</g, "\\u003c");
+        const payload = inlineJson(resolved);
         const html = `<!doctype html><html><head><link rel="stylesheet" href="${index.web.fonts.src}"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}#card{position:absolute;inset:0}</style><script src="${index.web.script.src}"></script></head><body><div id="card"></div><script>
           const p=${payload};
           window.onerror=(message)=>window.previewError=String(message);
@@ -77,7 +96,7 @@ export async function withCardPreview<T>(options: { apiUrl: string; runtime: Cli
           (async()=>{
             await document.fonts.ready;
             const api=window.ScreenRigCards;
-            api.configure({cardmlSandbox:()=>new Worker(${JSON.stringify(index.web.sandbox.src)})});
+            api.configure({cardmlSandbox:()=>new Worker(${inlineJson(index.web.sandbox.src)})${engine ? `,cardmlCore:${inlineJson(engine)}` : ""}});
             const version=api.versions().cards[p.card];
             if(!version || (p.major!==undefined && Number(version.split('.')[0])!==p.major)) throw new Error('Published renderer does not carry '+p.card+' major '+p.major);
             const manifest=api.manifest(p.card);
