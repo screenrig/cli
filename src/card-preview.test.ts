@@ -42,39 +42,43 @@ function decodePng(png: Buffer): { width: number; height: number; data: Uint8Arr
   return { width, height, data: rgba };
 }
 
-/** The smallest valid WebAssembly module, and the wasm2js file that stands in for it (a classic script that defines the instantiator). */
+/** The smallest valid WebAssembly module. */
 const ENGINE_WASM = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
-const ENGINE_WASM2JS = "window.cardmlCoreInstantiate=function(){return {}};";
 
 /**
  * Serves a stub public card renderer (`script`) in place of the site's and returns a runtime that drives the test browser.
- * `engine` links the CardML engine's two files as an index of CardML 2 cards does; `tamper` serves other bytes under a link's digest.
+ * `engine` links the CardML engine's wasm as an index of CardML 2 cards does (`stale` adds the wasm2js link older indexes carried); `tamper` serves other bytes under a link's digest.
  */
-function stubPublicRenderer(t: TestContext, directory: string, script: string, options: { engine?: boolean; tamper?: string } = {}): CliRuntime {
+function stubPublicRenderer(t: TestContext, directory: string, script: string, options: { engine?: boolean; stale?: boolean; tamper?: string } = {}): CliRuntime & { requested: string[] } {
   const assets = new Map<string, string | Buffer>([["/cards/renderer.js", script], ["/cards/sandbox.js", ""], ["/cards/fonts.css", ""]]);
   const digest = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
   const link = (src: string) => ({ src, sha256: digest(assets.get(src)!) });
   const web: Record<string, unknown> = { script: link("/cards/renderer.js"), sandbox: link("/cards/sandbox.js"), fonts: link("/cards/fonts.css") };
   if (options.engine) {
     assets.set("/cards/_web/cardml_core.wasm", ENGINE_WASM);
-    assets.set("/cards/_web/cardml_core.wasm2js.js", ENGINE_WASM2JS);
-    web.engine = { wasm: link("/cards/_web/cardml_core.wasm"), wasm2js: link("/cards/_web/cardml_core.wasm2js.js") };
+    web.engine = { wasm: link("/cards/_web/cardml_core.wasm") };
+    if (options.stale) {
+      // A link the preview never follows: the fetch mock has no such asset, so a request for it fails the preview.
+      web.engine = { ...(web.engine as object), wasm2js: { src: "/cards/_web/cardml_core.wasm2js.js", sha256: "1".repeat(64) } };
+    }
   }
   if (options.tamper) assets.set(options.tamper, "not what the index promised");
+  const requested: string[] = [];
   t.mock.method(globalThis, "fetch", async (url: string | URL | Request) => {
     const pathname = new URL(String(url)).pathname;
+    requested.push(pathname);
     if (pathname === "/cards/index.json") return Response.json({ web });
     assert.ok(assets.has(pathname), `unexpected asset ${pathname}`);
     return new Response(assets.get(pathname));
   });
-  return { ...processRuntime(), homedir: () => directory, settings: { ...process.env, TMPDIR: directory, SCREENRIG_BROWSER: process.env.SCREENRIG_TEST_BROWSER } };
+  return Object.assign({ ...processRuntime(), homedir: () => directory, settings: { ...process.env, TMPDIR: directory, SCREENRIG_BROWSER: process.env.SCREENRIG_TEST_BROWSER } }, { requested });
 }
 
 const browser = { skip: process.platform === "win32" || !process.env.SCREENRIG_TEST_BROWSER };
 
 /**
  * A renderer that loads the CardML engine the way the drop-in's core does (an XMLHttpRequest for the module, compiled with
- * WebAssembly.compile, else the wasm2js file as a script), so the page's policy and the asset pipe are what decide.
+ * WebAssembly.compile), so the page's policy and the asset pipe are what decide.
  */
 const ENGINE_RENDERER = `(function(){
   let core=null;
@@ -82,7 +86,7 @@ const ENGINE_RENDERER = `(function(){
     configure(options){if(options.cardmlCore!==undefined)core=options.cardmlCore;},
     versions(){return {cards:{clock:'2.0.0'}}}, manifest(){return {}}, place(){return {x:0,y:0,w:320,h:180,rotation:0}},
     mount(element,options){
-      if(!core){options.onFailed('cardml-core-missing');return {};}
+      if(!core||Object.keys(core).join()!=='wasm'){options.onFailed('cardml-core-missing');return {};}
       const x=new XMLHttpRequest();
       x.open('GET',core.wasm);x.responseType='arraybuffer';
       x.onload=()=>WebAssembly.compile(x.response).then(()=>{element.dataset.engine='wasm';element.style.background='#33aa55';options.onReady();},
@@ -97,32 +101,30 @@ const ENGINE_RENDERER = `(function(){
 test("a card with no model draws with the engine the index links, fetched, verified and handed to the page", browser, async t => {
   const directory = await testTemp("card-preview-engine-");
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const runtime = stubPublicRenderer(t, directory, ENGINE_RENDERER, { engine: true });
+  // An index that still links wasm2js: the preview fetches and configures the wasm only.
+  const runtime = stubPublicRenderer(t, directory, ENGINE_RENDERER, { engine: true, stale: true });
   await withCardPreview({ apiUrl: "https://example.test", runtime }, async renderer => {
     const answer = await renderer.render({ card: "clock", width: 320, height: 180 });
     assert.deepEqual([...decodePng(answer.png).data.subarray(0, 3)], [0x33, 0xaa, 0x55]);
   });
-  // The files are kept by digest, so the next preview reads them from the cache.
+  assert.ok(runtime.requested.includes("/cards/_web/cardml_core.wasm"));
+  assert.ok(!runtime.requested.some(pathname => pathname.includes("wasm2js")));
+  // The file is kept by digest, so the next preview reads it from the cache.
   const cached = await readdir(path.join(directory, ".cache", "screenrig", "preview"));
   assert.ok(cached.includes(createHash("sha256").update(ENGINE_WASM).digest("hex")));
-  assert.ok(cached.includes(createHash("sha256").update(ENGINE_WASM2JS).digest("hex")));
 });
 
 test("an engine file that fails its digest stops the preview before a browser starts", async t => {
   const directory = await testTemp("card-preview-engine-bad-");
   t.after(() => rm(directory, { recursive: true, force: true }));
-  for (const tamper of ["/cards/_web/cardml_core.wasm", "/cards/_web/cardml_core.wasm2js.js"]) {
-    const runtime = stubPublicRenderer(t, directory, ENGINE_RENDERER, { engine: true, tamper });
-    await assert.rejects(withCardPreview({ apiUrl: "https://example.test", runtime }, async () => assert.fail("no browser")), /failed its digest/);
-    t.mock.restoreAll();
-    await rm(path.join(directory, ".cache"), { recursive: true, force: true });
-  }
+  const runtime = stubPublicRenderer(t, directory, ENGINE_RENDERER, { engine: true, tamper: "/cards/_web/cardml_core.wasm" });
+  await assert.rejects(withCardPreview({ apiUrl: "https://example.test", runtime }, async () => assert.fail("no browser")), /failed its digest/);
 });
 
 test("a malformed engine link is refused", async t => {
   const directory = await testTemp("card-preview-engine-link-");
   t.after(() => rm(directory, { recursive: true, force: true }));
-  t.mock.method(globalThis, "fetch", async () => Response.json({ web: { script: { src: "/cards/a.js", sha256: "0".repeat(64) }, sandbox: { src: "/cards/b.js", sha256: "0".repeat(64) }, fonts: { src: "/cards/c.css", sha256: "0".repeat(64) }, engine: { wasm: { src: "/cards/e.wasm", sha256: "0".repeat(64) } } } }));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ web: { script: { src: "/cards/a.js", sha256: "0".repeat(64) }, sandbox: { src: "/cards/b.js", sha256: "0".repeat(64) }, fonts: { src: "/cards/c.css", sha256: "0".repeat(64) }, engine: { wasm: { sha256: "0".repeat(64) } } } }));
   await assert.rejects(withCardPreview({ apiUrl: "https://example.test", runtime: { ...processRuntime(), homedir: () => directory } }, async () => assert.fail("no browser")), /Invalid public renderer asset reference/);
 });
 

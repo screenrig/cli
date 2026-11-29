@@ -26,14 +26,14 @@ const ASSET_TYPES: Record<string, string> = { ".js": "text/javascript", ".css": 
 
 /**
  * The renderer's files, in the order the page needs them: the drop-in, the CardML 1 sandbox, the fonts and, when the
- * index links one, the CardML engine that draws a card with no model (`wasm`, and `wasm2js` where WebAssembly is refused).
+ * index links one, the WebAssembly engine that draws a card with no model.
  */
-function rendererLinks(web: Json): { links: Json[]; engine: { wasm: string; wasm2js: string } | undefined } {
+function rendererLinks(web: Json): { links: Json[]; engine: { wasm: string } | undefined } {
   const engine = web.engine;
-  if (engine !== undefined && (!engine || typeof engine.wasm?.src !== "string" || typeof engine.wasm2js?.src !== "string")) throw usageError("Invalid public renderer asset reference.");
+  if (engine !== undefined && (!engine || typeof engine.wasm?.src !== "string")) throw usageError("Invalid public renderer asset reference.");
   return {
-    links: [web.script, web.sandbox, web.fonts, ...(web.font_files ?? []), ...(engine ? [engine.wasm, engine.wasm2js] : [])],
-    engine: engine && { wasm: engine.wasm.src, wasm2js: engine.wasm2js.src },
+    links: [web.script, web.sandbox, web.fonts, ...(web.font_files ?? []), ...(engine ? [engine.wasm] : [])],
+    engine: engine && { wasm: engine.wasm.src },
   };
 }
 
