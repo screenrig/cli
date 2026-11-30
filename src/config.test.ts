@@ -357,3 +357,76 @@ test("release removes only this holder's lock", async () => {
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test("concurrent callers racing on a dead lock never enter the critical section simultaneously", async () => {
+  const home = await testTemp("config-lock-race-");
+  const configPath = path.join(home, "screenrig", "config.json");
+  const lockPath = `${configPath}.lock`;
+  const ownerPath = path.join(lockPath, "owner.json");
+  const deadPid = 2 ** 22 + 99;
+  const baseFs = realFs(home);
+
+  // Force both callers to read the dead owner.json before either proceeds to
+  // reclaim, and hold the second caller until the first holds the live lock.
+  let readsOfDeadOwner = 0;
+  let bothReadDead!: () => void;
+  const bothReadDeadPromise = new Promise<void>((resolve) => { bothReadDead = resolve; });
+  let firstEnteredLive!: () => void;
+  const firstEnteredLivePromise = new Promise<void>((resolve) => { firstEnteredLive = resolve; });
+
+  const makeBarrierFs = (waitForFirstLive: boolean): ConfigFs => ({
+    ...baseFs,
+    open: async (file, flags, mode) => {
+      const handle = await open(file, flags, mode);
+      if (file === ownerPath && flags === "r") {
+        readsOfDeadOwner += 1;
+        if (readsOfDeadOwner <= 2) {
+          if (readsOfDeadOwner === 2) bothReadDead();
+          await bothReadDeadPromise;
+          if (waitForFirstLive) {
+            await firstEnteredLivePromise;
+          }
+        }
+      }
+      return handle;
+    },
+  });
+
+  let active = 0;
+  let maxActive = 0;
+  const order: string[] = [];
+  const lockOptions = {
+    now: () => Date.now(),
+    sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    retryMs: 5,
+    staleMs: 30_000,
+    maxWaitMs: 2_000,
+    isAlive: (pid: number) => pid === process.pid,
+  };
+
+  try {
+    await plantLock(configPath, baseFs, { pid: deadPid, nonce: "dead-race", acquired_at: Date.now() - 60_000 });
+    const first = withConfigLock(configPath, makeBarrierFs(false), lockOptions, async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      order.push("first-enter");
+      firstEnteredLive();
+      await new Promise<void>((resolve) => setTimeout(resolve, 30));
+      order.push("first-exit");
+      active -= 1;
+    });
+    const second = withConfigLock(configPath, makeBarrierFs(true), lockOptions, async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      order.push("second-enter");
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+      order.push("second-exit");
+      active -= 1;
+    });
+    await Promise.all([first, second]);
+    assert.equal(maxActive, 1);
+    assert.deepEqual(order, ["first-enter", "first-exit", "second-enter", "second-exit"]);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});

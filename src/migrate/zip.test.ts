@@ -170,3 +170,53 @@ test("a file that is not a zip, or is cut short, is refused with a clear sentenc
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("truncated or oversized EOCD central directory bounds are rejected before reading", async () => {
+  const dir = await testTemp("zip-eocd-bounds-");
+  try {
+    // Valid minimal zip, then patch EOCD directorySize (offset +12) and directoryOffset (offset +16).
+    const base = zipBytes([{ name: "a.txt", data: "ok" }]);
+    const eocdOffset = base.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    assert.ok(eocdOffset >= 0);
+
+    const oversized = Buffer.from(base);
+    oversized.writeUInt32LE(64 * 1024 * 1024 + 1, eocdOffset + 12);
+    const oversizedFile = path.join(dir, "oversized-cd.zip");
+    await writeFile(oversizedFile, oversized);
+    await assert.rejects(ZipArchive.open(oversizedFile), /directory exceeds the maximum supported size/);
+
+    const truncated = Buffer.from(base);
+    truncated.writeUInt32LE(base.length + 100, eocdOffset + 12);
+    truncated.writeUInt32LE(0, eocdOffset + 16);
+    const truncatedFile = path.join(dir, "truncated-cd.zip");
+    await writeFile(truncatedFile, truncated);
+    await assert.rejects(ZipArchive.open(truncatedFile), /ends before its directory says it does/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("read and extract enforce max-bytes caps and abort zip-bomb compression ratios", async () => {
+  const dir = await testTemp("zip-bomb-");
+  try {
+    const zip = await archive(dir, [
+      { name: "note.txt", data: "hello world!", method: "stored" },
+      // 11 MiB of zeros deflates to ~11 KiB (~1000:1 ratio > 100:1 threshold).
+      { name: "bomb.bin", data: Buffer.alloc(11 * 1024 * 1024, 0), method: "deflate" },
+    ]);
+
+    await assert.rejects(zip.read(zip.entries[0]!, 5), /maximum supported uncompressed size/);
+    const cappedOut = path.join(dir, "capped.txt");
+    await assert.rejects(zip.extract(zip.entries[0]!, cappedOut, 5), /maximum supported uncompressed size/);
+    await assert.rejects(stat(cappedOut), { code: "ENOENT" });
+
+    const bomb = zip.entries[1]!;
+    assert.ok(bomb.compressedBytes > 0 && bomb.bytes / bomb.compressedBytes > 100);
+    await assert.rejects(zip.read(bomb), /compression ratio exceeds the safety limit/);
+    const bombOut = path.join(dir, "bomb.bin");
+    await assert.rejects(zip.extract(bomb, bombOut), /compression ratio exceeds the safety limit/);
+    await assert.rejects(stat(bombOut), { code: "ENOENT" });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

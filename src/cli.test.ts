@@ -1173,19 +1173,19 @@ test("screen provision reports the created screen and withholds an unsafe URL in
   }
 });
 
-test("browser setup on stage accepts the stage Player /s/ URL and reports the claimed screen", async () => {
-  const configDir = await testTemp("stage-setup-");
+test("browser setup on a custom origin accepts that origin's Player /s/ URL and reports the claimed screen", async () => {
+  const configDir = await testTemp("custom-setup-");
   const fsLike = { mkdir, open, rename, rm, chmod, stat, homedir: () => configDir, settings: { XDG_CONFIG_HOME: configDir } };
-  await writeConfigAtomic(path.join(configDir, "screenrig", "config.json"), { api_url: "https://api.stage.screenrig.ai" }, fsLike);
+  await writeConfigAtomic(path.join(configDir, "screenrig", "config.json"), { api_url: "https://api.example.test" }, fsLike);
   const claim = (publicUrl: string) => new FakeTransport().on("POST", "/api/project/browser-links/claim", () => ({
     status: 201,
     headers: { "cache-control": "private, no-store" },
     body: { session_id: "blink_AAAAAAAAAAAAAAAAAAAAAAAA", status: "claimed", screen: { id: "scr_BROWSERLINKAAAAAAAAAAAAA", public_id: "browser-link-screen", state: "pairing_pending", public_url: publicUrl } },
   }));
   try {
-    const ok = await withAuthenticatedRuntime(["--json", "browser", "setup", "--code", "ABC234"], claim("https://play.stage.screenrig.ai/s/browser-link-screen"), { fs: fsLike });
+    const ok = await withAuthenticatedRuntime(["--json", "browser", "setup", "--code", "ABC234"], claim("https://play.example.test/s/browser-link-screen"), { fs: fsLike });
     assert.equal(ok.code, 0, ok.stdout);
-    assert.equal(JSON.parse(ok.stdout).data.player_public_url, "https://play.stage.screenrig.ai/s/browser-link-screen");
+    assert.equal(JSON.parse(ok.stdout).data.player_public_url, "https://play.example.test/s/browser-link-screen");
     const odd = await withAuthenticatedRuntime(["--json", "browser", "setup", "--code", "ABC235"], claim("https://play.screenrig.ai/s/browser-link-screen"), { fs: fsLike });
     assert.equal(odd.code, 0, odd.stdout);
     const envelope = JSON.parse(odd.stdout) as { data: Record<string, unknown>; warnings: Array<{ code: string }> };
@@ -1315,12 +1315,12 @@ test("browser setup --open opens only the public handoff URL by argv", async () 
   await rm(result.configDir, { recursive: true, force: true });
 });
 
-test("browser setup --open on the stage API opens the stage apex handoff", async () => {
+test("browser setup --open on a custom API origin opens its apex handoff", async () => {
   const transport = memoryBackend();
   const opened: string[] = [];
-  const configDir = await testTemp("stage-handoff-");
+  const configDir = await testTemp("custom-handoff-");
   const fsLike = { mkdir, open, rename, rm, chmod, stat, homedir: () => configDir, settings: { XDG_CONFIG_HOME: configDir } };
-  await writeConfigAtomic(path.join(configDir, "screenrig", "config.json"), { api_url: "https://api.stage.screenrig.ai" }, fsLike);
+  await writeConfigAtomic(path.join(configDir, "screenrig", "config.json"), { api_url: "https://api.example.test" }, fsLike);
   try {
     const result = await withAuthenticatedRuntime(
       ["--json", "browser", "setup", "--code", "ABC234", "--open"],
@@ -1328,7 +1328,7 @@ test("browser setup --open on the stage API opens the stage apex handoff", async
       { fs: fsLike, openUrl: async (url) => { opened.push(url); return true; } },
     );
     assert.equal(result.code, 0, result.stdout);
-    assert.deepEqual(opened, ["https://stage.screenrig.ai/ABC-234"]);
+    assert.deepEqual(opened, ["https://example.test/ABC-234"]);
   } finally {
     await rm(configDir, { recursive: true, force: true });
   }
@@ -1341,7 +1341,7 @@ test("a stored credential is never sent to another --api-url or SCREENRIG_API_UR
     for (const [argv, env] of [
       [["--api-url", "http://127.0.0.1:18977"], {}],
       [["--api-url", "https://example.com"], {}],
-      [[], { SCREENRIG_API_URL: "https://api.stage.screenrig.ai" }],
+      [[], { SCREENRIG_API_URL: "https://api.example.test" }],
     ] as const) {
       const transport = new FakeTransport();
       const result = await withAuthenticatedRuntime(["--json", "project", "show", ...argv], transport, { fs: { ...fsLike, settings: { ...fsLike.settings, ...env } } });
@@ -1413,15 +1413,15 @@ test("dashboard and dashboard open launch the public origin without authenticati
   }
 });
 
-test("dashboard open maps the stage API origin to the stage dashboard", async () => {
+test("dashboard open maps a custom API origin to its apex dashboard", async () => {
   const transport = new FakeTransport();
   const opened: string[] = [];
-  const result = await withRuntime(["--json", "dashboard", "open", "--api-url", "https://api.stage.screenrig.ai"], transport, {
+  const result = await withRuntime(["--json", "dashboard", "open", "--api-url", "https://api.example.test"], transport, {
     openUrl: async (url) => { opened.push(url); return true; },
   });
   try {
     assert.equal(result.code, ExitCode.Success, result.stdout);
-    assert.deepEqual(opened, ["https://stage.screenrig.ai/dashboard/"]);
+    assert.deepEqual(opened, ["https://example.test/dashboard/"]);
     assert.equal(transport.calls.length, 0);
   } finally {
     await rm(result.configDir, { recursive: true, force: true });

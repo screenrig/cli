@@ -451,3 +451,22 @@ test("log files the plan does not include skip the plays and alerts and keep the
     await readFile(path.join(directory, "data/uptime-daily.csv"), "utf8");
   });
 });
+
+test("project export rejects API-derived path traversal segments in playlist, revision, and media IDs", async () => {
+  for (const [label, overrides] of [
+    ["playlist id traversal", { "/api/playlists": [{ id: "../../escape" }] }],
+    ["playlist dot segment", { "/api/playlists": [{ id: "." }] }],
+    ["playlist revision traversal", { "/api/playlists/pl_1/revisions": [{ revision: "../../escape" }] }],
+    ["media id backslash", { "/api/media": [{ id: "med_1\\..\\evil", content_type: "image/jpeg", bytes: IMAGE.length, sha256: sha(IMAGE) }] }],
+    ["media id control char", { "/api/media": [{ id: "med_1\n", content_type: "image/jpeg", bytes: IMAGE.length, sha256: sha(IMAGE) }] }],
+  ] as const) {
+    await inTemp(async (directory) => {
+      const result = await runProjectExport(fakeApi({ gets: [], files: [], appends: [] }, overrides), { directory, media: true, now: NOW });
+      assert.ok(result.failed >= 1, `${label}: section should fail`);
+      const failedSection = result.sections.find((section) => section.status === "failed");
+      assert.match(failedSection?.detail ?? "", /Invalid .* path segment/, label);
+      await assert.rejects(stat(path.join(path.dirname(directory), "escape")), { code: "ENOENT" });
+      await assert.rejects(stat(path.join(path.dirname(directory), "escape.json")), { code: "ENOENT" });
+    });
+  }
+});

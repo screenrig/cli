@@ -1,10 +1,11 @@
-/** Each public API origin's apex host, where the dashboard and the browser handoff live. */
-const APEX_HOSTS = new Map([
-  ["api.screenrig.ai", "screenrig.ai"],
-  ["api.stage.screenrig.ai", "stage.screenrig.ai"],
-  ["api.screenrig.localhost", "screenrig.localhost"],
-]);
+/**
+ * Derive the apex host (where the dashboard and browser handoff live) from an
+ * API hostname by stripping the leading `api.` label for ScreenRig origins and
+ * RFC 2606 `.test` test origins.
+ */
+const SUPPORTED_API_HOST = /^api\.((?:[a-z0-9-]+\.)*screenrig\.(?:ai|localhost)|(?:[a-z0-9-]+\.)+test)$/;
 
 export function apexHost(apiHostname: string): string | undefined {
-  return APEX_HOSTS.get(apiHostname);
+  const match = SUPPORTED_API_HOST.exec(apiHostname.toLowerCase());
+  return match?.[1];
 }

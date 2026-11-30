@@ -61,7 +61,7 @@ test("only a well-formed managed entry is a device owner build; the player entry
 
 test("the site is the API origin's apex on the same scheme and port, for a ScreenRig API only", () => {
   assert.equal(siteOrigin("https://api.screenrig.ai"), "https://screenrig.ai");
-  assert.equal(siteOrigin("https://api.stage.screenrig.ai/"), "https://stage.screenrig.ai");
+  assert.equal(siteOrigin("https://api.example.test/"), "https://example.test");
   assert.equal(siteOrigin("http://api.screenrig.localhost:8080"), "http://screenrig.localhost:8080");
   assert.equal(siteOrigin("http://api.screenrig.ai"), undefined);
   assert.equal(siteOrigin("https://api.example.com"), undefined);

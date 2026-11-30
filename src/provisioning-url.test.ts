@@ -16,8 +16,8 @@ const screen = {
   updated_at: "2026-08-15T17:00:00Z",
 };
 
-test("validates /s/ and /player/s/ provisioning URLs on production, stage and localhost", () => {
-  for (const origin of ["https://play.screenrig.ai", "https://play.stage.screenrig.ai", "http://play.screenrig.localhost:8088", "http://play.screenrig.localhost:18880"]) {
+test("validates /s/ and /player/s/ provisioning URLs on production, custom test origins and localhost", () => {
+  for (const origin of ["https://play.screenrig.ai", "https://play.example.test", "http://play.screenrig.localhost:8088", "http://play.screenrig.localhost:18880"]) {
     assert.deepEqual(validateProvisioningUrls({
       screen,
       public_url: `${origin}/s/public-test`,

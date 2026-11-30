@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import type { ApiClient } from "./client.js";
 import type { CliRuntime } from "./runtime.js";
@@ -37,6 +37,72 @@ function rendererLinks(web: Json): { links: Json[]; engine: { wasm: string } | u
   };
 }
 
+/** Escape a string for safe interpolation inside a double-quoted HTML attribute. */
+export function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+/** Validate a renderer asset reference from `/cards/index.json` against safe `/cards/` paths. */
+export function validateRendererAssetSrc(src: unknown, origin: URL): string {
+  if (typeof src !== "string" || !/^\/cards\/[^\s"'<>`\\]+$/.test(src)) {
+    throw usageError("Invalid public renderer asset reference.");
+  }
+  const resolved = new URL(src, origin);
+  if (resolved.origin !== origin.origin || !resolved.pathname.startsWith("/cards/")) {
+    throw usageError("Invalid public renderer asset reference.");
+  }
+  return resolved.pathname;
+}
+
+/** Build the self-contained HTML document used to render a card inside the preview browser. */
+export function buildCardPreviewHtml(options: {
+  fontsSrc: string;
+  scriptSrc: string;
+  sandboxSrc: string;
+  payloadJson: string;
+  engine?: { wasm: string };
+}): string {
+  const fontsHref = escapeHtmlAttr(options.fontsSrc);
+  const scriptHref = escapeHtmlAttr(options.scriptSrc);
+  return `<!doctype html><html><head><link rel="stylesheet" href="${fontsHref}"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}#card{position:absolute;inset:0}</style><script src="${scriptHref}"></script></head><body><div id="card"></div><script>
+          const p=${options.payloadJson};
+          window.onerror=(message)=>window.previewError=String(message);
+          window.onunhandledrejection=(event)=>window.previewError=String(event.reason?.message||event.reason);
+          (async()=>{
+            await document.fonts.ready;
+            const api=window.ScreenRigCards;
+            api.configure({cardmlSandbox:()=>new Worker(${inlineJson(options.sandboxSrc)})${options.engine ? `,cardmlCore:${inlineJson(options.engine)}` : ""}});
+            const version=api.versions().cards[p.card];
+            if(!version || (p.major!==undefined && Number(version.split('.')[0])!==p.major)) throw new Error('Published renderer does not carry '+p.card+' major '+p.major);
+            const manifest=api.manifest(p.card);
+            window.previewFeed=manifest.feed;
+            const params=Object.assign({},p.params,p.layout?{layout:p.layout}:{},p.anchor?{anchor:p.anchor}:{});
+            let geometry=api.place(p.layout||'full',p.anchor||'',p.width,p.height);
+            if(p.placement){
+              if(p.layout==='free'&&p.placement.rect){const r=p.placement.rect;geometry={x:r.x,y:r.y,w:r.width,h:r.height,rotation:0};}
+              if(p.layout==='corner'||p.layout==='chip'){
+                // A strip is 120 high and a header or footer 80, in design units; the larger wins where both hold an edge.
+                const thickness=api.place('strip','bottom',p.width,p.height).h;
+                const bar=thickness*80/120;
+                const anchor=p.anchor||'top-right';
+                const strips=p.placement.strips||[],bars=p.placement.bars||[];
+                const held=(edge)=>anchor.indexOf(edge)>=0&&strips.indexOf(edge)>=0;
+                const inset=(edge,barName)=>Math.max(held(edge)?thickness:0,anchor.indexOf(edge)>=0&&bars.indexOf(barName)>=0?bar:0);
+                if(held('left'))geometry.x+=thickness;else if(held('right'))geometry.x-=thickness;
+                if(anchor.indexOf('top')>=0)geometry.y+=inset('top','header');else if(anchor.indexOf('bottom')>=0)geometry.y-=inset('bottom','footer');
+              }
+            }
+            Object.assign(document.getElementById('card').style,{inset:'auto',left:geometry.x+'px',top:geometry.y+'px',width:geometry.w+'px',height:geometry.h+'px',transform:'rotate('+geometry.rotation+'deg)'});
+            const handle=api.mount(document.getElementById('card'),{cardId:p.card,params,dataKey:p.data?'preview':'',dataSource:p.data?{fetch:(key,done)=>done(p.data)}:null,feed:p.feed||null,mediaResolver:{resolve:(src,done)=>done(typeof src==='string'&&/^media:(?:(?:stage|qa|development)_)?med_[A-Za-z0-9_-]+$/.test(src)?'/preview-media/'+src.slice(6):'')},active:true,fadeMs:0,frozenNowMs:p.now?Date.parse(p.now):Date.now(),timeZone:p.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone,onFailed:(code,cause)=>window.previewError=cause?code+': '+cause:code,onReady:()=>requestAnimationFrame(async()=>{await document.fonts.ready;await Promise.all(Array.from(document.images).filter(img=>img.getAttribute('src')).map(img=>img.decode().catch(()=>{})));requestAnimationFrame(()=>{window.previewResult={card:p.card,version,geometry,feed:manifest.feed,unrendered:[]};window.previewReady=true;});})});
+          })().catch(e=>window.previewError=e.message);
+        </script></body></html>`;
+}
+
 /** Public renderer bytes are verified before a local browser ever sees project data. */
 export async function withCardPreview<T>(options: { apiUrl: string; runtime: CliRuntime; client?: ApiClient }, work: (renderer: LocalCardPreview) => Promise<T>): Promise<T> {
   const origin = new URL(options.apiUrl);
@@ -47,10 +113,11 @@ export async function withCardPreview<T>(options: { apiUrl: string; runtime: Cli
   if (!index.web?.script || !index.web?.sandbox || !index.web?.fonts) throw usageError("The public cards index has no web renderer.");
   const assets = new Map<string, PreviewAsset>();
   const cache = path.join(options.runtime.homedir(), ".cache", "screenrig", "preview");
-  await mkdir(cache, { recursive: true });
+  await mkdir(cache, { recursive: true, mode: 0o700 });
   const { links, engine } = rendererLinks(index.web);
   for (const link of links) {
-    if (typeof link.src !== "string" || !/^\/cards\//.test(link.src) || !/^[a-f0-9]{64}$/.test(link.sha256)) throw usageError("Invalid public renderer asset reference.");
+    const pathname = validateRendererAssetSrc(link.src, origin);
+    if (typeof link.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(link.sha256)) throw usageError("Invalid public renderer asset reference.");
     const filename = path.join(cache, link.sha256);
     let bytes = await readFile(filename).catch(() => undefined);
     const valid = (value: Buffer): boolean => createHash("sha256").update(value).digest("hex") === link.sha256;
@@ -59,9 +126,25 @@ export async function withCardPreview<T>(options: { apiUrl: string; runtime: Cli
       if (!answer.ok) throw usageError(`Cannot load a public card renderer asset (${answer.status}).`);
       bytes = Buffer.from(await answer.arrayBuffer());
       if (bytes.length > 32 * 1024 * 1024 || !valid(bytes)) throw usageError("Public card renderer asset failed its digest or size check.");
-      await writeFile(filename, bytes);
+      const temp = `${filename}.${randomBytes(8).toString("hex")}.tmp`;
+      const handle = await open(temp, "wx", 0o600);
+      try {
+        await handle.writeFile(bytes);
+        await handle.sync();
+      } catch (error) {
+        await handle.close().catch(() => undefined);
+        await rm(temp, { force: true }).catch(() => undefined);
+        throw error;
+      }
+      await handle.close();
+      try {
+        await rename(temp, filename);
+      } catch (error) {
+        await rm(temp, { force: true }).catch(() => undefined);
+        throw error;
+      }
     }
-    assets.set(new URL(link.src, origin).pathname, { bytes, type: ASSET_TYPES[path.extname(link.src)] ?? "font/ttf" });
+    assets.set(pathname, { bytes, type: ASSET_TYPES[path.extname(pathname)] ?? "font/ttf" });
   }
   return await withPreviewBrowser(options.runtime.settings, async (browser: PreviewBrowser) => work({
       async render(input) {
@@ -89,38 +172,13 @@ export async function withCardPreview<T>(options: { apiUrl: string; runtime: Cli
         }
         const resolved = { ...input, params: await resolveMedia(input.params), data: await resolveMedia(input.data) };
         const payload = inlineJson(resolved);
-        const html = `<!doctype html><html><head><link rel="stylesheet" href="${index.web.fonts.src}"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}#card{position:absolute;inset:0}</style><script src="${index.web.script.src}"></script></head><body><div id="card"></div><script>
-          const p=${payload};
-          window.onerror=(message)=>window.previewError=String(message);
-          window.onunhandledrejection=(event)=>window.previewError=String(event.reason?.message||event.reason);
-          (async()=>{
-            await document.fonts.ready;
-            const api=window.ScreenRigCards;
-            api.configure({cardmlSandbox:()=>new Worker(${inlineJson(index.web.sandbox.src)})${engine ? `,cardmlCore:${inlineJson(engine)}` : ""}});
-            const version=api.versions().cards[p.card];
-            if(!version || (p.major!==undefined && Number(version.split('.')[0])!==p.major)) throw new Error('Published renderer does not carry '+p.card+' major '+p.major);
-            const manifest=api.manifest(p.card);
-            window.previewFeed=manifest.feed;
-            const params=Object.assign({},p.params,p.layout?{layout:p.layout}:{},p.anchor?{anchor:p.anchor}:{});
-            let geometry=api.place(p.layout||'full',p.anchor||'',p.width,p.height);
-            if(p.placement){
-              if(p.layout==='free'&&p.placement.rect){const r=p.placement.rect;geometry={x:r.x,y:r.y,w:r.width,h:r.height,rotation:0};}
-              if(p.layout==='corner'||p.layout==='chip'){
-                // A strip is 120 high and a header or footer 80, in design units; the larger wins where both hold an edge.
-                const thickness=api.place('strip','bottom',p.width,p.height).h;
-                const bar=thickness*80/120;
-                const anchor=p.anchor||'top-right';
-                const strips=p.placement.strips||[],bars=p.placement.bars||[];
-                const held=(edge)=>anchor.indexOf(edge)>=0&&strips.indexOf(edge)>=0;
-                const inset=(edge,barName)=>Math.max(held(edge)?thickness:0,anchor.indexOf(edge)>=0&&bars.indexOf(barName)>=0?bar:0);
-                if(held('left'))geometry.x+=thickness;else if(held('right'))geometry.x-=thickness;
-                if(anchor.indexOf('top')>=0)geometry.y+=inset('top','header');else if(anchor.indexOf('bottom')>=0)geometry.y-=inset('bottom','footer');
-              }
-            }
-            Object.assign(document.getElementById('card').style,{inset:'auto',left:geometry.x+'px',top:geometry.y+'px',width:geometry.w+'px',height:geometry.h+'px',transform:'rotate('+geometry.rotation+'deg)'});
-            const handle=api.mount(document.getElementById('card'),{cardId:p.card,params,dataKey:p.data?'preview':'',dataSource:p.data?{fetch:(key,done)=>done(p.data)}:null,feed:p.feed||null,mediaResolver:{resolve:(src,done)=>done(typeof src==='string'&&/^media:(?:(?:stage|qa|development)_)?med_[A-Za-z0-9_-]+$/.test(src)?'/preview-media/'+src.slice(6):'')},active:true,fadeMs:0,frozenNowMs:p.now?Date.parse(p.now):Date.now(),timeZone:p.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone,onFailed:(code,cause)=>window.previewError=cause?code+': '+cause:code,onReady:()=>requestAnimationFrame(async()=>{await document.fonts.ready;await Promise.all(Array.from(document.images).filter(img=>img.getAttribute('src')).map(img=>img.decode().catch(()=>{})));requestAnimationFrame(()=>{window.previewResult={card:p.card,version,geometry,feed:manifest.feed,unrendered:[]};window.previewReady=true;});})});
-          })().catch(e=>window.previewError=e.message);
-        </script></body></html>`;
+        const html = buildCardPreviewHtml({
+          fontsSrc: index.web.fonts.src,
+          scriptSrc: index.web.script.src,
+          sandboxSrc: index.web.sandbox.src,
+          payloadJson: payload,
+          ...(engine ? { engine } : {}),
+        });
         const answer = await browser.render(html, input.width, input.height, assets);
         // A feed is host-supplied; an absent feed can draw a designed waiting state.
         if (answer.result.feed && !input.feed && !(input.card === "events" && input.data?.events)) unrendered.push(`Host feed ${answer.result.feed} was not supplied`);

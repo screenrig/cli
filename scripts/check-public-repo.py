@@ -177,6 +177,9 @@ def check_public_tree(errors: list[str]) -> None:
         ".test" + "runs/",
         "/api/" + "staff",
     )
+    # assets/screenrig.runtime.js is contract-synced from backend (contracts.sha256)
+    # and cannot be hand-edited in cli/; fix in backend and resync cleanly.
+    stage_hostname = "stage." + "screenrig.ai"
     for path in worktree_files():
         relative = path.relative_to(ROOT)
         if relative.name in prohibited_names:
@@ -191,6 +194,8 @@ def check_public_tree(errors: list[str]) -> None:
         for fragment in forbidden_fragments:
             if fragment in text:
                 errors.append(f"private reference {fragment!r} in {relative}")
+        if relative != Path("assets/screenrig.runtime.js") and stage_hostname in text:
+            errors.append(f"private reference {stage_hostname!r} in {relative}")
 
     # These test-only reads cross the intended public CLI repository root and
     # must be replaced by a pinned public fixture or dependency before split.

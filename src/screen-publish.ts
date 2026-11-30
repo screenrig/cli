@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { requireCapability } from "./project-capabilities.js";
+import { reclaimDirectoryLock } from "./config.js";
 import { ApiClient } from "./client.js";
 import { cardUid, validatePlaylistCards } from "./cards.js";
 import { newIdempotencyKey } from "./ids.js";
@@ -140,24 +141,53 @@ export async function publishScreen(options: {
   const journalPath = path.join(directory, `${fingerprint}.json`);
   // A dead local process can be recovered without expiring an active publisher's lock.
   const lockPath = `${journalPath}.lock`;
+  const lockNonce = randomUUID();
+  const lockFs = { mkdir, open, rename, rm, stat };
+  const isPidAlive = (pid: number) => {
+    try { process.kill(pid, 0); return true; }
+    catch (probe) { return (probe as NodeJS.ErrnoException).code !== "ESRCH"; }
+  };
+  let acquiredLock = false;
   for (let attempt = 0; ; attempt++) {
     try {
       await mkdir(lockPath, { mode: 0o700 });
+      acquiredLock = true;
+      await writeFile(path.join(lockPath, "nonce"), lockNonce, { mode: 0o600 });
       await writeFile(path.join(lockPath, "pid"), String(process.pid), { mode: 0o600 });
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       let dead = false;
+      let expectedPidText = "";
+      let expectedNonce: string | undefined;
+      let expectedStat: Awaited<ReturnType<typeof stat>> | undefined;
       try {
-        const pid = Number(await readFile(path.join(lockPath, "pid"), "utf8"));
+        expectedStat = await stat(lockPath);
+        expectedPidText = await readFile(path.join(lockPath, "pid"), "utf8");
+        expectedNonce = await readFile(path.join(lockPath, "nonce"), "utf8").catch(() => undefined);
+        const pid = Number(expectedPidText);
         if (Number.isSafeInteger(pid) && pid > 0) {
-          try { process.kill(pid, 0); } catch (probe) { dead = (probe as NodeJS.ErrnoException).code === "ESRCH"; }
+          dead = !isPidAlive(pid);
         }
       } catch { /* An initializing or incomplete lock is never stolen. */ }
       if (!dead || attempt > 0) throw usageError(`Publish is already running or has an incomplete lock at ${lockPath}. Confirm no publisher is running before removing an incomplete lock.`);
-      const abandoned = `${lockPath}.${randomUUID()}.stale`;
-      try { await rename(lockPath, abandoned); await rm(abandoned, { recursive: true, force: true }); }
-      catch { throw usageError("Publish lock changed; retry the same command."); }
+      const reclaimed = await reclaimDirectoryLock(lockPath, lockFs, {
+        now: () => options.runtime.now().getTime(),
+        staleMs: 180_000,
+        isAlive: isPidAlive,
+        verify: async () => {
+          const currentStat = await stat(lockPath).catch(() => undefined);
+          if (!currentStat || !expectedStat) return false;
+          if (currentStat.ino !== expectedStat.ino || currentStat.mtimeMs !== expectedStat.mtimeMs) return false;
+          const currentPidText = await readFile(path.join(lockPath, "pid"), "utf8").catch(() => undefined);
+          if (currentPidText !== expectedPidText) return false;
+          const currentNonce = await readFile(path.join(lockPath, "nonce"), "utf8").catch(() => undefined);
+          if (expectedNonce !== undefined && currentNonce !== expectedNonce) return false;
+          const pid = Number(currentPidText);
+          return Number.isSafeInteger(pid) && pid > 0 && !isPidAlive(pid);
+        },
+      });
+      if (!reclaimed) throw usageError("Publish lock changed; retry the same command.");
     }
   }
   let state: Journal | undefined;
@@ -315,5 +345,12 @@ export async function publishScreen(options: {
       }
     }
     throw error;
-  } finally { await rm(lockPath, { recursive: true, force: true }); }
+  } finally {
+    if (acquiredLock) {
+      const currentNonce = await readFile(path.join(lockPath, "nonce"), "utf8").catch(() => undefined);
+      if (!currentNonce || currentNonce === lockNonce) {
+        await rm(lockPath, { recursive: true, force: true });
+      }
+    }
+  }
 }

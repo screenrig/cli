@@ -34,6 +34,11 @@ const STORED = 0;
 const DEFLATE = 8;
 const U16 = 0xffff;
 const U32 = 0xffffffff;
+const MAX_DIRECTORY_BYTES = 64 * 1024 * 1024;
+const DEFAULT_READ_MAX_BYTES = 64 * 1024 * 1024;
+const MAX_EXTRACT_BYTES = 2 * 1024 * 1024 * 1024;
+const ZIP_BOMB_RATIO_THRESHOLD_BYTES = 10 * 1024 * 1024;
+const ZIP_BOMB_MAX_RATIO = 100;
 
 function safeNumber(value: bigint, what: string): number {
   if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw usageError(`This zip's ${what} is larger than this CLI can address.`);
@@ -116,11 +121,24 @@ export class ZipArchive {
       if (locatorAt < 0) throw usageError("This zip needs zip64 records that are missing.");
       const locator = await readAt(handle, locatorAt, 20);
       if (locator.readUInt32LE(0) !== EOCD64_LOCATOR) throw usageError("This zip needs zip64 records that are missing.");
-      const record = await readAt(handle, safeNumber(locator.readBigUInt64LE(8), "directory position"), 56);
+      const recordOffset = safeNumber(locator.readBigUInt64LE(8), "directory position");
+      if (recordOffset < 0 || recordOffset + 56 > size) {
+        throw usageError("This zip ends before its zip64 directory says it does; the file is truncated or damaged.");
+      }
+      const record = await readAt(handle, recordOffset, 56);
       if (record.readUInt32LE(0) !== EOCD64) throw usageError("This zip's zip64 end-of-directory record is damaged.");
       count = safeNumber(record.readBigUInt64LE(32), "entry count");
       directorySize = safeNumber(record.readBigUInt64LE(40), "directory size");
       directoryOffset = safeNumber(record.readBigUInt64LE(48), "directory position");
+    }
+    if (!Number.isSafeInteger(directoryOffset) || directoryOffset < 0 || !Number.isSafeInteger(directorySize) || directorySize < 0) {
+      throw usageError("This zip's directory bounds are invalid; the archive is damaged.");
+    }
+    if (directorySize > MAX_DIRECTORY_BYTES) {
+      throw usageError("This zip's directory exceeds the maximum supported size.");
+    }
+    if (directoryOffset + directorySize > size) {
+      throw usageError("This zip ends before its directory says it does; the file is truncated or damaged.");
     }
     const directory = await readAt(handle, directoryOffset, directorySize);
     const entries: ZipEntry[] = [];
@@ -211,12 +229,38 @@ export class ZipArchive {
     return Buffer.concat(parts).subarray(0, length);
   }
 
-  private verifying(entry: ZipEntry): Transform {
+  private checkEntryLimits(entry: ZipEntry, maxBytes: number): void {
+    if (entry.unreadable) throw usageError("This zip entry cannot be read out.");
+    if (!Number.isFinite(maxBytes) || maxBytes < 0 || entry.bytes > maxBytes) {
+      throw usageError("This zip entry exceeds the maximum supported uncompressed size.");
+    }
+    if (
+      entry.bytes > ZIP_BOMB_RATIO_THRESHOLD_BYTES
+      && entry.compressedBytes > 0
+      && entry.bytes / entry.compressedBytes > ZIP_BOMB_MAX_RATIO
+    ) {
+      throw usageError("This zip entry's compression ratio exceeds the safety limit.");
+    }
+  }
+
+  private verifying(entry: ZipEntry, maxBytes: number): Transform {
     let total = 0;
     let crc = 0;
     return new Transform({
       transform(chunk: Buffer, _encoding, callback) {
         total += chunk.length;
+        if (total > maxBytes) {
+          callback(usageError("This zip entry exceeds the maximum supported uncompressed size."));
+          return;
+        }
+        if (
+          total > ZIP_BOMB_RATIO_THRESHOLD_BYTES
+          && entry.compressedBytes > 0
+          && total / entry.compressedBytes > ZIP_BOMB_MAX_RATIO
+        ) {
+          callback(usageError("This zip entry's compression ratio exceeds the safety limit."));
+          return;
+        }
         if (total > entry.bytes) {
           callback(usageError("A zip entry holds more bytes than its directory says; the archive is damaged."));
           return;
@@ -232,9 +276,10 @@ export class ZipArchive {
   }
 
   /** A whole entry in memory, checksum verified. For small text files. */
-  async read(entry: ZipEntry): Promise<Buffer> {
+  async read(entry: ZipEntry, maxBytes = DEFAULT_READ_MAX_BYTES): Promise<Buffer> {
+    this.checkEntryLimits(entry, maxBytes);
     const parts: Buffer[] = [];
-    await pipeline(await this.stream(entry), this.verifying(entry), new Writable({
+    await pipeline(await this.stream(entry), this.verifying(entry, maxBytes), new Writable({
       write(chunk: Buffer, _encoding, callback) {
         parts.push(chunk);
         callback();
@@ -244,7 +289,8 @@ export class ZipArchive {
   }
 
   /** Writes an entry to `destination` (created exclusively, mode 0600), checksum verified; a failed read leaves no file. */
-  async extract(entry: ZipEntry, destination: string): Promise<{ bytes: number }> {
+  async extract(entry: ZipEntry, destination: string, maxBytes = MAX_EXTRACT_BYTES): Promise<{ bytes: number }> {
+    this.checkEntryLimits(entry, maxBytes);
     const source = await this.stream(entry);
     let handle: FileHandle;
     try {
@@ -254,7 +300,7 @@ export class ZipArchive {
       throw error;
     }
     try {
-      await pipeline(source, this.verifying(entry), handle.createWriteStream());
+      await pipeline(source, this.verifying(entry, maxBytes), handle.createWriteStream());
     } catch (error) {
       await handle.close().catch(() => undefined);
       await rm(destination, { force: true });

@@ -22,7 +22,7 @@ export function browserHandoffUrl(apiUrl: string, displayCode: string): string {
     throw usageError("browser setup --open requires the configured HTTPS ScreenRig origin.");
   }
   const host = apexHost(api.hostname);
-  if (!host) throw usageError("browser setup --open requires a supported ScreenRig API origin (api.screenrig.ai, api.stage.screenrig.ai, or the configured HTTPS localhost origin).");
+  if (!host) throw usageError("browser setup --open requires a supported ScreenRig API origin (api.screenrig.ai or the configured HTTPS localhost origin).");
   const origin = `${api.protocol}//${host}${api.port ? `:${api.port}` : ""}`;
   return `${origin}/${displayCode}`;
 }

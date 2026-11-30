@@ -4,7 +4,7 @@ import { readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { inflateSync } from "node:zlib";
-import { withCardPreview, type CardPreviewInput } from "./card-preview.js";
+import { buildCardPreviewHtml, escapeHtmlAttr, validateRendererAssetSrc, withCardPreview, type CardPreviewInput } from "./card-preview.js";
 import { processRuntime, type CliRuntime } from "./runtime.js";
 import { testTemp } from "./test-temp.js";
 
@@ -211,4 +211,43 @@ test("standalone card pixels occupy the reported layout rectangle, as in a playl
       }
     }
   });
+});
+
+test("card preview escapes HTML attributes and rejects unsafe renderer asset references", async t => {
+  assert.equal(escapeHtmlAttr('/cards/x" onload="evil()\'<>'), "/cards/x&quot; onload=&quot;evil()&#39;&lt;&gt;");
+  const html = buildCardPreviewHtml({
+    fontsSrc: '/cards/fonts.css"><script>alert(1)</script>',
+    scriptSrc: "/cards/renderer.js' onclick='alert(1)",
+    sandboxSrc: "/cards/sandbox.js",
+    payloadJson: "{}",
+  });
+  assert.match(html, /href="\/cards\/fonts\.css&quot;&gt;&lt;script&gt;alert\(1\)&lt;\/script&gt;"/);
+  assert.match(html, /src="\/cards\/renderer\.js&#39; onclick=&#39;alert\(1\)"/);
+
+  const origin = new URL("https://example.test");
+  for (const badSrc of [
+    '/cards/fonts.css"><script>evil()',
+    "/cards/fonts.css' onclick='evil()",
+    "/cards/foo bar.js",
+    "/cards/../evil.js",
+    "/other/renderer.js",
+  ]) {
+    assert.throws(() => validateRendererAssetSrc(badSrc, origin), /Invalid public renderer asset reference/);
+  }
+  assert.equal(validateRendererAssetSrc("/cards/renderer.js", origin), "/cards/renderer.js");
+
+  const directory = await testTemp("card-preview-bad-src-");
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    web: {
+      script: { src: '/cards/renderer.js"><script>evil()', sha256: "a".repeat(64) },
+      sandbox: { src: "/cards/sandbox.js", sha256: "b".repeat(64) },
+      fonts: { src: "/cards/fonts.css", sha256: "c".repeat(64) },
+    },
+  }));
+  const runtime = { ...processRuntime(), homedir: () => directory, settings: { ...process.env, TMPDIR: directory } };
+  await assert.rejects(
+    () => withCardPreview({ apiUrl: "https://api.example.test", runtime }, async () => undefined),
+    /Invalid public renderer asset reference/,
+  );
 });

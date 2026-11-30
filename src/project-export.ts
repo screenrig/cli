@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { CliError } from "./problems.js";
 
@@ -65,12 +65,52 @@ export async function sha256Of(file: string): Promise<{ bytes: number; sha256: s
   return { bytes, sha256: hash.digest("hex") };
 }
 
-/** Write text whole through a temp file beside the target, so an interrupted run leaves the earlier copy. */
+/** Validate an API-derived path segment before joining it into an export path. */
+function safePathSegment(raw: unknown, label: string): string {
+  const value = typeof raw === "string" || (typeof raw === "number" && Number.isFinite(raw)) ? String(raw) : "";
+  if (
+    value.length === 0
+    || value === "."
+    || value === ".."
+    || value.includes("/")
+    || value.includes("\\")
+    || /[\u0000-\u001f\u007f]/.test(value)
+  ) {
+    throw new Error(`Invalid ${label} path segment in export response.`);
+  }
+  return value;
+}
+
+/** Resolve a relative export path and ensure it stays inside `root`. */
+function resolveExportPath(root: string, relative: string): string {
+  const resolved = path.resolve(root, relative);
+  const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+  if (resolved !== root && !resolved.startsWith(prefix)) {
+    throw new Error(`Export path escapes target directory: ${relative}`);
+  }
+  return resolved;
+}
+
+/** Write text whole through a unique temp file beside the target, so an interrupted run leaves the earlier copy. */
 async function writeAtomic(target: string, text: string): Promise<void> {
   await mkdir(path.dirname(target), { recursive: true });
-  const temp = `${target}.part`;
-  await writeFile(temp, text, { mode: 0o600 });
-  await rename(temp, target);
+  const temp = `${target}.${randomBytes(8).toString("hex")}.part`;
+  const handle = await open(temp, "wx", 0o600);
+  try {
+    await handle.writeFile(text, "utf8");
+    await handle.sync();
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    await rm(temp, { force: true }).catch(() => undefined);
+    throw error;
+  }
+  await handle.close();
+  try {
+    await rename(temp, target);
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 const asArray = (value: unknown): Array<Record<string, unknown>> =>
@@ -171,7 +211,7 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
   const result: ExportResult = { directory: root, sections, files: [], media: { listed: 0, downloaded: 0, kept: 0, failed: 0 }, failed: 0 };
 
   const json = async (relative: string, value: unknown): Promise<void> => {
-    await writeAtomic(path.join(root, relative), `${JSON.stringify(value, null, 2)}\n`);
+    await writeAtomic(resolveExportPath(root, relative), `${JSON.stringify(value, null, 2)}\n`);
     written.add(relative);
     if (relative.startsWith("playlists/")) {
       // Revision details wrap the historical playlist; the catalog and current
@@ -254,12 +294,12 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
     const playlists = asArray(await api.list("/api/playlists"));
     await json("playlists/playlists.json", playlists);
     const counts = await mapLimit(playlists, CONCURRENCY, async (playlist) => {
-      const id = String(playlist.id);
+      const id = safePathSegment(playlist.id, "playlist id");
       await json(`playlists/${id}/playlist.json`, await api.get(`/api/playlists/${id}`));
       const revisions = asArray(await api.list(`/api/playlists/${id}/revisions`));
       await json(`playlists/${id}/revisions.json`, revisions);
       await mapLimit(revisions, CONCURRENCY, async (revision) => {
-        const number = String(revision.revision ?? revision.number);
+        const number = safePathSegment(revision.revision ?? revision.number, "playlist revision");
         await json(`playlists/${id}/revisions/${number}.json`, await api.get(`/api/playlists/${id}/revisions/${number}`));
       });
       return revisions.length + 2;
@@ -311,7 +351,8 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
     await json("applications.json", applications);
     await json("triggers.json", asArray(asRecord(await api.get("/api/triggers")).items).map(stripSecrets));
     for (const application of applications) {
-      const id = encodeURIComponent(String(application.id));
+      const appId = safePathSegment(application.id, "application id");
+      const id = encodeURIComponent(appId);
       const kvPath = `/api/applications/${id}/kv`;
       const entries = asArray(await requiredList(kvPath));
       // The list holds metadata only. Preserve the binary-safe value and its
@@ -337,10 +378,11 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
   });
 
   await section("event log", async () => {
-    const target = path.join(root, "log/events.jsonl");
+    const target = resolveExportPath(root, "log/events.jsonl");
     await mkdir(path.dirname(target), { recursive: true });
-    const temp = `${target}.part`;
-    const handle = await open(temp, "w", 0o600);
+    const temp = `${target}.${randomBytes(8).toString("hex")}.part`;
+    const handle = await open(temp, "wx", 0o600);
+    let closed = false;
     try {
       if (options.since === undefined) {
         let after: string | undefined;
@@ -374,10 +416,14 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
         if (kept.length > 0) await handle.write(`${kept.reverse().map((item) => JSON.stringify(item)).join("\n")}\n`);
       }
       await handle.sync();
-    } finally {
       await handle.close();
+      closed = true;
+      await rename(temp, target);
+    } catch (error) {
+      if (!closed) await handle.close().catch(() => undefined);
+      await rm(temp, { force: true }).catch(() => undefined);
+      throw error;
     }
-    await rename(temp, target);
     written.add("log/events.jsonl");
     return 1;
   });
@@ -385,10 +431,11 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
   // The audit log: every configuration change with its before and after, and the
   // chain head, so the copy carries its own anchor (audit verify --anchor).
   await section("audit log", async () => {
-    const target = path.join(root, "log/audit.jsonl");
+    const target = resolveExportPath(root, "log/audit.jsonl");
     await mkdir(path.dirname(target), { recursive: true });
-    const temp = `${target}.part`;
-    const handle = await open(temp, "w", 0o600);
+    const temp = `${target}.${randomBytes(8).toString("hex")}.part`;
+    const handle = await open(temp, "wx", 0o600);
+    let closed = false;
     try {
       // The head first: entries chained after it are newer than the anchor.
       const head = asRecord(await api.get("/api/audit/head"));
@@ -407,19 +454,29 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
       if (kept.length > 0) await handle.write(`${kept.reverse().map((item) => JSON.stringify(item)).join("\n")}\n`);
       await handle.sync();
       await json("log/audit-head.json", head);
-    } finally {
       await handle.close();
+      closed = true;
+      await rename(temp, target);
+    } catch (error) {
+      if (!closed) await handle.close().catch(() => undefined);
+      await rm(temp, { force: true }).catch(() => undefined);
+      throw error;
     }
-    await rename(temp, target);
     written.add("log/audit.jsonl");
     return 2;
   });
 
   const csv = async (relative: string, pathName: string, query: Record<string, string | undefined>): Promise<void> => {
-    const target = path.join(root, relative);
+    const target = resolveExportPath(root, relative);
     await mkdir(path.dirname(target), { recursive: true });
-    await api.file(pathName, { ...query, format: "csv" }, `${target}.part`, "text/csv");
-    await rename(`${target}.part`, target);
+    const temp = `${target}.${randomBytes(8).toString("hex")}.part`;
+    try {
+      await api.file(pathName, { ...query, format: "csv" }, temp, "text/csv");
+      await rename(temp, target);
+    } catch (error) {
+      await rm(temp, { force: true }).catch(() => undefined);
+      throw error;
+    }
     written.add(relative);
   };
   const today = dayOf(options.now);
@@ -448,11 +505,14 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
     for (let start = Date.parse(`${since}T00:00:00Z`); start < options.now.getTime(); start += PLAYS_WINDOW_DAYS * DAY_MS) {
       const end = Math.min(start + PLAYS_WINDOW_DAYS * DAY_MS, options.now.getTime() - 5_000);
       if (end <= start) break;
-      const piece = `${playsTarget}.window`;
-      await api.file("/api/playback/plays", { from: new Date(start).toISOString(), to: new Date(end).toISOString(), format: "csv" }, piece, "text/csv");
-      await appendCsv(playsTarget, piece, first);
-      first = false;
-      await rm(piece, { force: true });
+      const piece = `${playsTarget}.${randomBytes(8).toString("hex")}.window`;
+      try {
+        await api.file("/api/playback/plays", { from: new Date(start).toISOString(), to: new Date(end).toISOString(), format: "csv" }, piece, "text/csv");
+        await appendCsv(playsTarget, piece, first);
+        first = false;
+      } finally {
+        await rm(piece, { force: true });
+      }
     }
     written.add("data/plays.csv");
     return 3;
@@ -464,16 +524,17 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
     const manifest: Array<Record<string, unknown>> = [];
     let files = 0;
     for (const item of items) {
-      const id = String(item.id);
+      const id = safePathSegment(item.id, "media id");
       const extension = EXTENSIONS[String(item.content_type ?? "").toLowerCase()] ?? "bin";
       const relative = `media/files/${id}.${extension}`;
+      const target = resolveExportPath(root, relative);
       const entry: Record<string, unknown> = {
         id, filename: item.source_filename ?? item.filename, content_type: item.content_type, primitive: item.primitive, bytes: item.bytes, sha256: item.sha256,
         folder_id: item.folder_id ?? null, tags: item.tags ?? [], created_at: item.created_at, path: options.media ? relative : null,
       };
       if (options.media) {
         try {
-          const state = await mediaFile(api, `/api/media/${id}/content`, path.join(root, relative), Number(item.bytes), String(item.sha256));
+          const state = await mediaFile(api, `/api/media/${id}/content`, target, Number(item.bytes), String(item.sha256));
           result.media[state] += 1;
           entry.status = "complete";
           written.add(relative);

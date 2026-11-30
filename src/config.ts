@@ -126,13 +126,16 @@ import { isResourceID } from "./generated/resource-ids.js";
     export const DEFAULT_API_URL = "https://api.screenrig.ai";
     export const LOCAL_DEV_API_URL = "http://api.screenrig.localhost:18880";
 
-    export interface ConfigFs {
+    export interface DirLockFs {
       mkdir: typeof mkdir;
       open: typeof open;
       rename: typeof rename;
       rm: typeof rm;
-      chmod: typeof chmod;
       stat: typeof stat;
+    }
+
+    export interface ConfigFs extends DirLockFs {
+      chmod: typeof chmod;
       homedir: () => string;
       settings: HostSettings;
       logger?: OperationLogger;
@@ -336,7 +339,7 @@ import { isResourceID } from "./generated/resource-ids.js";
       }
     }
 
-    async function readLockOwner(lockPath: string, fsLike: ConfigFs): Promise<LockOwner | undefined> {
+    async function readLockOwner(lockPath: string, fsLike: DirLockFs): Promise<LockOwner | undefined> {
       let handle;
       try {
         handle = await fsLike.open(path.join(lockPath, LOCK_OWNER_FILE), "r");
@@ -354,12 +357,89 @@ import { isResourceID } from "./generated/resource-ids.js";
       }
     }
 
-    async function writeLockOwner(lockPath: string, owner: LockOwner, fsLike: ConfigFs): Promise<void> {
+    async function writeLockOwner(lockPath: string, owner: LockOwner, fsLike: DirLockFs): Promise<void> {
       const handle = await fsLike.open(path.join(lockPath, LOCK_OWNER_FILE), "wx", 0o600);
       try {
         await handle.writeFile(JSON.stringify(owner), "utf8");
       } finally {
         await handle.close();
+      }
+    }
+
+    /**
+     * Reclaim a dead or stale directory lock under a side `.reclaim` lock,
+     * re-verifying inside the side lock so two racers cannot evict a freshly
+     * acquired live lock.
+     */
+    export async function reclaimDirectoryLock(
+      lockPath: string,
+      fsLike: DirLockFs,
+      options: {
+        now: () => number;
+        staleMs: number;
+        isAlive: (pid: number) => boolean;
+        verify: () => Promise<boolean>;
+      },
+    ): Promise<boolean> {
+      const reclaimLockPath = `${lockPath}.reclaim`;
+      const reclaimNonce = randomBytes(16).toString("hex");
+      let acquiredReclaim = false;
+      try {
+        await fsLike.mkdir(reclaimLockPath, { mode: 0o700 });
+        acquiredReclaim = true;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+          throw err;
+        }
+        const reclaimOwner = await readLockOwner(reclaimLockPath, fsLike);
+        if (reclaimOwner) {
+          if (!options.isAlive(reclaimOwner.pid)) {
+            const abandonedReclaim = `${reclaimLockPath}.stale.${randomBytes(8).toString("hex")}`;
+            await fsLike.rename(reclaimLockPath, abandonedReclaim).catch(() => undefined);
+            await fsLike.rm(abandonedReclaim, { recursive: true, force: true }).catch(() => undefined);
+          }
+        } else {
+          const reclaimInfo = await fsLike.stat(reclaimLockPath).catch(() => undefined);
+          if (reclaimInfo && options.now() - reclaimInfo.mtimeMs > options.staleMs) {
+            const abandonedReclaim = `${reclaimLockPath}.stale.${randomBytes(8).toString("hex")}`;
+            await fsLike.rename(reclaimLockPath, abandonedReclaim).catch(() => undefined);
+            await fsLike.rm(abandonedReclaim, { recursive: true, force: true }).catch(() => undefined);
+          }
+        }
+        return false;
+      }
+
+      try {
+        try {
+          await writeLockOwner(reclaimLockPath, { pid: process.pid, nonce: reclaimNonce, acquired_at: options.now() }, fsLike);
+        } catch (writeErr) {
+          if ((writeErr as NodeJS.ErrnoException).code === "ENOENT") {
+            return false;
+          }
+          throw writeErr;
+        }
+        if (!(await options.verify())) {
+          return false;
+        }
+        const abandoned = `${lockPath}.stale.${randomBytes(8).toString("hex")}`;
+        try {
+          await fsLike.rename(lockPath, abandoned);
+          await fsLike.rm(abandoned, { recursive: true, force: true });
+          return true;
+        } catch (reclaimError) {
+          const code = (reclaimError as NodeJS.ErrnoException).code;
+          if (code !== "ENOENT" && code !== "EEXIST" && code !== "ENOTEMPTY") {
+            throw reclaimError;
+          }
+          return false;
+        }
+      } finally {
+        if (acquiredReclaim) {
+          const current = await readLockOwner(reclaimLockPath, fsLike);
+          if (!current || current.nonce === reclaimNonce) {
+            await fsLike.rm(reclaimLockPath, { recursive: true, force: true }).catch(() => undefined);
+          }
+        }
       }
     }
 
@@ -386,18 +466,6 @@ import { isResourceID } from "./generated/resource-ids.js";
 
       const isAlive = options.isAlive ?? processAlive;
       const nonce = randomBytes(16).toString("hex");
-      const reclaim = async () => {
-        const abandoned = `${lockPath}.stale.${process.pid}.${options.now()}`;
-        try {
-          await fsLike.rename(lockPath, abandoned);
-          await fsLike.rm(abandoned, { recursive: true, force: true });
-        } catch (reclaimError) {
-          const code = (reclaimError as NodeJS.ErrnoException).code;
-          if (code !== "ENOENT" && code !== "EEXIST" && code !== "ENOTEMPTY") {
-            throw reclaimError;
-          }
-        }
-      };
 
       while (true) {
         try {
@@ -411,8 +479,19 @@ import { isResourceID } from "./generated/resource-ids.js";
           const owner = await readLockOwner(lockPath, fsLike);
           if (owner) {
             if (!isAlive(owner.pid)) {
-              await reclaim();
-              continue;
+              const expectedNonce = owner.nonce;
+              const reclaimed = await reclaimDirectoryLock(lockPath, fsLike, {
+                now: options.now,
+                staleMs,
+                isAlive,
+                verify: async () => {
+                  const current = await readLockOwner(lockPath, fsLike);
+                  return current !== undefined && current.nonce === expectedNonce && !isAlive(current.pid);
+                },
+              });
+              if (reclaimed) {
+                continue;
+              }
             }
             // Never displace a live process: it may still rotate and save the
             // shared refresh token. A timeout belongs to the waiter alone.
@@ -422,8 +501,25 @@ import { isResourceID } from "./generated/resource-ids.js";
             try {
               const info = await fsLike.stat(lockPath);
               if (options.now() - info.mtimeMs > staleMs) {
-                await reclaim();
-                continue;
+                const reclaimed = await reclaimDirectoryLock(lockPath, fsLike, {
+                  now: options.now,
+                  staleMs,
+                  isAlive,
+                  verify: async () => {
+                    if (await readLockOwner(lockPath, fsLike)) {
+                      return false;
+                    }
+                    const current = await fsLike.stat(lockPath).catch(() => undefined);
+                    return current !== undefined
+                      && current.mtimeMs === info.mtimeMs
+                      && current.ino === info.ino
+                      && (info.birthtimeMs === undefined || current.birthtimeMs === info.birthtimeMs)
+                      && options.now() - current.mtimeMs > staleMs;
+                  },
+                });
+                if (reclaimed) {
+                  continue;
+                }
               }
             } catch (statError) {
               if ((statError as NodeJS.ErrnoException).code !== "ENOENT") {
