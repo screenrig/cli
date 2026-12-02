@@ -1,4 +1,4 @@
-import type { EnrollmentIntent } from "./adapters/protocol.js";
+import type { DataRegion, EnrollmentIntent } from "./adapters/protocol.js";
 import {
   preserveLogSocket,
   readConfigFile,
@@ -36,6 +36,7 @@ export interface EnrollmentState {
   agentidClaim?: string;
   projectName?: string;
   organization?: string;
+  dataRegion?: DataRegion;
   /** Enrollment purpose, fixed for the lifetime of one pending enrollment. */
   intent?: EnrollmentIntent;
   /** Website setup code (upper-case XXXX-XXXX), fixed for the lifetime of one pending enrollment. */
@@ -64,6 +65,8 @@ export async function ensureCredential(options: {
   enrollmentAgentIdClaim?: string;
   /** Organization name fixed for the lifetime of one pending enrollment. */
   enrollmentOrganization?: string;
+  /** Data region of the organization this enrollment creates; fixed with the organization for a pending enrollment. */
+  enrollmentDataRegion?: DataRegion;
   /**
    * Enrollment purpose for a new enrollment; a pending enrollment keeps the
    * intent it was created with, and a changed one is rejected rather than
@@ -135,6 +138,9 @@ export async function ensureCredential(options: {
       if (existingEnrollment && options.enrollmentOrganization !== undefined && existingEnrollment.organization !== options.enrollmentOrganization) {
         throw configError("Pending enrollment is bound to a different organization. Resume without changing --organization.");
       }
+      if (existingEnrollment && options.enrollmentDataRegion !== undefined && existingEnrollment.data_region !== options.enrollmentDataRegion) {
+        throw configError("Pending enrollment is bound to a different data region. Resume without changing --data-region, or discard it with agent enroll --force.");
+      }
       if ((email === undefined) === (agentidClaim === undefined)) {
         throw configError("Enrollment requires exactly one of --email ADDRESS or --agentid-claim CODE. Run screenrig agent enroll --email ADDRESS --organization NAME or screenrig agent enroll --agentid-claim CODE --organization NAME.");
       }
@@ -142,6 +148,7 @@ export async function ensureCredential(options: {
       const setupCode = existingEnrollment?.setup_code ?? options.enrollmentSetupCode;
       const projectName = existingEnrollment?.project_name;
       const organization = existingEnrollment ? existingEnrollment.organization : options.enrollmentOrganization;
+      const dataRegion = existingEnrollment ? existingEnrollment.data_region : options.enrollmentDataRegion;
       // Only the oauth format is issued: a pending enrollment that did not ask for it starts again under a new key.
       const enrollment = {
         ...(existingEnrollment?.credential_format === "oauth" ? existingEnrollment : {
@@ -153,6 +160,7 @@ export async function ensureCredential(options: {
         ...(agentidClaim !== undefined ? { agentid_claim: agentidClaim } : {}),
         ...(projectName !== undefined ? { project_name: projectName } : {}),
         ...(organization !== undefined ? { organization } : {}),
+        ...(dataRegion !== undefined ? { data_region: dataRegion } : {}),
         ...(intent ? { intent } : {}),
         ...(setupCode !== undefined ? { setup_code: setupCode } : {}),
       };
@@ -177,6 +185,7 @@ export async function ensureCredential(options: {
         ...(enrollment.agentid_claim !== undefined ? { agentidClaim: enrollment.agentid_claim } : {}),
         ...(enrollment.project_name !== undefined ? { projectName: enrollment.project_name } : {}),
         ...(enrollment.organization !== undefined ? { organization: enrollment.organization } : {}),
+        ...(enrollment.data_region !== undefined ? { dataRegion: enrollment.data_region } : {}),
         ...(enrollment.intent ? { intent: enrollment.intent } : {}),
         ...(enrollment.setup_code !== undefined ? { setupCode: enrollment.setup_code } : {}),
         credentialFormat: enrollment.credential_format,

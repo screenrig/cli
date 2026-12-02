@@ -1,8 +1,8 @@
 import type { CommandActionBinder } from "./types.js";
 import { handleProjectToken, handleProjectShow, handleProjectCapabilities, handleProjectRename, handleProjectList, handleProjectCreate, handleProjectUse, handleProjectMoves, handleProjectMove, handleProjectDeletionPreview, handleProjectDelete, handleProjectUptime, handleProjectHealthTrend, handleProjectExport } from "../handlers/project.js";
 import { type Command, Option } from "commander";
-import { addCommandNotes } from "./notes.js";
-import { positiveInteger, projectSubset, reportFormatOption, reportOutputOption } from "./options.js";
+import { addCommandNotes, requireOptionGroup } from "./notes.js";
+import { dataRegionOption, positiveInteger, projectSubset, reportFormatOption, reportOutputOption } from "./options.js";
 import { LIMITS_HELP } from "../help-text.js";
 import { playsInstantOption } from "../playback-export.js";
 import { subcommand } from "./subcommand.js";
@@ -18,7 +18,9 @@ export function registerProjectCommands(root: Command, bind: CommandActionBinder
     .argument("<NAME>", "Project name, unique within its organization")
     .addOption(new Option("--organization-id <ID>", "Create in an organization you administer").conflicts("organization"))
     .option("--organization <NAME>", "Use an accessible organization by name, or create one when you hold no free organization")
+    .addOption(dataRegionOption())
     .action(bind(handleProjectCreate));
+  requireOptionGroup(create, "atMostOne", ["--organization-id", "--data-region"]);
   addContextOptions(create, "project");
   project.command("use").description("Select an accessible project as the last-used project")
     .argument("<ID>", "Project ID from project list").action(bind(handleProjectUse));

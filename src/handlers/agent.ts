@@ -2,7 +2,7 @@
 import { isResourceID } from "../generated/resource-ids.js";
 import { cacheProjectContexts, contextFromProject, projectName as validateDisplayName, setResultContext } from "../project-context.js";
 import { projectConfigFor, withProjectConfig, assertProjectCredential } from "../project-state.js";
-import { type Project, type Agent, type AgentDisconnectRequest, type CLIEnrollmentOAuth, type CLIEnrollmentRequest, type EnrollmentIntent } from "../adapters/protocol.js";
+import { type Project, type Agent, type AgentDisconnectRequest, type CLIEnrollmentOAuth, type CLIEnrollmentRequest, type DataRegion, type EnrollmentIntent } from "../adapters/protocol.js";
 import { flagBool, flagString, type ParsedArgs } from "../command-input.js";
 import { requireToken } from "../client.js";
 import { preserveLogSocket, resolveConfig, isRetiredCredential, readConfigFile, sameCredential, withConfigLock, writeConfigAtomic, type ScreenRigConfig } from "../config.js";
@@ -688,11 +688,13 @@ export async function enrollForCommand(
     const organizationFlag = flagString(args.flags, "organization");
     const organization = organizationFlag !== undefined ? validateDisplayName(organizationFlag, "Organization name") : resolved.enrollment?.organization;
     if (!resolved.token && !resolved.enrollment && !organization) throw usageError("agent enroll requires --organization NAME.");
+    const dataRegion = flagString(args.flags, "data-region") as DataRegion | undefined;
     return await ensureCredential({
       resolved,
       ...(email !== undefined ? { enrollmentEmail: email } : {}),
       ...(claim !== undefined ? { enrollmentAgentIdClaim: claim } : {}),
       ...(organization !== undefined ? { enrollmentOrganization: organization } : {}),
+      ...(dataRegion !== undefined ? { enrollmentDataRegion: dataRegion } : {}),
       ...(options.intent ? { enrollmentIntent: options.intent } : {}),
       ...(options.setupCode !== undefined ? { enrollmentSetupCode: options.setupCode } : {}),
       runtime: {
@@ -710,6 +712,7 @@ export async function enrollForCommand(
           ...(state.agentidClaim !== undefined ? { agentid_claim: state.agentidClaim } : {}),
           ...(state.projectName !== undefined ? { project_name: state.projectName } : {}),
           ...(state.organization !== undefined ? { organization: state.organization } : {}),
+          ...(state.dataRegion !== undefined ? { data_region: state.dataRegion } : {}),
           ...(state.intent ? { intent: state.intent } : {}),
           ...(state.setupCode !== undefined ? { setup_code: state.setupCode } : {}),
           ...(options.name ? { name: options.name } : {}),

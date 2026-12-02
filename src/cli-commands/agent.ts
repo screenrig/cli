@@ -3,6 +3,7 @@ import { handleAgentEnroll, handleAgentStatus, handleAgentDisconnect, handleAgen
 import { type Command, Option } from "commander";
 import { addCommandNotes, requireOptionGroup } from "./notes.js";
 import { ACCESS_LEVELS } from "../oauth.js";
+import { dataRegionOption } from "./options.js";
 
 export function registerAgentCommands(root: Command, bind: CommandActionBinder): void {
   const login = root.command("login").description("Sign this installation in with a person's approval in the dashboard")
@@ -28,6 +29,7 @@ export function registerAgentCommands(root: Command, bind: CommandActionBinder):
     .option("--email <ADDRESS>", "Set the project contact email")
     .option("--agentid-claim <CODE>", "Redeem an AgentID sign-in claim code instead of a contact email")
     .option("--organization <NAME>", "Create the organization containing Screens")
+    .addOption(dataRegionOption())
     .addOption(new Option("--intent <INTENT>", "Choose the project's purpose: signage (default) or advertising").choices(["signage", "advertising"]))
     .option("--setup-code <CODE>", "Link the new project to the website visit that showed this setup code, such as K7QX-2MPD")
     .option("--name <NAME>", "Set this agent installation name")

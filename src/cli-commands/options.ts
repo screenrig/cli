@@ -4,6 +4,14 @@ import { quotedRevision } from "../if-match.js";
 import { usageError } from "../problems.js";
 import { screenTag, screenTagList } from "../screen-fleet.js";
 import { decisionNote, reviewNote } from "../reviews.js";
+import type { DataRegion } from "../adapters/protocol.js";
+
+const DATA_REGIONS: DataRegion[] = ["us", "ca", "eu", "apac"];
+
+/** --data-region for the commands that create an organization; sent only when given. */
+export function dataRegionOption(): Option {
+  return new Option("--data-region <REGION>", "Data region of the new organization: us, ca, eu or apac (default: the region of the organization you already work in, else us)").choices(DATA_REGIONS);
+}
 
 export function nonnegativeInteger(name: string): (value: string) => string {
   return (value) => {

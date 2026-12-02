@@ -576,6 +576,70 @@ test("agent enroll --force replaces a pending enrollment's setup code instead of
   }
 });
 
+test("agent enroll sends data_region only when --data-region is given and refuses an unknown region before the network", async () => {
+  for (const region of ["us", "ca", "eu", "apac"]) {
+    const transport = memoryBackend();
+    const result = await withRuntime([...ENROLL_BY_EMAIL, "--data-region", region], transport);
+    assert.equal(result.code, ExitCode.Success, result.stdout);
+    assert.equal((transport.calls.find((call) => call.path === "/api/enrollments")?.body as { data_region?: string }).data_region, region);
+    await rm(result.configDir, { recursive: true, force: true });
+  }
+  const plain = memoryBackend();
+  const sent = await withRuntime(ENROLL_BY_EMAIL, plain);
+  assert.equal("data_region" in (plain.calls.find((call) => call.path === "/api/enrollments")?.body as object), false);
+  await rm(sent.configDir, { recursive: true, force: true });
+  const unknown = memoryBackend();
+  const refused = await withRuntime([...ENROLL_BY_EMAIL, "--data-region", "mars"], unknown);
+  assert.equal(refused.code, ExitCode.Usage, refused.stdout);
+  assert.equal(unknown.calls.length, 0);
+  await rm(refused.configDir, { recursive: true, force: true });
+});
+
+test("an interrupted enrollment replays its data region; a pending one refuses a changed or added region and --force replaces it", async () => {
+  for (const resume of [["--json", "agent", "enroll"], [...ENROLL_BY_EMAIL, "--data-region", "eu"]]) {
+    const configDir = await testTemp("enroll-data-region-replay-");
+    const fsLike = { mkdir, open, rename, rm, chmod, stat, homedir: () => configDir, settings: { XDG_CONFIG_HOME: configDir } };
+    const configPath = path.join(configDir, "screenrig", "config.json");
+    const transport = backendLosingFirstEnrollment();
+    try {
+      const failed = await withRuntime([...ENROLL_BY_EMAIL, "--data-region", "eu"], transport, { fs: fsLike });
+      assert.equal(failed.code, ExitCode.Network, failed.stdout);
+      assert.equal((await readConfigFile(configPath, fsLike))?.enrollment?.data_region, "eu");
+      const resumed = await withRuntime(resume, transport, { fs: fsLike });
+      assert.equal(resumed.code, ExitCode.Success, `${resume.join(" ")}: ${resumed.stdout}`);
+      const sent = transport.calls.filter((call) => call.path === "/api/enrollments");
+      assert.equal(sent.length, 2);
+      assert.equal(sent[1]?.headers?.["idempotency-key"], sent[0]?.headers?.["idempotency-key"]);
+      assert.deepEqual(sent[1]?.body, sent[0]?.body);
+      assert.equal((sent[1]?.body as { data_region?: string }).data_region, "eu");
+      assert.equal((await readConfigFile(configPath, fsLike))?.enrollment, undefined);
+    } finally {
+      await rm(configDir, { recursive: true, force: true });
+    }
+  }
+  for (const [started, supplied] of [[["--data-region", "eu"], "apac"], [[], "eu"]] as const) {
+    const configDir = await testTemp("enroll-data-region-refused-");
+    const fsLike = { mkdir, open, rename, rm, chmod, stat, homedir: () => configDir, settings: { XDG_CONFIG_HOME: configDir } };
+    const configPath = path.join(configDir, "screenrig", "config.json");
+    const transport = backendLosingFirstEnrollment();
+    try {
+      assert.equal((await withRuntime([...ENROLL_BY_EMAIL, ...started], transport, { fs: fsLike })).code, ExitCode.Network);
+      const pending = (await readConfigFile(configPath, fsLike))?.enrollment;
+      const sentBefore = transport.calls.length;
+      const refused = await withRuntime([...ENROLL_BY_EMAIL, "--data-region", supplied], transport, { fs: fsLike });
+      assert.equal(refused.code, ExitCode.Config, refused.stdout);
+      assert.match((JSON.parse(refused.stdout) as { error: { detail: string } }).error.detail, /different data region.*agent enroll --force/);
+      assert.equal(transport.calls.length, sentBefore);
+      assert.deepEqual((await readConfigFile(configPath, fsLike))?.enrollment, pending);
+      const forced = await withRuntime(["--json", "agent", "enroll", "--force", "--email", "owner@example.com", "--organization", "Example organization", "--data-region", supplied], transport, { fs: fsLike });
+      assert.equal(forced.code, ExitCode.Success, forced.stdout);
+      assert.equal((transport.calls.filter((call) => call.path === "/api/enrollments").at(-1)?.body as { data_region?: string }).data_region, supplied);
+    } finally {
+      await rm(configDir, { recursive: true, force: true });
+    }
+  }
+});
+
 test("agent enroll names the organization independently of its agent and reports the member invitation safely", async () => {
   const transport = memoryBackend();
   const result = await withRuntime(["--json", "agent", "enroll", "--email", " Owner@example.com ", "--organization", "Office Screens", "--name", "Office Codex"], transport);

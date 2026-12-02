@@ -5,7 +5,7 @@ import { contextBody, contextSectionLines, CREATE_CONTEXT_FLAGS, liftContextWarn
 import { cacheProjectContexts, contextFromProject, projectName as validateDisplayName, validateProjectContext } from "../project-context.js";
 import { open } from "node:fs/promises";
 import path from "node:path";
-import { type Project, type ProjectCreate, type CreatedProject } from "../adapters/protocol.js";
+import { type DataRegion, type Project, type ProjectCreate, type CreatedProject } from "../adapters/protocol.js";
 import { flagBool, flagNumber, flagString, type ParsedArgs } from "../command-input.js";
 import { headerValue } from "../headers.js";
 import { requireToken } from "../client.js";
@@ -100,13 +100,15 @@ export async function projectCreate(args: ParsedArgs, runtime: CliRuntime, resol
   const organizationId = flagString(args.flags, "organization-id");
   const organizationName = flagString(args.flags, "organization");
   if (organizationId && organizationName) throw usageError("Use one of --organization-id or --organization.");
+  const dataRegion = flagString(args.flags, "data-region") as DataRegion | undefined;
   const identity = await identityForCommand(runtime, resolved);
   const claims = accessClaims(identity.identityToken);
   const projects = claims?.projects ? Object.keys(claims.projects) : claims?.prj ? [claims.prj] : [];
   if (projects.length >= 64) throw configError("The current token already carries 64 projects. Narrow its subset with project token --projects ID,ID before creating another project.");
   const client = clientFor(runtime, args, identity.apiUrl, identity.identityToken);
   const body: ProjectCreate = { name, ...contextBody(await readContextText(args, runtime, CREATE_CONTEXT_FLAGS, true)), ...(organizationId ? { organization_id: organizationId } : {}),
-    ...(organizationName !== undefined ? { organization_name: validateDisplayName(organizationName, "Organization name") } : {}) };
+    ...(organizationName !== undefined ? { organization_name: validateDisplayName(organizationName, "Organization name") } : {}),
+    ...(dataRegion !== undefined ? { data_region: dataRegion } : {}) };
   const response = await client.call({ method: "POST", path: "/api/projects", body, idempotent: true });
   if (!(headerValue(response.headers, "cache-control") ?? "").split(",").map(value => value.trim().toLowerCase()).includes("no-store")) {
     throw configError("The project create response did not prohibit storage.");

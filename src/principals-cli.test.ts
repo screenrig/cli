@@ -88,15 +88,16 @@ test("organization administration uses explicit IDs and preserves concurrent pro
   const id = context(A, "Screens").organization.id;
   f.transport.on("GET", "/api/organizations", req => {
     assert.equal(req.headers?.authorization, "Bearer " + IDENTITY);
-    return { status: 200, headers: {}, body: { organizations: [{ id, name: "Acme", admin: true, free: true, plan_required: false, library_project_id: B, revision: 1 }, { id: "org_BBBBBBBBBBBBBBBBBBBBBBBB", name: "Acme", admin: false, revision: 1 }], new_organization_allowed: false } };
+    return { status: 200, headers: {}, body: { organizations: [{ id, name: "Acme", data_region: "ca", admin: true, free: true, plan_required: false, library_project_id: B, revision: 1 }, { id: "org_BBBBBBBBBBBBBBBBBBBBBBBB", name: "Acme", data_region: "eu", admin: false, revision: 1 }], new_organization_allowed: false } };
   });
   const listed = await f.invoke("organization", "list");
   assert.equal(listed.result.data.organizations.length, 2);
   assert.equal(listed.result.data.organizations[0].free, true);
   assert.equal(listed.result.data.organizations[0].library_project_id, B);
+  assert.deepEqual(listed.result.data.organizations.map((org: { data_region: string }) => org.data_region), ["ca", "eu"]);
   const human = await f.invoke("--human", "organization", "list");
-  assert.match(human.out, new RegExp(`Acme: ${id} \\(admin, free, Library ${B}\\)`));
-  assert.match(human.out, /^Acme: org_BBBBBBBBBBBBBBBBBBBBBBBB$/m);
+  assert.match(human.out, new RegExp(`Acme: ${id} \\(region ca, admin, free, Library ${B}\\)`));
+  assert.match(human.out, /^Acme: org_BBBBBBBBBBBBBBBBBBBBBBBB \(region eu\)$/m);
   assert.equal(listed.result.data.new_organization_allowed, false);
   assert.equal((await f.saved())?.project_id, A);
   f.transport.on("PATCH", `/api/organizations/${id}`, async req => {
@@ -338,6 +339,35 @@ test("identity without a current project lets the server place the project and p
   assert.deepEqual(bodies, [{ name: "Menu", context: "Test context.", organization_name: "Second" }, { name: "Menu", context: "Test context.", organization_name: "Third" }, { name: "Menu", context: "Test context." }]);
   assert.equal(placed.result.data.organization.name, "Acme");
   assert.equal((await f.saved())?.project_id, C);
+});
+
+test("project create sends data_region only when the flag is given and refuses it with --organization-id", async t => {
+  const f = await fixture(t, initial());
+  f.renews({ [[A, C].join(" ")]: subset(A, C) });
+  const bodies: unknown[] = [];
+  f.transport.on("POST", "/api/projects", req => {
+    bodies.push(req.body);
+    return { status: 201, headers: { "cache-control": "no-store" }, body: context(C, "Menu") };
+  });
+  const created = await f.invoke("project", "create", "--context", "Test context.", "Menu", "--organization", "Berlin office", "--data-region", "eu");
+  assert.equal(created.code, 0, created.out);
+  assert.deepEqual(bodies, [{ name: "Menu", context: "Test context.", organization_name: "Berlin office", data_region: "eu" }]);
+
+  const conflicting = await f.invoke("project", "create", "--context", "Test context.", "Menu", "--organization-id", "org_AAAAAAAAAAAAAAAAAAAAAAAA", "--data-region", "eu");
+  assert.equal(conflicting.result.error.code, "usage_error");
+  assert.match(conflicting.result.error.detail, /--organization-id or --data-region/);
+  const unknown = await f.invoke("project", "create", "--context", "Test context.", "Menu", "--data-region", "mars");
+  assert.equal(unknown.result.error.code, "usage_error");
+  assert.equal(bodies.length, 1);
+});
+
+test("a project move refused for another data region prints the backend's problem", async t => {
+  const f = await fixture(t, initial());
+  f.transport.on("POST", "/api/project/move", () => ({ status: 409, headers: { "content-type": "application/problem+json" },
+    body: { status: 409, code: "data_region_mismatch", title: "Data region mismatch", detail: "The destination organization keeps its content in another data region." } }));
+  const refused = await f.invoke("project", "move", "--organization-id", "org_BBBBBBBBBBBBBBBBBBBBBBBB");
+  assert.equal(refused.result.error.code, "data_region_mismatch");
+  assert.match(refused.result.error.detail, /another data region/);
 });
 
 test("project deletion sends only exact confirmation and never archives screens on refusal", async t => {

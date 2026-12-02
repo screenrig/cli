@@ -1,6 +1,9 @@
 /** Optional enrollment purpose. Omitted means signage, the existing default. */
 export type EnrollmentIntent = "advertising" | "signage";
 
+/** Where an organization keeps uploaded content; chosen when it is created and never changed. */
+export type DataRegion = "us" | "ca" | "eu" | "apac";
+
 /**
  * Temporary compile-time adapter for the generated `packages/protocol` API.
  *
@@ -202,6 +205,8 @@ export interface CLIEnrollmentRequest {
    * fails enrollment.
    */
   setup_code?: string;
+  /** The data region of the organization this enrollment creates; absent, the server chooses. */
+  data_region?: DataRegion;
   name?: string;
   agent_type?: string;
   platform?: string;
@@ -2784,10 +2789,10 @@ export interface ScreenExplainAt {
 }
 
 /** Backend-owned principals contracts mirrored from the reviewed snapshot. */
-export interface OrganizationSummary { id: string; name: string }
+export interface OrganizationSummary { id: string; name: string; data_region?: DataRegion }
 export interface ProjectContext { in_token?: boolean; organization: OrganizationSummary; project: Project; owner_user_id?: string }
 export interface ProjectContextList { projects: ProjectContext[] }
-export interface ProjectCreate { name: string; organization_id?: string; organization_name?: string; context?: string }
+export interface ProjectCreate { name: string; organization_id?: string; organization_name?: string; data_region?: DataRegion; context?: string }
 export type CreatedProject = ProjectContext;
 
 /** Reviews: playlist and screen changes proposed under Propose access, and ad creatives. */

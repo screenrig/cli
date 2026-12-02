@@ -47,6 +47,8 @@ import { isResourceID } from "./generated/resource-ids.js";
         /** Project name bound to this enrollment's idempotency key by an earlier CLI; read when resuming, no longer set. */
         project_name?: string;
         organization?: string;
+        /** Data region of the organization this enrollment creates, chosen once like the organization. */
+        data_region?: "us" | "ca" | "eu" | "apac";
         /**
          * Enrollment purpose chosen once. A resumed enrollment reuses it so the
          * same idempotency key cannot change intent into a conflicting request.
