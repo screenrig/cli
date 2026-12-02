@@ -125,7 +125,7 @@ paths:
     post:
       x-screenrig-access: write
       operationId: moveProjectAgent
-      description: Owner-authorized move transfers screen occupancy and new usage to the destination payer atomically; historical charges keep their payer. A destination already holding as many live projects as its plan allows is project_limit_reached, whose required_plan names the plan with room, absent at Enterprise.
+      description: Owner-authorized move transfers screen occupancy and new usage to the destination payer atomically; historical charges keep their payer. A destination already holding as many live projects as its plan allows is project_limit_reached, whose required_plan names the plan with room, absent at Enterprise. A destination whose data region is not the project's is data_region_mismatch, because a project's content stays in its region.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -199,7 +199,7 @@ paths:
     post:
       x-screenrig-access: write
       operationId: createAgentProject
-      description: Creates a named project owned by the verified responsible person. With no organization named, it goes to the person's verified-domain organization, else the current project's organization, else the organization the person used most recently among those they administer or hold as their free one, else a new organization. An organization name selects exactly one visible match, otherwise creates a new organization. A person holds one free Standard organization; a new organization beyond it is free_organization_limit, naming the one they hold. An organization holds at most as many live projects as its plan allows (Standard 1, Plus 3, Premium 10, Education 50, Enterprise 100, widened by its featuresets); one more is project_limit_reached, whose required_plan names the plan with room, absent at Enterprise (contact support). An exact idempotent retry redelivers its sealed membership credential for ten minutes. Enrollment is exempt from the limit. Under an agent access JWT (identity scope, access:manage, a grant with identity access Manage) no project token is delivered; the project joins the grant with Manage and every capability, and a refresh with its project_id returns a token for it.
+      description: Creates a named project owned by the verified responsible person. With no organization named, it goes to the person's verified-domain organization, else the current project's organization, else the organization the person used most recently among those they administer or hold as their free one, else a new organization. An organization name selects exactly one visible match, otherwise creates a new organization. A person holds one free Standard organization; a new organization beyond it is free_organization_limit, naming the one they hold. An organization holds at most as many live projects as its plan allows (Standard 1, Plus 3, Premium 10, Education 50, Enterprise 100, widened by its featuresets); one more is project_limit_reached, whose required_plan names the plan with room, absent at Enterprise (contact support). A new organization takes data_region, else the region of the organization the person already works in, else us; naming a data_region other than an existing organization's is 409 data_region_mismatch. An exact idempotent retry redelivers its sealed membership credential for ten minutes. Enrollment is exempt from the limit. Under an agent access JWT (identity scope, access:manage, a grant with identity access Manage) no project token is delivered; the project joins the grant with Manage and every capability, and a refresh with its project_id returns a token for it.
       security:
         - agentIdentityBearer: []
         - dashboardSession: []
@@ -22378,6 +22378,9 @@ paths:
               required: [name]
               properties:
                 name: {$ref: '#/components/schemas/ProjectName'}
+                data_region:
+                  $ref: '#/components/schemas/DataRegion'
+                  description: The customer organization's data region. Absent, the reseller organization's own.
       responses:
         '201':
           description: The new customer.
@@ -31144,6 +31147,9 @@ components:
           maxLength: 200
         organization_name:
           $ref: '#/components/schemas/ProjectName'
+        data_region:
+          $ref: '#/components/schemas/DataRegion'
+          description: The data region of the organization this creates. Absent, a new organization takes the region of the organization the creator already works in (the current project's, the one that verified their email domain, their default one), else us. Placing the project in an existing organization of another region is 409 data_region_mismatch; the same region, or none, is fine.
     CreatedProject:
       type: object
       additionalProperties: false
@@ -31224,6 +31230,7 @@ components:
       required:
         - id
         - name
+        - data_region
         - personal
         - revision
         - admin
@@ -31239,6 +31246,8 @@ components:
           type: string
         name:
           $ref: '#/components/schemas/ProjectName'
+        data_region:
+          $ref: '#/components/schemas/DataRegion'
         personal:
           $ref: '#/components/schemas/OrganizationPersonal'
         revision:
@@ -32268,6 +32277,7 @@ components:
       required:
         - id
         - name
+        - data_region
         - personal
       properties:
         id:
@@ -32276,8 +32286,15 @@ components:
           maxLength: 200
         name:
           $ref: '#/components/schemas/ProjectName'
+        data_region:
+          $ref: '#/components/schemas/DataRegion'
         personal:
           $ref: '#/components/schemas/OrganizationPersonal'
+    DataRegion:
+      type: string
+      enum: [us, ca, eu, apac]
+      description: >-
+        Where the objects an organization's projects upload (videos, images, web applications, key storage and the like) are stored: us (United States), ca (Canada), eu (Europe) or apac (Asia-Pacific). It is chosen when the organization is created, never changes, and is best effort: screenRIG is a global service, and delivery through the Cloudflare network may cache objects closer to the screen. Organizations from before regions are ca.
     SSOErrorCode:
       type: string
       enum: [no_email, email_unverified, domain_not_allowed, account_exists, managed_elsewhere, subject_mismatch, not_provisioned, sso_required, staff_account, expired, bad_state, interaction_required, provider_refused, provider_unavailable, provider_suspended, verification_failed, deactivated]
@@ -34318,6 +34335,9 @@ components:
         marketing_email:
           type: boolean
           description: The person chose to receive product news by email. Stored as consent with the person.
+        data_region:
+          $ref: '#/components/schemas/DataRegion'
+          description: The data region of the organization the signup creates. Absent, it takes the region of the organization the address's domain belongs to, else us.
         credential:
           oneOf:
             - $ref: '#/components/schemas/DashboardPasskeyProof'
@@ -34552,6 +34572,9 @@ components:
           description: Optional setup code the person copied from the website with the setup prompt (two groups of four letters and digits, case and hyphen ignored). It links the new project to that website visit; an unknown or expired code is ignored and never fails enrollment. It grants nothing.
         organization:
           $ref: '#/components/schemas/ProjectName'
+        data_region:
+          $ref: '#/components/schemas/DataRegion'
+          description: The data region of the organization enrollment creates. Absent, it takes the region of the organizations the address already reaches (the organization that verified its domain, the person's default one), else us.
     Project:
       type: object
       additionalProperties: false
@@ -43991,6 +44014,7 @@ components:
 x-problem-registry: ./problems.yaml
 x-problem-codes:
   - free_organization_limit
+  - data_region_mismatch
   - project_limit_reached
   - billed_by_reseller
   - reseller_conflict
