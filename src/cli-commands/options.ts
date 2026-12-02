@@ -10,7 +10,7 @@ const DATA_REGIONS: DataRegion[] = ["us", "ca", "eu", "apac"];
 
 /** --data-region for the commands that create an organization; sent only when given. */
 export function dataRegionOption(): Option {
-  return new Option("--data-region <REGION>", "Data region of the new organization: us, ca, eu or apac (default: the region of the organization you already work in, else us)").choices(DATA_REGIONS);
+  return new Option("--data-region <REGION>", "Data region of the new organization: us, ca, eu or apac (default: the region of the organization you already work in, else the region of the country the request comes from, else us)").choices(DATA_REGIONS);
 }
 
 export function nonnegativeInteger(name: string): (value: string) => string {
