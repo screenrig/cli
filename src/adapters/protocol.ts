@@ -98,6 +98,10 @@ export interface BillingUsageAllowance {
   api_events: string;
   /** Live agents the plan allows across the organization's projects (decimal string; "0" is no cap). Absent from a server that predates the limit. */
   agents?: string;
+  /** People the plan allows the organization: distinct project members and outstanding invitations (decimal string; "0" is no cap). Absent from a server that predates the limit. */
+  members?: string;
+  /** API keys the plan allows across the organization's projects (decimal string; "0" is no cap, "-1" none). Absent from a server that predates the limit. */
+  api_keys?: string;
   /** Agent requests an hour across the organization's projects (decimal string). */
   requests_per_hour: string;
   /** Agent requests a minute across the organization's projects (decimal string; "0" is no cap). Absent from a server that predates the limit. */

@@ -552,10 +552,13 @@ function planTitle(id: string): string {
 /**
  * Plan guidance. feature_not_in_plan is a 402 that only a larger plan lifts:
  * the feature belongs to the plan `required_plan` names, retrying is refused the same way, and the task goes on
- * without it. member_limit_reached and project_limit_reached that carry
+ * without it. member_limit_reached, agent_limit_exceeded,
+ * service_client_limit_reached and project_limit_reached that carry
  * `required_plan` also name the plan that has room. Server guidance is kept;
  * the plan is added to a hint that does not already name it.
  */
+const PLAN_LIMIT_CODES = new Set(["member_limit_reached", "agent_limit_exceeded", "service_client_limit_reached", "project_limit_reached"]);
+
 export function withPlanGuidance(problem: NormalizedProblem): NormalizedProblem {
   const plan = problem.required_plan ? planTitle(problem.required_plan) : undefined;
   let guided = problem;
@@ -571,7 +574,7 @@ export function withPlanGuidance(problem: NormalizedProblem): NormalizedProblem 
     }
     return guided;
   }
-  if ((problem.code === "member_limit_reached" || problem.code === "project_limit_reached") && plan && problem.hint && !problem.hint.includes(plan)) {
+  if (PLAN_LIMIT_CODES.has(problem.code) && plan && problem.hint && !problem.hint.includes(plan)) {
     return { ...problem, hint: `${problem.hint} The ${plan} plan raises this limit; tell the user if more is needed.` };
   }
   return guided;

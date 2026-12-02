@@ -11,7 +11,8 @@ import { clientFor, commandHandler, humanLines, jsonBody, requirePrivateNoStore,
 /**
  * What this organization's plan allows: stored bytes of the storage limit, the
  * agent requests an hour and a minute (`allowance.requests_per_hour`,
- * `requests_per_minute`) and its live agents (`allowance.agents`). Requests are
+ * `requests_per_minute`), its live agents (`allowance.agents`), people
+ * (`allowance.members`) and API keys (`allowance.api_keys`, "-1" none). Requests are
  * never charged, so there is no money or monthly meter here.
  */
 export const handleBillingUsage = commandHandler(async (args, runtime, resolved) => {
@@ -26,6 +27,8 @@ export const handleBillingUsage = commandHandler(async (args, runtime, resolved)
     requests_per_hour: text(body.allowance?.requests_per_hour),
     requests_per_minute: text(body.allowance?.requests_per_minute),
     agents: text(body.allowance?.agents),
+    members: text(body.allowance?.members),
+    api_keys: text(body.allowance?.api_keys),
   };
   const data = {
     stored_bytes: text(body.stored_bytes),
@@ -42,6 +45,8 @@ export const handleBillingUsage = commandHandler(async (args, runtime, resolved)
       ["agent_requests_per_hour", allowance.requests_per_hour],
       ["agent_requests_per_minute", allowance.requests_per_minute],
       ["live_agents", allowance.agents],
+      ["people", allowance.members],
+      ["api_keys", allowance.api_keys],
     ]),
   };
 });

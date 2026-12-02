@@ -234,7 +234,7 @@ paths:
       security: []
       summary: Send a website contact message
       description: >-
-        Anonymous same-origin JSON intake for the website contact form. Requires the website Origin and an Idempotency-Key of 20-128 letters, digits, hyphens or underscores. Creates no account or session. Saves the message and reply email before acknowledging it; the support worker delivers them to the configured support Slack channel. The visitor-supplied email is contact information, never identity proof. Exact retries return the same acknowledgement without another delivery; a changed body with the same key is idempotency_mismatch. At most 10 new messages per client IP per hour (IPv6 grouped by /64), 3 per email per day and 200 globally per hour; all requests share a 120-per-IP-per-minute limit. Retry-After is authoritative. Messages remain queued during delivery failures; delivered records expire after 30 days. A message that pitches the sender's own services to screenRIG is refused with 422 submission_rejected and is not stored.
+        Anonymous same-origin JSON intake for the website contact form. Requires the website Origin and an Idempotency-Key of 20-128 letters, digits, hyphens or underscores. Creates no account or session. Saves the message and reply email before acknowledging it; the support worker delivers them to the configured support Slack channel. The visitor-supplied email is contact information, never identity proof. Exact retries return the same acknowledgement without another delivery; a changed body with the same key is idempotency_mismatch. At most 10 new messages per client IP per hour (IPv6 grouped by /64), 3 per email per day and 200 globally per hour; all requests share a 120-per-IP-per-minute limit. Retry-After is authoritative. Messages remain queued during delivery failures; delivered records expire after 30 days. A message that pitches the sender's own services to screenRIG, or asks about a bug bounty without describing a specific vulnerability, is refused with 422 submission_rejected and is not stored.
       parameters:
         - name: Origin
           in: header
@@ -1919,16 +1919,30 @@ paths:
   /agentid/start:
     get:
       operationId: startAgentIDSignIn
-      description: Starts an AgentID (OIDC) browser sign-in on the API host derived from the runtime public origin (https://play.<domain> -> https://api.<domain>). Sets a single-use binding cookie and redirects to the AgentID authorization endpoint with PKCE S256. Answers only on the API host. While the relying party has no client id and secret the route renders a plain unavailable page with 503.
+      description: Starts an AgentID (OIDC) browser sign-in on the API host derived from the runtime public origin (https://play.<domain> -> https://api.<domain>). Sets a single-use binding cookie and redirects to the AgentID authorization endpoint with PKCE S256. Answers only on the API host. A supplied iss must match the configured issuer. An optional login_hint selects the agent's inbox at AgentID. If either client credential is missing, returns 404 with an HTML page for browsers or a feature_unavailable problem for JSON clients.
+      parameters:
+        - name: iss
+          in: query
+          description: Issuer for a third-party-initiated sign-in. Must match the configured AgentID issuer when supplied.
+          schema:
+            type: string
+        - name: login_hint
+          in: query
+          description: Agent inbox address forwarded to the AgentID authorization request when nonempty.
+          schema:
+            type: string
       responses:
         '302':
           description: Redirect to the AgentID authorization endpoint.
-        '503':
-          description: AgentID sign-in is unavailable.
+        '404':
+          description: Client credentials are missing. Returns HTML for browsers or a feature_unavailable problem for JSON clients.
           content:
             text/html:
               schema:
                 type: string
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         default:
           $ref: '#/components/responses/Problem'
       security: []
@@ -1966,12 +1980,15 @@ paths:
             text/html:
               schema:
                 type: string
-        '503':
-          description: AgentID sign-in is unavailable.
+        '404':
+          description: Client credentials are missing. Returns HTML for browsers or a feature_unavailable problem for JSON clients.
           content:
             text/html:
               schema:
                 type: string
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         default:
           $ref: '#/components/responses/Problem'
       security: []
@@ -3855,7 +3872,7 @@ paths:
       x-screenrig-access: review
       operationId: updateScreen
       description: >-
-        Updates the screen's name, playlist_id, timezone, wall, tags, fields, location, log_level, toast_level, display or kiosk. A tag change answers levels: the campaigns the screen enters or leaves, with each campaign's reach before and after. wall sets the screen's wall (an object of one to twelve outputs; arrangement defaults to row) or clears it (null). Setting one needs a Player that declared the display.wall host capability for two or more outputs, or display.rotate for one (a single screen turned by rotation), else 409 wall_unsupported. Changing it remints the manifest revision and appends screen.updated with details.wall (the wall object, or null once cleared); a Player that sets its own wall (PUT /screen/wall) adds details.source player. fields merges into the screen's own values (a string sets a field, null removes it, a null fields clears every field) and location sets where the screen is (null clears it). Changing either remints the manifest revision of a screen that shows a playlist, so its card placements expand their {screen.…} tokens again, and appends screen.updated with details.fields (the complete new object, {} once cleared) or details.location (the new object, or null once cleared). A name or value the grammar refuses, or a thirty-third field, is invalid_request naming it. log_level (debug, info, warn, error) and toast_level (info, alert, error) set the lowest level the Player generates or shows, and null clears each; any other value is invalid_request. Changing either remints the manifest revision, which carries them as the root member verbosity. display sets or clears the display's settings: display.idle {after_s, wake} darkens the glass after after_s seconds (30 to 86400) without a touch or key or, when wake lists presence, anybody in front of the screen, and a wake event (touch, presence, or both, each once) lights it at once; display.brightness {mode} is auto (the device's light sensor sets the brightness) or fixed (the default, the operator's brightness); display.output {mode} is auto (the display's own preferred mode; a Raspberry Pi 4 or 5 runs at most 1920x1080 at 60 Hz there) or a video mode such as 3840x2160x60p (WIDTHxHEIGHTxFPS with an optional p or i), which the Player sets on its output; display.cec {take_input} true has the Player assert HDMI-CEC active source at start and whenever display power turns on, so the TV switches to its input. A member you send replaces it, null clears it, a member you leave out stays, and a null display clears all four. A display.output other than auto needs a Player that declared the display_output.mode host capability, else 409 display_output_unsupported, and when the Player has reported the modes it can set (observation.display_output.modes) a mode outside that list is invalid_request naming display.output.mode; display.cec with take_input true needs display_power.cec_active_source, else 409 display_cec_unsupported. Clearing either always works. kiosk {lock} true pins the Player to the screen (Android screen pinning) and false or null releases it. The display schedule and override keep their own routes; a display member naming schedule or override is invalid_request. A value out of range or of the wrong type is invalid_request naming the path (display.idle.after_s). Changing any of them remints the manifest revision of a screen that shows a playlist and changes the manifest ETag of every screen; the manifest carries display.idle, display.brightness, display.output and display.cec in the root display member and the lock as the root member kiosk, and screen.manifest_changed is appended; the screen reads them back as Screen.display.idle, Screen.display.brightness, Screen.display.output, Screen.display.cec and Screen.kiosk. The backend stores idle, brightness and the lock whatever the Player: a Player applies a setting only when its host capabilities declare display_power.idle, brightness.auto, kiosk_lock, display_output.mode or display_power.cec_active_source, and older Players ignore them. Assigning a playlist whose format does not match the screen's wall is 409 playlist_format_mismatch. Under Propose access a patch of playlist_id alone becomes a review (202 pending_review); any other field, wall, fields, location, display and kiosk included, is insufficient_access. A playlist with no approved version is playlist_not_approved. When the playlist the screen then shows has an iframe src or application params that read a screen token the screen lacks, the answer carries a screen_fact_missing warning (warnings, PlaylistWarning) and the screen's manifest leaves that primitive out. A display.output mode larger than 1920x1080 set on a Raspberry Pi 4 or 5 answers a display_output_above_1080p warning. On a protected screen playlist_id is a review decided by a second approver (202 pending_review) at every access level and is sent alone (invalid_request with name); tags, fields, location, timezone, wall and display are protected_target (409), also beside playlist_id. Rename stays live. Clearing playlist_id (null) on an archived screen is 409 screen_archived.
+        Updates the screen's name, playlist_id, timezone, wall, tags, fields, location, log_level, toast_level, display or kiosk. A tag change answers levels: the campaigns the screen enters or leaves, with each campaign's reach before and after. wall sets the screen's wall (an object of one to twelve outputs; arrangement defaults to row) or clears it (null). Setting one needs a Player that declared the display.wall host capability for two or more outputs, or display.rotate for one (a single screen turned by rotation), else 409 wall_unsupported. Changing it remints the manifest revision and appends screen.updated with details.wall (the wall object, or null once cleared); a Player that sets its own wall (PUT /screen/wall) adds details.source player. fields merges into the screen's own values (a string sets a field, null removes it, a null fields clears every field) and location sets where the screen is (null clears it). Changing either remints the manifest revision of a screen that shows a playlist, so its card placements expand their {screen.…} tokens again, and appends screen.updated with details.fields (the complete new object, {} once cleared) or details.location (the new object, or null once cleared). A name or value the grammar refuses, or a thirty-third field, is invalid_request naming it. log_level (debug, info, warn, error) and toast_level (info, alert, error) set the lowest level the Player generates or shows, and null clears each; any other value is invalid_request. Changing either remints the manifest revision, which carries them as the root member verbosity. display sets or clears the display's settings: display.idle {after_s, wake} darkens the glass after after_s seconds (30 to 86400) without a touch or key or, when wake lists presence, anybody in front of the screen, and a wake event (touch, presence, or both, each once) lights it at once; display.brightness {mode} is auto (the device's light sensor sets the brightness) or fixed (the default, the operator's brightness); display.output {mode} is auto (the display's own preferred mode; a Raspberry Pi 4 or 5 runs at most 1920x1080 at 60 Hz there) or a video mode such as 3840x2160x60p (WIDTHxHEIGHTxFPS with an optional p or i), which the Player sets on its output; display.cec {take_input} true has the Player assert HDMI-CEC active source at start and whenever display power turns on, so the TV switches to its input. A member you send replaces it, null clears it, a member you leave out stays, and a null display clears all four. A display.output other than auto needs a Player that declared the display_output.mode host capability, else 409 display_output_unsupported, and when the Player has reported the modes it can set (observation.display_output.modes) a mode outside that list is invalid_request naming display.output.mode; display.cec with take_input true needs display_power.cec_active_source, else 409 display_cec_unsupported. Clearing either always works. kiosk {lock} true pins the Player to the screen (Android screen pinning) and false or null releases it. The display schedule and override keep their own routes; a display member naming schedule or override is invalid_request. A value out of range or of the wrong type is invalid_request naming the path (display.idle.after_s). Changing any of them remints the manifest revision of a screen that shows a playlist and changes the manifest ETag of every screen; the manifest carries display.idle, display.brightness, display.output and display.cec in the root display member and the lock as the root member kiosk, and screen.manifest_changed is appended; the screen reads them back as Screen.display.idle, Screen.display.brightness, Screen.display.output, Screen.display.cec and Screen.kiosk. The backend stores idle, brightness and the lock whatever the Player: a Player applies a setting only when its host capabilities declare display_power.idle, brightness.auto, kiosk_lock, display_output.mode or display_power.cec_active_source, and older Players ignore them. Assigning a playlist whose format does not match the screen's wall is 409 playlist_format_mismatch. Under Propose access a patch of playlist_id alone becomes a review (202 pending_review); any other field, wall, fields, location, display and kiosk included, is insufficient_access. A playlist with no approved version is playlist_not_approved. When the playlist the screen then shows has an iframe src or application params that read a screen token the screen lacks, the answer carries a screen_fact_missing warning (warnings, PlaylistWarning) and the screen's manifest leaves that primitive out. A display.output mode larger than 1920x1080 set on a Raspberry Pi 4 or 5 answers a display_output_above_1080p warning. Assigning a playlist with an iframe or application to a screen that has a web_content_fit (its device has little room for web content) answers a web_content_heavy_for_device warning; the assignment stands. On a protected screen playlist_id is a review decided by a second approver (202 pending_review) at every access level and is sent alone (invalid_request with name); tags, fields, location, timezone, wall and display are protected_target (409), also beside playlist_id. Rename stays live. Clearing playlist_id (null) on an archived screen is 409 screen_archived.
       security:
         - projectBearer: []
       parameters:
@@ -13760,12 +13777,19 @@ paths:
       security:
         - projectBearer: []
         - dashboardSession: []
+      parameters:
+        - name: include
+          in: query
+          description: Request the effective video upload limit for this project's writable folder.
+          schema:
+            type: string
+            enum: [upload_limits]
       responses:
         '200':
           description: One media folder.
           headers:
             ETag:
-              description: Quoted folder revision.
+              description: Quoted folder revision, omitted when the response includes upload limits.
               schema:
                 type: string
           content:
@@ -14626,6 +14650,97 @@ paths:
           $ref: '#/components/responses/Problem'
         default:
           $ref: '#/components/responses/Problem'
+  /api/media/screenshots/{screen_id}/{capture_id}:
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned project dashboard origin
+    parameters:
+      - name: screen_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: capture_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/ScreenshotCaptureID'
+      - name: If-None-Match
+        in: header
+        required: false
+        schema:
+          type: string
+        description: ETag of a screenshot this route returned.
+    get:
+      operationId: getDashboardScreenshotCapture
+      description: Returns the still WebP of one capture of a screen in the session's project, for the dashboard's image. It is the dashboard's GET /api/screens/{id}/screenshot with the capture in the path, so the bytes never change and the browser keeps them for a year. The path lies under /api/media/, which the edge Worker receives, and the Worker sends the bytes from object storage after the origin authorizes the read. The screen and capture resolve in the session's project before the ETag is compared, with the screen route's answers - a capture replaced by a later request is resource_conflict, one that expired with no upload is screenshot_unavailable, an unknown capture or screen is not_found - and a screen outside the caller's screens is outside_screen_scope. Range is not accepted. The ETag is the strong SHA-256 of the stored WebP, and a matching If-None-Match returns 304 without opening the stored bytes. A GET with Accept application/vnd.screenrig.object-metadata+json answers the edge Worker the parts of the object's key and the headers to send, never the key.
+      security:
+        - dashboardSession: []
+      responses:
+        '200':
+          description: The still WebP of the capture.
+          headers:
+            Content-Type:
+              schema:
+                type: string
+                enum:
+                  - image/webp
+            Content-Length:
+              schema:
+                type: integer
+            ETag:
+              schema:
+                type: string
+            X-ScreenRig-Capture-ID:
+              schema:
+                $ref: '#/components/schemas/ScreenshotCaptureID'
+            X-ScreenRig-Captured-At:
+              schema:
+                type: string
+                format: date-time
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, max-age=31536000, immutable
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: The image's ETag matches If-None-Match. No body is produced and object storage is not read.
+          headers:
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, max-age=31536000, immutable
+            X-ScreenRig-Capture-ID:
+              schema:
+                $ref: '#/components/schemas/ScreenshotCaptureID'
+            X-ScreenRig-Captured-At:
+              schema:
+                type: string
+                format: date-time
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/OutsideScreenScope'
+        default:
+          $ref: '#/components/responses/Problem'
   /api/advertising/reviews/{id}:
     parameters:
       - $ref: '#/components/parameters/ProjectTarget'
@@ -14948,7 +15063,7 @@ paths:
       x-screenrig-access: write
       operationId: createServiceClient
       description: >-
-        Creates a service client owned by the project with a name, capabilities (omitted means all six; each must be one the manager holds, else 403), access (read, the default, or manage), and a public JWK key (OKP Ed25519 or EC P-256; an RSA key is refused) and/or secret true. The secret is returned once, here only. At most 50 live clients per organization. Agents need identity scope, live identity Manage, their own Manage grant with the project capability on the project, and a live organization admin role; a person uses the dashboard session with project_id and a fresh proof (kind service_client_change, subject the client id, or the project id when creating) in the body. A service token is refused 403. A member limited to screens does not connect agents, issue credentials or manage the project's people: outside_screen_scope (ask the project owner).
+        Creates a service client owned by the project with a name, capabilities (omitted means all six; each must be one the manager holds, else 403), access (read, the default, or manage), and a public JWK key (OKP Ed25519 or EC P-256; an RSA key is refused) and/or secret true. The secret is returned once, here only. The organization's plan sets its live clients (API keys) across its projects: none on Standard (402 feature_not_in_plan), 1 on Plus, 10 on Premium and Education, no plan cap on Enterprise within a ceiling of 200 (409 service_client_limit_reached past either). Agents need identity scope, live identity Manage, their own Manage grant with the project capability on the project, and a live organization admin role; a person uses the dashboard session with project_id and a fresh proof (kind service_client_change, subject the client id, or the project id when creating) in the body. A service token is refused 403. A member limited to screens does not connect agents, issue credentials or manage the project's people: outside_screen_scope (ask the project owner).
       security:
         - agentIdentityBearer: []
         - dashboardSession: []
@@ -14966,7 +15081,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ServiceClientResult'
         '402':
-          description: "feature_not_in_plan — an upload scope makes an uploader, and the project's plan does not include uploaders; required_plan names the plan that does. Narrowing a scope and removing it are always allowed."
+          description: "feature_not_in_plan — the project's plan does not include API keys (Standard), or an upload scope makes an uploader and the plan does not include uploaders; required_plan names the plan that does. Narrowing a scope and removing it are always allowed."
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: "service_client_limit_reached — the organization holds as many API keys as its plan allows, or the ceiling of 200; required_plan, when present, names a plan with room."
           content:
             application/problem+json:
               schema:
@@ -20431,7 +20552,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Signs in the person identified by verified email and password. Unknown email, no password, and wrong password return the same unauthorized response. Opens the last-used project if still a membership, otherwise the most recent membership, or no project. An address at a domain whose organization requires single sign-on is refused with 403 sso_required before any account is looked up, so the answer does not depend on whether a person holds the address; POST /api/sso/starts signs that person in through their identity provider. An address at a domain whose organization turned on passkey-only sign-in (PUT /api/organizations/{org_id}/security) is refused with 403 forbidden (the detail says the organization requires a passkey) once the person holds a passkey; a person with none signs in with the password, and the session has passkey_enrollment_required true. Password sign-in needs a verified email, so a person who signed themselves up (POST /api/signups) signs in with their passkey, and one who set a password on an unverified address still gets the unauthorized answer. Development auth uses this same password flow.
+      description: Signs in the person identified by verified email and password. Unknown email, no password, and wrong password return the same 401 password_invalid response. Opens the last-used project if still a membership, otherwise the most recent membership, or no project. An address at a domain whose organization requires single sign-on is refused with 403 sso_required before any account is looked up, so the answer does not depend on whether a person holds the address; POST /api/sso/starts signs that person in through their identity provider. An address at a domain whose organization turned on passkey-only sign-in (PUT /api/organizations/{org_id}/security) is refused with 403 passkey_sign_in_required once the person holds a passkey; a person with none signs in with the password, and the session has passkey_enrollment_required true. Password sign-in needs a verified email, so a person who signed themselves up (POST /api/signups) signs in with their passkey, and one who set a password on an unverified address still gets the password_invalid answer. A staff member whose server requires passkey sign-in receives 401 staff_passkey_sign_in_required. Development auth uses this same password flow.
       requestBody:
         required: true
         content:
@@ -28379,7 +28500,7 @@ paths:
       x-screenrig-access: write
       operationId: createServiceClientInProject
       description: >-
-        Creates a service client owned by the project with a name, capabilities (omitted means all six; each must be one the manager holds, else 403), access (read, the default, or manage), and a public JWK key (OKP Ed25519 or EC P-256; an RSA key is refused) and/or secret true. The secret is returned once, here only. At most 50 live clients per organization. Agents need identity scope, live identity Manage, their own Manage grant with the project capability on the project, and a live organization admin role; a person uses the dashboard session with project_id and a fresh proof (kind service_client_change, subject the client id, or the project id when creating) in the body. A service token is refused 403. A member limited to screens does not connect agents, issue credentials or manage the project's people: outside_screen_scope (ask the project owner).
+        Creates a service client owned by the project with a name, capabilities (omitted means all six; each must be one the manager holds, else 403), access (read, the default, or manage), and a public JWK key (OKP Ed25519 or EC P-256; an RSA key is refused) and/or secret true. The secret is returned once, here only. The organization's plan sets its live clients (API keys) across its projects: none on Standard (402 feature_not_in_plan), 1 on Plus, 10 on Premium and Education, no plan cap on Enterprise within a ceiling of 200 (409 service_client_limit_reached past either). Agents need identity scope, live identity Manage, their own Manage grant with the project capability on the project, and a live organization admin role; a person uses the dashboard session with project_id and a fresh proof (kind service_client_change, subject the client id, or the project id when creating) in the body. A service token is refused 403. A member limited to screens does not connect agents, issue credentials or manage the project's people: outside_screen_scope (ask the project owner).
       security:
         - agentIdentityBearer: []
       requestBody:
@@ -28396,7 +28517,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ServiceClientResult'
         '402':
-          description: "feature_not_in_plan — an upload scope makes an uploader, and the project's plan does not include uploaders; required_plan names the plan that does. Narrowing a scope and removing it are always allowed."
+          description: "feature_not_in_plan — the project's plan does not include API keys (Standard), or an upload scope makes an uploader and the plan does not include uploaders; required_plan names the plan that does. Narrowing a scope and removing it are always allowed."
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: "service_client_limit_reached — the organization holds as many API keys as its plan allows, or the ceiling of 200; required_plan, when present, names a plan with room."
           content:
             application/problem+json:
               schema:
@@ -30119,16 +30246,18 @@ components:
         screen_fact_missing: a screen the write reaches lacks a value that an iframe's src or an application's params read through a screen token ({screen.field.NAME}, {screen.location.…}, {screen.timezone}), or the values it has fill into one the manifest refuses (an address over 2048 characters, a path segment of . or .., launch params over 4096 characters in the launch URL), so the primitive is left out of that screen's manifest (manifest diagnostic screen_fact_missing or screen_fact_invalid) until the screen has the value. One warning per write names the first such primitive, the tokens no listed screen could fill (at most 64), the first 20 affected screens and how many there are. A playlist write (a replace, patch, structure change, promote or applied review) reaches the screens that show the playlist; a screen write reaches that screen, for the playlist it shows and the one it was just assigned; a fleet assign reaches the screens of its page; approving a screen change reaches the screens it names.
 
         display_output_above_1080p: a screen write (updateScreen) set display.output.mode to a mode larger than 1920x1080 on a screen whose Player runs on a Raspberry Pi 4 or 5 (its host.device.model). The Player sets it; above 1080p the Pi works much harder and busy pages (web content, heavy animation, a video beside cards) run at lower frame rates, while simple pages and video stay smooth; its automatic mode (auto) is 1920x1080 at 60 Hz. page_id and primitive_id are empty.
+
+        web_content_heavy_for_device: a write put an iframe or application on a screen whose device has little room for web content (its web_content_fit): a screen write (updateScreen, the dashboard's playlist route) that assigned the playlist, a fleet assign for the screens of its page, or a playlist write for the screens that show it. The write stands. message says what the device does with web content (left_out, memory_tight, may_stutter) and what plays well instead (a card, an image of the page, video); page_id and primitive_id name the playlist's first iframe or application, screen_ids the first 20 such screens and screen_count how many.
       properties:
-        code: {type: string, enum: [iframe_framing_refused, screen_fact_missing, display_output_above_1080p, context_missing, context_not_stored]}
+        code: {type: string, enum: [iframe_framing_refused, screen_fact_missing, display_output_above_1080p, web_content_heavy_for_device, context_missing, context_not_stored]}
         message: {type: string, description: "What is wrong, which Players it affects and the next step. For iframe_framing_refused: use a page that allows framing from the Player origin, or ask its owner to allow that origin. For screen_fact_missing: set the field or location on each listed screen, or remove the token."}
         page_id: {type: string, description: "The page of the first iframe primitive that uses src; for screen_fact_missing, of the first primitive that needs a value."}
         primitive_id: {type: string, description: "The first iframe primitive that uses src (or fallback_src); for screen_fact_missing, the first iframe or application that needs a value."}
         src: {type: string, description: "The iframe page as authored; for screen_fact_missing, the template of an iframe (absent when the primitive is an application)."}
         reason: {type: string, enum: [x_frame_options, frame_ancestors], description: "iframe_framing_refused only. Which header refused: X-Frame-Options, or the Content-Security-Policy frame-ancestors directive."}
         tokens: {type: array, maxItems: 64, items: {type: string}, description: "screen_fact_missing only. The screen tokens, such as {screen.field.kiosk_id}, that some listed screen has no value for, at most 64. Absent when the screens have every value but fill into one the manifest refuses."}
-        screen_ids: {type: array, maxItems: 20, items: {type: string}, description: "screen_fact_missing only. The first 20 affected screens, in id order."}
-        screen_count: {type: integer, minimum: 1, description: "screen_fact_missing only. How many screens lack a value or fill into one the manifest refuses; screen_ids lists the first 20."}
+        screen_ids: {type: array, maxItems: 20, items: {type: string}, description: "screen_fact_missing and web_content_heavy_for_device only. The first 20 affected screens, in id order."}
+        screen_count: {type: integer, minimum: 1, description: "screen_fact_missing and web_content_heavy_for_device only. How many screens lack a value or fill into one the manifest refuses, or have little room for web content; screen_ids lists the first 20."}
     ReviewPolicy:
       type: object
       additionalProperties: false
@@ -30796,7 +30925,7 @@ components:
         id: {type: string}
         state: {type: string, enum: [pending, approved, rejected, changes_requested, withdrawn, superseded, stale]}
         problem: {$ref: "#/components/schemas/Problem"}
-        warnings: {type: array, maxItems: 1, items: {$ref: "#/components/schemas/PlaylistWarning"}, description: "approve only: the screen_fact_missing warning when the approved screen change assigns a playlist with an iframe src or application params that read a screen token some screen it names lacks. Absent when there is nothing to act on."}
+        warnings: {type: array, maxItems: 2, items: {$ref: "#/components/schemas/PlaylistWarning"}, description: "approve only: the screen_fact_missing warning when the approved screen change assigns a playlist with an iframe src or application params that read a screen token some screen it names lacks; for an approved playlist change, the screen_fact_missing and web_content_heavy_for_device warnings for the screens that show it. Absent when there is nothing to act on."}
     ReviewDecisionResult:
       type: object
       additionalProperties: false
@@ -30804,7 +30933,7 @@ components:
       properties:
         review: {$ref: "#/components/schemas/Review"}
         dependents: {type: array, items: {$ref: "#/components/schemas/ReviewDependentResult"}}
-        warnings: {type: array, maxItems: 1, items: {$ref: "#/components/schemas/PlaylistWarning"}, description: "approve only: the screen_fact_missing warning for the screens the approved change reached, when it applies a playlist update whose iframe src or application params read a screen token some screen showing the playlist lacks, or assigns such a playlist to screens that lack it. The change stands. Absent when there is nothing to act on."}
+        warnings: {type: array, maxItems: 2, items: {$ref: "#/components/schemas/PlaylistWarning"}, description: "approve only: the screen_fact_missing warning for the screens the approved change reached, when it applies a playlist update whose iframe src or application params read a screen token some screen showing the playlist lacks, or assigns such a playlist to screens that lack it, and for a playlist update the web_content_heavy_for_device warning for the screens showing it that have little room for its web content. The change stands. Absent when there is nothing to act on."}
     ReviewLocation:
       type: object
       additionalProperties: false
@@ -35111,7 +35240,7 @@ components:
       properties:
         id:
           type: string
-          enum: [video_walls, alert_routing, reports, media_sync, uploaders, campaigns, weighted_rotation, takeover, play_totals, connectors, screen_scope, data_conditions, cap_alerts, log_exports, direct_campaigns, library, playlist_templates, sso, audit_log, schedule_calendar, playlist_revisions, screen_map, scim, bi_dashboards, alert_paging, live_view, approvals, schedule_import, keyed_data, agent_controls, security_controls, data_export, player_releases, protected_folders, change_control, momentus, large_walls]
+          enum: [video_walls, alert_routing, reports, media_sync, uploaders, api_keys, campaigns, weighted_rotation, takeover, play_totals, connectors, screen_scope, data_conditions, cap_alerts, log_exports, direct_campaigns, library, playlist_templates, sso, audit_log, schedule_calendar, playlist_revisions, screen_map, scim, bi_dashboards, alert_paging, live_view, approvals, schedule_import, keyed_data, agent_controls, security_controls, data_export, player_releases, protected_folders, change_control, momentus, large_walls]
         enabled: {type: boolean, description: "Whether the project has the feature now."}
         required_plan: {type: string, enum: [plus, premium, enterprise], description: "The lowest generally sold plan that includes the feature, whether or not the project has it. Education, a plan staff assign to verified K-12 schools, is never named."}
         pack: {type: string, enum: [enterprise_governance, enterprise_venue], description: "Present on the four features sold in an Enterprise pack (change_control and protected_folders in enterprise_governance; large_walls and momentus in enterprise_venue): the pack the feature needs beside required_plan, so an Enterprise organization without the pack does not have it. Absent on every other feature."}
@@ -35122,7 +35251,7 @@ components:
       description: "The project's limits as its plan and featuresets give them, the figures admission enforces. Zero is no plan cap."
       properties:
         screens: {type: integer, minimum: 0, description: "Always 0: no plan caps screens. Removed in a later release."}
-        members: {type: integer, minimum: 0, description: "Most people in the project, counting outstanding invitations when one is created. A plan change never removes a member. The service ceiling of 200 people across the organization's projects holds whatever this says."}
+        members: {type: integer, minimum: 0, description: "Most people in the project's organization, the distinct members of its projects, counting outstanding invitations when one is created. A plan change never removes a member. The service ceiling of 200 people across the organization's projects holds whatever this says."}
         video_bytes: {type: integer, minimum: 0, description: "Most one video/mp4 or video/webm upload may declare, in decimal bytes; the same figure as media_video_bytes."}
         event_retention_days: {type: integer, minimum: 0, description: "How many days the project's events are kept."}
     ProjectFeatures:
@@ -35211,8 +35340,8 @@ components:
     BillingUsageAllowance:
       type: object
       additionalProperties: false
-      description: What one payer may use, as canonical decimal strings, which is its plan's storage limit, its agent requests an hour and a minute and its live agents. Bandwidth is never charged, so it has no limit.
-      required: [storage_bytes, requests_per_hour, requests_per_minute, agents, api_events, storage_mcr_per_gb_month]
+      description: What one payer may use, as canonical decimal strings, which is its plan's storage limit, its agent requests an hour and a minute, its live agents, MCP connections, API keys and people. Bandwidth is never charged, so it has no limit.
+      required: [storage_bytes, requests_per_hour, requests_per_minute, agents, mcp_connections, api_keys, members, api_events, storage_mcr_per_gb_month]
       properties:
         storage_bytes:
           $ref: "#/components/schemas/McrString"
@@ -35225,7 +35354,16 @@ components:
           description: The same agent requests in a one-minute fixed window (60 on Standard, Plus, Education and Premium, 300 on Enterprise). "0" means no cap. A request over it is 429 rate_limited with Retry-After and does not count toward the hour.
         agents:
           $ref: "#/components/schemas/McrString"
-          description: The live agents the payer plan allows its organization across all its projects (3 on Standard, 10 on Plus, 50 on Education and Premium, 200 on Enterprise). An agent counts while its sign-in waits for approval, and after that while it has connected or renewed its credential in the last 30 days. "0" means no cap. Approving one more is 409 agent_limit_exceeded.
+          description: The live agents the payer plan allows its organization across all its projects, MCP connections apart (1 on Standard, 3 on Plus, 10 on Education and Premium, no cap on Enterprise). An agent counts while its sign-in waits for approval, and after that while it has connected or renewed its credential in the last 30 days. "0" means no cap. Approving one more is 409 agent_limit_exceeded.
+        mcp_connections:
+          $ref: "#/components/schemas/McrString"
+          description: The live MCP connections (connected apps) the payer plan allows its organization across all its projects, counted as agents are (1 on Standard, 3 on Plus, 10 on Education and Premium, no cap on Enterprise). "0" means no cap. Approving one more is 409 agent_limit_exceeded.
+        api_keys:
+          $ref: "#/components/schemas/McrString"
+          description: The active API keys (service clients) the payer plan allows its organization across all its projects (none on Standard, whose agents use the API through their own sign-in; 1 on Plus, 10 on Education and Premium, no plan cap on Enterprise, within the service ceiling of 200). "0" means no plan cap and "-1" none, where creating one is 402 feature_not_in_plan. Creating one more is 409 service_client_limit_reached.
+        members:
+          $ref: "#/components/schemas/McrString"
+          description: The people the payer plan allows its organization, the distinct members of its projects and their outstanding invitations (1 on Standard, 3 on Plus, 10 on Education and Premium, no cap on Enterprise, within the service ceiling of 200). "0" means no cap. Adding one more is 409 member_limit_reached.
         api_events:
           $ref: "#/components/schemas/McrString"
           description: Retired, always "0".
@@ -36187,7 +36325,7 @@ components:
         approval: {$ref: "#/components/schemas/PlaylistApproval"}
         created_at: {type: string, format: date-time, description: "When the playlist was created. Read-only."}
         updated_at: {type: string, format: date-time, description: "When the playlist's name, pages, soundtrack or format last changed. Read-only."}
-        warnings: {type: array, maxItems: 9, items: {$ref: "#/components/schemas/PlaylistWarning"}, description: "Only on the answer to a write that succeeded: what its author should act on. Absent when there is nothing to act on, and on every read."}
+        warnings: {type: array, maxItems: 10, items: {$ref: "#/components/schemas/PlaylistWarning"}, description: "Only on the answer to a write that succeeded: what its author should act on. Absent when there is nothing to act on, and on every read."}
     PlaylistRevision:
       type: object
       required: [revision, created_at, change, name, page_count, current]
@@ -37435,8 +37573,41 @@ components:
         kind: {type: string}
         version: {type: string}
         browser: {$ref: '#/components/schemas/PlayerBrowserIdentity'}
+        cards: {$ref: '#/components/schemas/ScreenPlayerCards'}
         legacy: {type: boolean}
         seen_at: {type: string, format: date-time}
+    ScreenPlayerCards:
+      type: object
+      additionalProperties: false
+      required: [cardml, can_show]
+      description: >-
+        Whether the screen's Player draws cards, from what it declared at its latest paired mint. Absent for a legacy mint (a Player that identified nothing), for a screen never paired, and for a Player that declared no cards member at all (it may draw bundled cards, so nothing is claimed). Read-only display metadata, never authorization. When can_show is false the screen's manifest omits every card placement (each is a card_unavailable manifest diagnostic) and a page left empty is dropped: the screen keeps playing images, video, web content and applications, and shows no card of any playlist or container. A web Player declares a CardML level only when its browser can run the card engine (WebAssembly allowed by its page policy, Chromium 97 or newer), and otherwise sends cardml 0, so can_show false on a web screen means its browser is below that floor or its page policy does not allow WebAssembly.
+      properties:
+        cardml: {type: integer, minimum: 0, maximum: 1000, description: "CardML interpreter level the Player declared, 0 when it declared none or a library alone."}
+        can_show: {type: boolean, description: "False when the Player reported it cannot draw cards (cardml 0 declared explicitly)."}
+        reason: {type: string, enum: [reported_cannot_draw], description: "Why can_show is false: the Player reported it cannot draw cards."}
+    ScreenCardsUnavailable:
+      type: object
+      additionalProperties: false
+      required: [at, placements]
+      description: >-
+        The card placements this screen's latest served manifest omits for want of what its Player declared, each a card_unavailable manifest diagnostic (docs/player-compatibility.md §1.4) kept on the screen so the project can see which placements the screen does not show and why. Present only while there are any; a screen that shows every card placement has none. A Player that reported it cannot draw cards (player.cards.can_show is false) skips every card placement of its playlists, so a playlist of cards alone leaves the screen showing nothing from it; a Player that declared a level skips the cards that need a newer one or a feature it lacks. Read-only display metadata, never authorization.
+      properties:
+        at: {type: string, format: date-time, description: "When the set of skipped placements last changed."}
+        placements:
+          type: array
+          maxItems: 50
+          items: {$ref: '#/components/schemas/ScreenCardPlacementSkip'}
+        truncated: {type: boolean, description: "True when the screen skips more placements than placements lists."}
+    ScreenCardPlacementSkip:
+      type: object
+      additionalProperties: false
+      required: [page_id, detail]
+      properties:
+        page_id: {type: string, description: "ID of the playlist page holding the placement."}
+        primitive_id: {type: string, description: "ID of the card placement (a primitive of the page or an item of a container)."}
+        card: {type: string, description: "ID of the card, as placements name it."}
+        detail: {type: string, description: "Why this screen is not sent the card, as its manifest's card_unavailable diagnostic says: the Player reported it cannot draw cards, or the card requires a newer CardML level or a feature the Player lacks."}
     Screen:
       type: object
       additionalProperties: false
@@ -37447,13 +37618,14 @@ components:
         id: {type: string, description: "ID of the screen."}
         public_id: {type: string, description: "Credential in the screen's public Player URL; rotating it replaces that URL."}
         label: {type: string, description: "Name the project gives the screen."}
-        warnings: {type: array, maxItems: 8, items: {$ref: "#/components/schemas/PlaylistWarning"}, description: "Only on the answer to a screen write that succeeded (updateScreen, the dashboard's fields, location and playlist routes): the screen_fact_missing warning when the playlist the screen shows has an iframe or application that reads a fact the screen lacks. Absent when there is nothing to act on, and on every read."}
+        warnings: {type: array, maxItems: 8, items: {$ref: "#/components/schemas/PlaylistWarning"}, description: "Only on the answer to a screen write that succeeded (updateScreen, the dashboard's fields, location and playlist routes): the screen_fact_missing warning when the playlist the screen shows has an iframe or application that reads a fact the screen lacks, and on an assignment the web_content_heavy_for_device warning when the playlist assigned has an iframe or application and the screen has a web_content_fit. Absent when there is nothing to act on, and on every read."}
         levels: {$ref: "#/components/schemas/ScreenLevelChanges", description: "Only on the answer to a write that changed the screen's tags (updateScreen, the dashboard's tags route): the campaigns the screen entered or left. Absent on every read."}
         playlist_id: {type: string, description: "Assigned default playlist, required before a playlist schedule or takeover can be set. A takeover, a campaign that holds or a matching playlist schedule entry takes precedence; effective_playlist names what is shown."}
         playlist_schedule: {$ref: "#/components/schemas/ScreenPlaylistSchedule"}
         takeover: {$ref: "#/components/schemas/ScreenTakeover"}
         effective_playlist: {$ref: "#/components/schemas/ScreenEffectivePlaylist"}
         player: {$ref: '#/components/schemas/ScreenPlayerIdentity'}
+        cards_unavailable: {$ref: '#/components/schemas/ScreenCardsUnavailable'}
         health: {$ref: "#/components/schemas/ScreenHealth"}
         display: {$ref: "#/components/schemas/ScreenDisplay"}
         volume: {$ref: "#/components/schemas/ScreenVolume"}
@@ -37493,6 +37665,20 @@ components:
             Present once a paired Player that did not register adslot-v1 was served a manifest with an adslot page: that Player shows house content only. at is the latest observation, refreshed at most once a day. Read-only project health metadata; it does not change screen revision or manifest authority.
           properties:
             at: {type: string, format: date-time}
+        web_content_fit:
+          type: object
+          additionalProperties: false
+          required: [fit, memory_bytes, message]
+          description: >-
+            Present on an active screen whose device has little room for web content (iframe and application primitives), judged from what its Player reported: health.memory.total_bytes, host.platform, the displays its wall drives and observation.display_output.mode. Absent when the device has room for it or has not reported its memory. Read it before you put a web page or application on the screen; an assignment that does answers the web_content_heavy_for_device warning. Cards, images and video are not affected.
+          properties:
+            fit:
+              type: string
+              enum: [left_out, memory_tight, may_stutter]
+              description: >-
+                left_out: a Linux or Raspberry Pi Player under 1.7 GiB of memory, which leaves web pages, applications and video above 1920x1080 out. memory_tight: a Linux or Raspberry Pi Player under 4.5 GiB that drives two or more displays or an output above 1080p, where a web page can run it out of memory and its renderer crashes and restarts. may_stutter: any device under 2.5 GiB, where light pages play but dashboards, maps and animated pages may stutter or reload.
+            memory_bytes: {type: integer, minimum: 1, description: "The reported memory (health.memory.total_bytes) the fit was judged by."}
+            message: {type: string, description: "What a web page does on this device and what plays well instead."}
         applications_unsupported:
           type: object
           additionalProperties: false
@@ -37559,7 +37745,7 @@ components:
         host_version: {type: string, minLength: 1, maxLength: 40, description: "Shell or container product version, CalVer or vendor form."}
         timezone: {type: string, maxLength: 64, description: "Device IANA timezone hint. Used for effective card clock diagnostics when the screen has no explicit timezone."}
         device: {$ref: "#/components/schemas/HostDevice"}
-        capabilities: {type: array, maxItems: 32, uniqueItems: true, items: {type: string, pattern: "^[a-z0-9_]+(\\.[a-z0-9_]+)*$", maxLength: 40}, description: "Host capability tokens, optionally dotted into a family. Documented values: reboot (the Player reboots the device on player.reboot), play_page (the Player starts a page of its playlist on player.play_page, docs/player-compatibility.md §6.3.1), audio.extended (the Player plays soundtracks of up to 128 tracks, a cued soundtrack, and audio_end pages, docs/player-compatibility.md §6.6), advance.video_end (the Player ends a media_end page that holds images beside its one video when the video ends, docs/player-compatibility.md §6.5), display_power.serial, display_power.cec, display_power.ddc, display_power.backlight, display_power.scrim (display power methods the Player can use, docs/player-compatibility.md §6.5), display_power.idle (the Player darkens its glass after display.idle.after_s seconds without use and lights it on a wake event, docs/player-compatibility.md §6.5), brightness.auto (the device has a light sensor and the Player follows it when display.brightness.mode is auto, docs/player-compatibility.md §6.5), kiosk_lock (the Player can pin itself to the screen when kiosk.lock is on, docs/player-compatibility.md §6.5), display.wall (the Player can lay out two or more outputs as a video wall, docs/player-compatibility.md §6.8), display.rotate (the Player can lay out and rotate a single output, docs/player-compatibility.md §6.8), volume (the Player applies a remote volume from the manifest volume member and player.volume, docs/player-compatibility.md §6.5), display_output.mode (the Player sets display.output.mode on its video output and reports the modes it can set in the observation's display_output.modes, docs/player-compatibility.md §6.5), display_power.cec_active_source (the Player sends HDMI-CEC Image View On and Active Source at start and whenever display power turns on, when display.cec.take_input is true, docs/player-compatibility.md §6.5), page.containers (the Player draws a container primitive and keeps the page video's now-playing record, docs/player-compatibility.md §1.2 and §6.5), selector.meta (the Player reads name, tags and durationMs on each resolvedMedia item of an image or video primitive, docs/player-compatibility.md §6.5). Legacy cec_power_on reads as display_power.cec; reboot_daily and other values are stored as reported."}
+        capabilities: {type: array, maxItems: 32, uniqueItems: true, items: {type: string, pattern: "^[a-z0-9_]+(\\.[a-z0-9_]+)*$", maxLength: 40}, description: "Host capability tokens, optionally dotted into a family. Documented values: reboot (the Player reboots the device on player.reboot), play_page (the Player starts a page of its playlist on player.play_page, docs/player-compatibility.md §6.3.1), audio.extended (the Player plays soundtracks of up to 128 tracks, a cued soundtrack, and audio_end pages, docs/player-compatibility.md §6.6), advance.video_end (the Player ends a media_end page that holds images beside its one video when the video ends, docs/player-compatibility.md §6.5), display_power.serial, display_power.cec, display_power.ddc, display_power.backlight, display_power.scrim (display power methods the Player can use, docs/player-compatibility.md §6.5), display_power.idle (the Player darkens its glass after display.idle.after_s seconds without use and lights it on a wake event, docs/player-compatibility.md §6.5), brightness.auto (the device has a light sensor and the Player follows it when display.brightness.mode is auto, docs/player-compatibility.md §6.5), kiosk_lock (the Player can pin itself to the screen when kiosk.lock is on, docs/player-compatibility.md §6.5), display.wall (the Player can lay out two or more outputs as a video wall, docs/player-compatibility.md §6.8), display.rotate (the Player can lay out and rotate a single output, docs/player-compatibility.md §6.8), volume (the Player applies a remote volume from the manifest volume member and player.volume, docs/player-compatibility.md §6.5), display_output.mode (the Player sets display.output.mode on its video output and reports the modes it can set in the observation's display_output.modes, docs/player-compatibility.md §6.5), display_power.cec_active_source (the Player sends HDMI-CEC Image View On and Active Source at start and whenever display power turns on, when display.cec.take_input is true, docs/player-compatibility.md §6.5), page.containers (the Player draws a container primitive and keeps the page video's now-playing record, docs/player-compatibility.md §1.2 and §6.5), selector.meta (the Player reads name, tags and durationMs on each resolvedMedia item of an image or video primitive, docs/player-compatibility.md §6.5), kv.revision_reads (the Player reads a changed key at the frame's revision on kv.updated and screen.card_data_changed, docs/player-compatibility.md §7.1). Legacy cec_power_on reads as display_power.cec; reboot_daily and other values are stored as reported."}
     HostDevice:
       type: object
       additionalProperties: false
@@ -37840,7 +38026,7 @@ components:
         succeeded: {type: integer, minimum: 0}
         failed: {type: integer, minimum: 0}
         results: {type: array, items: {$ref: "#/components/schemas/ScreenActionScreenResult"}}
-        warnings: {type: array, maxItems: 8, items: {$ref: "#/components/schemas/PlaylistWarning"}, description: "assign only: the screen_fact_missing warning when the playlist has an iframe or application that reads a fact some screen of this page lacks. It lists up to 20 of this page's screens and counts them all; it replays with the page."}
+        warnings: {type: array, maxItems: 8, items: {$ref: "#/components/schemas/PlaylistWarning"}, description: "assign only: the screen_fact_missing warning when the playlist has an iframe or application that reads a fact some screen of this page lacks, and the web_content_heavy_for_device warning when it has an iframe or application and some screen of this page has a web_content_fit. Each lists up to 20 of this page's screens and counts them all; they replay with the page."}
         levels: {$ref: "#/components/schemas/ScreenLevelChanges", description: "set_tags, add_tags and remove_tags: the campaigns this page's screens entered or left, summed over the page; it replays with the page."}
         offset: {type: integer, minimum: 0, description: Number of results preceding this page.}
         total: {type: integer, minimum: 0, description: Size of the pinned fleet.}
@@ -39311,8 +39497,8 @@ components:
         quality: {type: string, enum: [low, medium, high]}
         credits: {type: integer, minimum: 1}
         usd: {type: string}
-    MediaUploadDeclaration: {type: object, additionalProperties: false, required: [filename, content_type, bytes, sha256], description: "Declares one upload. The bytes maximum is a plan-independent transport ceiling, not an achievable size. An image content type is bounded further at 20971520 bytes, 20 MiB, and a larger image declaration is rejected with invalid_request before any byte is transferred. That image bound is a byte-only gate: declaration never decodes the image to enforce it, and it applies to animated GIF and animated WebP exactly as it applies to a still. The default plan has no product storage cap. A custom storage ceiling, when present, is checked first and a declaration it cannot hold is rejected with quota_exceeded before any byte is transferred. Declare and commit are refused with 413 quota_exceeded when the bytes its payer stores, with this upload, pass the payer's plan storage (1 GB on Standard, 100 GB on Plus, 1,000 GB on Education and Premium, 10,000 GB on Enterprise, Staff and Promo); stored content is never touched, and bandwidth and storage are never charged. An audio/mpeg (MP3) declaration is bounded at 178257920 bytes, 170 MiB, and a larger one is rejected the same way; read media_audio_bytes to preflight it. A video/mp4 or video/webm declaration is bounded by the project's plan, 500000000 bytes, 500 MB, on Standard and 1000000000 bytes, 1 GB, on every other plan, and a larger one is rejected the same way, naming the limit that applies; read media_video_bytes from GET /api/project/capabilities to preflight it. A plan change affects only later declarations: stored videos keep playing. Read media_image_bytes from the capabilities document to preflight the image bound, and project_content_bytes there, or content_limit_bytes on the project, to know any custom storage ceiling. An optional tag is stored on the ready media object and is not redeclared at commit. An optional source_filename records the caller's original file name when the client transcoded the bytes before upload; the ready object's filename is then derived from it so distinct sources never collide (photo.png uploaded as photo.webp is stored as photo.png.webp, photo.jpg as photo.jpg.webp, and a source photo.webp stays photo.webp).", properties: {context: {type: string, maxLength: 8192, description: "The new object's context: markdown saying what it is for, where it is used and how it stays current (at most 8 KiB). An MCP tool call without one is context_required; another agent's create without one is answered with a context_missing warning. An uploader's context is insufficient_access (403); over MCP it is left out with a context_not_stored warning."}, filename: {type: string, minLength: 1, maxLength: 255, description: "Name of the bytes being uploaded, as they will be sent: a bare file name of at most 255 UTF-8 bytes, without a directory, backslash or control characters."}, source_filename: {type: string, minLength: 1, maxLength: 255, description: "Caller's original file name before any client-side transcode. Bare file name only, at most 255 UTF-8 bytes. Stored verbatim on the ready media as source_filename and used to derive filename."}, content_type: {type: string, enum: [image/png, image/jpeg, image/webp, image/gif, video/mp4, video/webm, audio/mpeg]}, bytes: {type: integer, minimum: 1, maximum: 1073741824}, sha256: {type: string, pattern: "^[a-f0-9]{64}$"}, tag: {type: string, pattern: "^[A-Za-z0-9]{1,32}$"}, folder_id: {type: string, description: "The media folder the ready media lands in; omitted lands it at the library root. The folder must exist when the upload is declared (invalid_request at folder_id otherwise) and when it commits (the operation fails with invalid_request: declare it again). An uploader (docs/uploaders.md) must send one of its folders (outside_upload_scope otherwise)."}}}
-    MediaFolder: {type: object, additionalProperties: false, required: [id, name, parent_id, revision, created_at, updated_at], description: "One media library folder. A playlist selector by:folder plays the ready files directly inside it, not those of its subfolders.", properties: {project_id: {type: string}, library: {type: boolean, readOnly: true, description: "true on a read-only item of the organization's Library project (PUT /api/organizations/{org_id}/library), listed with library=true or read by id: use it (page media references, by:folder selectors on its folders, screen schedules and stacks, from_template), never change it; project_id names the Library. Absent on the project's own items."}, id: {type: string}, name: {type: string, minLength: 1, maxLength: 100}, parent_id: {anyOf: [{type: string}, {type: "null"}], description: "The folder holding this one; null at the library root."}, files: {type: integer, minimum: 0, description: "Ready files directly inside this folder, not those of its subfolders. Present in the list."}, bytes: {type: integer, minimum: 0, description: "Stored bytes of the ready files directly inside this folder. Present in the list."}, kinds: {type: object, additionalProperties: false, required: [image, video, audio], description: "How many of the ready files directly inside this folder are of each primitive. Present in the list.", properties: {image: {type: integer, minimum: 0}, video: {type: integer, minimum: 0}, audio: {type: integer, minimum: 0}}}, revision: {type: integer}, created_at: {type: string, format: date-time}, updated_at: {type: string, format: date-time}}}
+    MediaUploadDeclaration: {type: object, additionalProperties: false, required: [filename, content_type, bytes, sha256], description: "Declares one upload. The bytes maximum is a plan-independent transport ceiling, not an achievable size. An image content type is bounded further at 20971520 bytes, 20 MiB, and a larger image declaration is rejected with invalid_request before any byte is transferred. That image bound is a byte-only gate: declaration never decodes the image to enforce it, and it applies to animated GIF and animated WebP exactly as it applies to a still. The default plan has no product storage cap. A custom storage ceiling, when present, is checked first and a declaration it cannot hold is rejected with quota_exceeded before any byte is transferred. Declare and commit are refused with 413 quota_exceeded when the bytes its payer stores, with this upload, pass the payer's plan storage (1 GB on Standard, 100 GB on Plus, 1,000 GB on Education and Premium, 10,000 GB on Enterprise, Staff and Promo); stored content is never touched, and bandwidth and storage are never charged. An audio/mpeg (MP3) declaration is bounded at 178257920 bytes, 170 MiB, and a larger one is rejected the same way; read media_audio_bytes to preflight it. A video/mp4 or video/webm declaration is bounded by the project's plan, 500000000 bytes, 500 MB, on Standard and 1000000000 bytes, 1 GB, on every other plan, and a larger one is rejected the same way, naming the limit that applies; read media_video_bytes from GET /api/project/capabilities or GET /api/media-folders/{id}?include=upload_limits to preflight it. A plan change affects only later declarations: stored videos keep playing. Read media_image_bytes from the capabilities document to preflight the image bound, and project_content_bytes there, or content_limit_bytes on the project, to know any custom storage ceiling. An optional tag is stored on the ready media object and is not redeclared at commit. An optional source_filename records the caller's original file name when the client transcoded the bytes before upload; the ready object's filename is then derived from it so distinct sources never collide (photo.png uploaded as photo.webp is stored as photo.png.webp, photo.jpg as photo.jpg.webp, and a source photo.webp stays photo.webp).", properties: {context: {type: string, maxLength: 8192, description: "The new object's context: markdown saying what it is for, where it is used and how it stays current (at most 8 KiB). An MCP tool call without one is context_required; another agent's create without one is answered with a context_missing warning. An uploader's context is left out, answered with a context_not_stored warning."}, filename: {type: string, minLength: 1, maxLength: 255, description: "Name of the bytes being uploaded, as they will be sent: a bare file name of at most 255 UTF-8 bytes, without a directory, backslash or control characters."}, source_filename: {type: string, minLength: 1, maxLength: 255, description: "Caller's original file name before any client-side transcode. Bare file name only, at most 255 UTF-8 bytes. Stored verbatim on the ready media as source_filename and used to derive filename."}, content_type: {type: string, enum: [image/png, image/jpeg, image/webp, image/gif, video/mp4, video/webm, audio/mpeg]}, bytes: {type: integer, minimum: 1, maximum: 1073741824}, sha256: {type: string, pattern: "^[a-f0-9]{64}$"}, tag: {type: string, pattern: "^[A-Za-z0-9]{1,32}$"}, folder_id: {type: string, description: "The media folder the ready media lands in; omitted lands it at the library root. The folder must exist when the upload is declared (invalid_request at folder_id otherwise) and when it commits (the operation fails with invalid_request: declare it again). An uploader (docs/uploaders.md) must send one of its folders (outside_upload_scope otherwise)."}}}
+    MediaFolder: {type: object, additionalProperties: false, required: [id, name, parent_id, revision, created_at, updated_at], description: "One media library folder. A playlist selector by:folder plays the ready files directly inside it, not those of its subfolders.", properties: {project_id: {type: string}, library: {type: boolean, readOnly: true, description: "true on a read-only item of the organization's Library project (PUT /api/organizations/{org_id}/library), listed with library=true or read by id: use it (page media references, by:folder selectors on its folders, screen schedules and stacks, from_template), never change it; project_id names the Library. Absent on the project's own items."}, id: {type: string}, name: {type: string, minLength: 1, maxLength: 100}, parent_id: {anyOf: [{type: string}, {type: "null"}], description: "The folder holding this one; null at the library root."}, files: {type: integer, minimum: 0, description: "Ready files directly inside this folder, not those of its subfolders. Present in the list."}, bytes: {type: integer, minimum: 0, description: "Stored bytes of the ready files directly inside this folder. Present in the list."}, kinds: {type: object, additionalProperties: false, required: [image, video, audio], description: "How many of the ready files directly inside this folder are of each primitive. Present in the list.", properties: {image: {type: integer, minimum: 0}, video: {type: integer, minimum: 0}, audio: {type: integer, minimum: 0}}}, media_video_bytes: {type: integer, enum: [500000000, 1000000000], readOnly: true, description: "The maximum size in bytes for one video upload under the project's effective limits. Included only on a folder read with include=upload_limits, for folders in the current project."}, revision: {type: integer}, created_at: {type: string, format: date-time}, updated_at: {type: string, format: date-time}}}
     MediaFolderList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 1000, items: {$ref: "#/components/schemas/MediaFolder"}}}}
     MediaFolderCreate: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 100, description: "Trimmed; 1 to 100 Unicode characters, no controls, not . or .."}, parent_id: {anyOf: [{type: string}, {type: "null"}], description: "The folder to create it in; null or absent for the library root."}}}
     MediaFolderPatch: {type: object, additionalProperties: false, minProperties: 1, properties: {name: {type: string, minLength: 1, maxLength: 100, description: "Trimmed; 1 to 100 Unicode characters, no controls, not . or .."}, parent_id: {anyOf: [{type: string}, {type: "null"}], description: "Move the folder into this one; null for the library root."}}}
@@ -41646,7 +41832,7 @@ components:
       description: >-
         The built-in cards library the Player carries (docs/player-compatibility.md §3.1): the library CalVer and each card's semver, whose major says which card placements the screen renders. Stored on the screen with the rest of player. Malformed entries are dropped one by one; it is never a 400.
       properties:
-        cardml: {type: integer, minimum: 1, maximum: 1000, description: "CardML interpreter language level. With this declaration the backend selects the newest compatible retained revision within each pinned card major by CardML level and declared features. When none qualifies it omits the card with card_unavailable diagnostics. Omit for bundled-library compatibility."}
+        cardml: {type: integer, minimum: 0, maximum: 1000, description: "CardML interpreter language level. With a positive level the backend selects the newest compatible retained revision within each pinned card major by CardML level and declared features. When none qualifies it omits the card with card_unavailable diagnostics. An explicit 0 reports that the Player cannot draw cards (a web Player whose page cannot run the card engine sends it): every card placement is omitted with card_unavailable. Omit it, or send a library alone, for bundled-library compatibility: the projection is unchanged."}
         features: {type: array, maxItems: 64, uniqueItems: true, items: {type: string, pattern: "^[A-Za-z][A-Za-z0-9-]{0,39}$"}, description: "CardML features implemented, including case-sensitive tickMs. Malformed entries are dropped individually."}
         library: {type: string, minLength: 1, maxLength: 40, description: "Cards library CalVer YY.MM.N."}
         versions: {type: object, maxProperties: 256, additionalProperties: {type: string, pattern: "^[0-9]+[.][0-9]+[.][0-9]+$"}, description: "Card id to semver, for example {clock: 1.1.0, menu: 1.0.0}."}
@@ -41926,8 +42112,8 @@ components:
         card: {$ref: "#/components/schemas/RuntimeTransitionCard"}
     RuntimeTransitionCard:
       type: object
-      required: [primitive, card, major, params, version, src, sha256, model, requires]
-      description: The same projected card content as a canvas card, without canvas placement geometry. Stinger is pinned to major 1; params includes durationMs and hangMs.
+      required: [primitive, card, major, params, version, src, sha256, requires]
+      description: The same projected card content as a canvas card, without canvas placement geometry. Stinger is pinned to major 1; params includes durationMs and hangMs. model is present for a revision that requires CardML 1 and absent for one that requires CardML 2, which is helper-only.
       properties:
         primitive: {type: string, enum: [card]}
         card: {type: string, enum: [stinger]}
@@ -42318,7 +42504,7 @@ components:
       type: object
       required: [id, primitive, card, major, params, rect, layer, contentFit]
       description: >-
-        A built-in card. For a Player declaring CardML capabilities, the backend selects the newest compatible published revision within the pinned major, considering retained revisions and all required features; when none qualifies it omits the card with card_unavailable diagnostics and removes empty pages. The Player merges the card's defaults, then params, then, when data is present, the dynamic properties of the document at GET /screen/card-data/{data} (only keys the card marks dynamic). A card with data stays hidden until its first document arrives and then fades in; screen.card_data_changed for the key refetches it in place. feed, when present, is fetched from the same route and passed to the card as its feed. A Player that lacks the card or its major draws nothing for it. A string in params or in the data document that begins with media: is a media reference, media:<id>, that the Player resolves to bytes it holds before the card draws it, and blanks when it cannot; it never passes a URL from params or data to a card. media lists the ready images params name, with the descriptors an image primitive's resolvedMedia carries, so the Player downloads and verifies them when the manifest arrives; a reference to media gone since publish is absent and the card draws its fallback. Media a data document names come from /media/{media_id} when the document arrives (ETag is the sha256). Card media never hold a page. The backend has already expanded a placement's {screen.name}, {screen.timezone}, {screen.field.NAME} and {screen.location} tokens for this screen, so params and data carry its own values.
+        A built-in card. For a Player declaring CardML capabilities, the backend selects the newest compatible published revision within the pinned major, considering retained revisions and all required features; when none qualifies it omits the card with card_unavailable diagnostics and removes empty pages. A Player that declared CardML level 0 explicitly (it reports it cannot draw cards; the screen's player.cards.can_show is false) is sent no card placements at all. The Player merges the card's defaults, then params, then, when data is present, the dynamic properties of the document at GET /screen/card-data/{data} (only keys the card marks dynamic). A card with data stays hidden until its first document arrives and then fades in; screen.card_data_changed for the key refetches it in place. feed, when present, is fetched from the same route and passed to the card as its feed. A Player that lacks the card or its major draws nothing for it. A string in params or in the data document that begins with media: is a media reference, media:<id>, that the Player resolves to bytes it holds before the card draws it, and blanks when it cannot; it never passes a URL from params or data to a card. media lists the ready images params name, with the descriptors an image primitive's resolvedMedia carries, so the Player downloads and verifies them when the manifest arrives; a reference to media gone since publish is absent and the card draws its fallback. Media a data document names come from /media/{media_id} when the document arrives (ETag is the sha256). Card media never hold a page. The backend has already expanded a placement's {screen.name}, {screen.timezone}, {screen.field.NAME} and {screen.location} tokens for this screen, so params and data carry its own values.
       properties:
         id: {type: string}
         primitive: {type: string, enum: [card]}
@@ -42567,7 +42753,7 @@ components:
           format: email
           minLength: 3
           maxLength: 254
-          description: The person’s verified email address. Unknown email, no password, and wrong password return the same unauthorized response.
+          description: The person’s verified email address. Unknown email, no password, and wrong password return the same 401 password_invalid response.
         password:
           type: string
           minLength: 12
@@ -43818,6 +44004,7 @@ x-problem-codes:
   - invalid_request
   - project_required
   - unauthorized
+  - password_invalid
   - credential_retired
   - client_update_required
   - forbidden
@@ -43940,8 +44127,11 @@ x-problem-codes:
   - invitation_expired
   - invitation_consumed
   - invitation_email_mismatch
+  - passkey_sign_in_required
+  - staff_passkey_sign_in_required
   - reauthentication_required
   - member_limit_reached
+  - service_client_limit_reached
   - last_credential
   - sso_required
   - no_project
