@@ -199,7 +199,7 @@ paths:
     post:
       x-screenrig-access: write
       operationId: createAgentProject
-      description: Creates a named project owned by the verified responsible person. With no organization named, it goes to the person's verified-domain organization, else the current project's organization, else the organization the person used most recently among those they administer or hold as their free one, else a new organization. An organization name selects exactly one visible match, otherwise creates a new organization. A person holds one free Standard organization; a new organization beyond it is free_organization_limit, naming the one they hold. An organization holds at most as many live projects as its plan allows (Standard 1, Plus 3, Premium 10, Education 50, Enterprise 100, widened by its featuresets); one more is project_limit_reached, whose required_plan names the plan with room, absent at Enterprise (contact support). A new organization takes data_region, else the region of the organization the person already works in, else us; naming a data_region other than an existing organization's is 409 data_region_mismatch. An exact idempotent retry redelivers its sealed membership credential for ten minutes. Enrollment is exempt from the limit. Under an agent access JWT (identity scope, access:manage, a grant with identity access Manage) no project token is delivered; the project joins the grant with Manage and every capability, and a refresh with its project_id returns a token for it.
+      description: Creates a named project owned by the verified responsible person. With no organization named, it goes to the person's verified-domain organization, else the current project's organization, else the organization the person used most recently among those they administer or hold as their free one, else a new organization. An organization name selects exactly one visible match, otherwise creates a new organization. A person holds one free Standard organization; a new organization beyond it is free_organization_limit, naming the one they hold. An organization holds at most as many live projects as its plan allows (Standard 1, Plus 3, Premium 10, Education 50, Enterprise 100, widened by its featuresets); one more is project_limit_reached, whose required_plan names the plan with room, absent at Enterprise (contact support). A new organization takes data_region, else the region of the organization the person already works in, else the region of the country it is created from, else us; naming a data_region other than an existing organization's is 409 data_region_mismatch. An exact idempotent retry redelivers its sealed membership credential for ten minutes. Enrollment is exempt from the limit. Under an agent access JWT (identity scope, access:manage, a grant with identity access Manage) no project token is delivered; the project joins the grant with Manage and every capability, and a refresh with its project_id returns a token for it.
       security:
         - agentIdentityBearer: []
         - dashboardSession: []
@@ -18016,7 +18016,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Creates a native-only pairing session from a player Ed25519 public key. Unclaimed native pairing lasts seventy-two hours. A successful claim reserves a screen and stores durable encrypted delivery independently of the locator expiry. It does not bind the public key to a project until signed completion for that exact pairing credential and nonce. Cookies, query credentials, cross-site origins, and Authorization are rejected. Exact Idempotency-Key replay precedes new abuse admission. The response never sets a cookie. An already-bound or explicitly retired public key returns enrollment_bound.
+      description: Creates a native-only pairing session from a player public key (OKP Ed25519 or AKP ML-DSA-87). Unclaimed native pairing lasts seventy-two hours. A successful claim reserves a screen and stores durable encrypted delivery independently of the locator expiry. It does not bind the public key to a project until signed completion for that exact pairing credential and nonce. Cookies, query credentials, cross-site origins, and Authorization are rejected. Exact Idempotency-Key replay precedes new abuse admission. The response never sets a cookie. An already-bound or explicitly retired public key returns enrollment_bound.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -18106,7 +18106,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Completes native pairing with a completion nonce and an EdDSA compact JWS (op=pairing.complete) whose request_hash binds the exact pairing credential and completion nonce. No cookie is accepted or set. No ScreenRig-Device credential is issued. The player next mints ScreenRig-Session from a possession proof.
+      description: Completes native pairing with a completion nonce and a compact JWS (op=pairing.complete) whose request_hash binds the exact pairing credential and completion nonce. No cookie is accepted or set. No ScreenRig-Device credential is issued. The player next mints ScreenRig-Session from a possession proof.
       security:
         - nativePairingAuthorization: []
       requestBody:
@@ -18170,7 +18170,7 @@ paths:
               $ref: '#/components/schemas/NativeIdentityChallengeRequest'
       responses:
         '201':
-          description: Challenge nonce for an EdDSA compact JWS proof; no Set-Cookie.
+          description: Challenge nonce for a compact JWS proof; no Set-Cookie.
           headers:
             Cache-Control:
               schema:
@@ -18211,7 +18211,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Verifies an EdDSA compact JWS (op=session.mint) against the enrolled public key and returns a signed seven-day ScreenRig-Session. Paired Players renew after one day with jitter through this same signed mint; renewal replaces the credential without closing an existing runtime stream. Renewal metadata is optional to readers and does not require a Player update. Cookies are neither accepted nor set. Exact Idempotency-Key replay precedes new abuse admission. An archived screen still mints a session so the player can show the archived glass. Session mint requires the exact durable project and screen binding established by signed completion; pending claim offers have no session authority. Exact replay rechecks that binding and rejects retired identities. A stored session the screen has moved past (a hold, adoption, replace or recovery changed its content generation or the key's binding) is never returned; the request is a fresh mint attempt, which the spent proof of an exact retry fails (proof_invalid) and a new proof under the same or a new Idempotency-Key passes.
+      description: Verifies a compact JWS (op=session.mint) against the enrolled public key and returns a signed seven-day ScreenRig-Session. Paired Players renew after one day with jitter through this same signed mint; renewal replaces the credential without closing an existing runtime stream. Renewal metadata is optional to readers and does not require a Player update. Cookies are neither accepted nor set. Exact Idempotency-Key replay precedes new abuse admission. An archived screen still mints a session so the player can show the archived glass. Session mint requires the exact durable project and screen binding established by signed completion; pending claim offers have no session authority. Exact replay rechecks that binding and rejects retired identities. A stored session the screen has moved past (a hold, adoption, replace or recovery changed its content generation or the key's binding) is never returned; the request is a fresh mint attempt, which the spent proof of an exact retry fails (proof_invalid) and a new proof under the same or a new Idempotency-Key passes.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -18323,7 +18323,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: 'The on-player reset, invoked only by an explicit confirmed operator action on the device. Failed pairing, session minting, or network access never automatically invokes this operation or clears the Player''s local key. The endpoint verifies an EdDSA compact JWS (op=identity.reset). The screen bound to this key is archived with archive_reason device_reset (already archived: unchanged), and the key stays bound to it: a device that still holds the key mints an archived session (dark glass) and resumes on unarchive with no re-pairing, and the key cannot start a new pairing (enrollment_bound). Pending native claim offers for the key are withdrawn. A key that never bound a screen, or a key already retired by screen recovery, becomes terminal instead: it cannot pair or mint sessions again, and resetting a retired key never touches the screen its successor owns. If the enrolled project has been deleted, signed reset makes the orphaned key terminal without archiving another screen, so the device can pair anew. After a lost response, the Player keeps its local key and can retry with a new challenge and fresh signed proof. A network error alone does not confirm a reset or authorize clearing that key (docs/player-compatibility.md §5.1). No project bearer. Cookies are neither accepted nor set.'
+      description: 'The on-player reset, invoked only by an explicit confirmed operator action on the device. Failed pairing, session minting, or network access never automatically invokes this operation or clears the Player''s local key. The endpoint verifies a compact JWS (op=identity.reset). The screen bound to this key is archived with archive_reason device_reset (already archived: unchanged), and the key stays bound to it: a device that still holds the key mints an archived session (dark glass) and resumes on unarchive with no re-pairing, and the key cannot start a new pairing (enrollment_bound). Pending native claim offers for the key are withdrawn. A key that never bound a screen, or a key already retired by screen recovery, becomes terminal instead: it cannot pair or mint sessions again, and resetting a retired key never touches the screen its successor owns. If the enrolled project has been deleted, signed reset makes the orphaned key terminal without archiving another screen, so the device can pair anew. After a lost response, the Player keeps its local key and can retry with a new challenge and fresh signed proof. A network error alone does not confirm a reset or authorize clearing that key (docs/player-compatibility.md §5.1). No project bearer. Cookies are neither accepted nor set.'
       requestBody:
         required: true
         content:
@@ -23130,7 +23130,7 @@ paths:
           maxLength: 200
     post:
       operationId: dashboardOrganizationsResetMemberSignIn
-      description: A designated admin resets a home member's sign-in in one transaction. revoke_passkeys removes every passkey and revoke_password removes the password; either one ends every session, revokes the person's dashboard links, drops a pending email address change and refuses every token already issued to them. send_reset emails a sign-in reset link to the person's verified address (the link is never returned; reset_expires_at says when it expires) and supersedes any outstanding one. At least one of the three is true. Revocations that leave the person no password and no passkey without send_reset are invalid_request at send_reset, so nobody is locked out. send_reset to a person without a verified address is member_email_unverified. A person whose organization requires single sign-on keeps that way in, so revoking their password and passkeys alone is allowed. A person an identity provider manages is managed_member, a designated admin of the organization is organization_admin_member, a person whose organization is held for an import is resource_conflict, and an admin acting on themself is forbidden. The person is told by email when a passkey or their password is removed. Recorded in the organization audit as organization.member_sign_in_reset and in the person's account audit. Requires a fresh proof of kind organization_member_change bound to the person's user id. People only; agents and bearer credentials have no route.
+      description: A designated admin resets a home member's sign-in in one transaction. revoke_passkeys removes every passkey and revoke_password removes the password; either one ends every session, revokes the person's dashboard links, drops a pending email address change and refuses every token already issued to them. send_reset emails a sign-in reset link to the person's verified address (the link is never returned; reset_expires_at says when it expires) and supersedes any outstanding one. At least one of the three is true. Revocations that leave the person no password and no passkey without send_reset are invalid_request at send_reset, so nobody is locked out. send_reset to a person without a verified address is member_email_unverified. A person whose organization requires single sign-on keeps that way in, so revoking their password and passkeys alone is allowed; send_reset to such a person, unless they are one of its break-glass admins, is resource_conflict, since the link could never be completed. A person an identity provider manages is managed_member, a designated admin of the organization is organization_admin_member, a person whose organization is held for an import is resource_conflict, and an admin acting on themself is forbidden. The person is told by email when a passkey or their password is removed. Recorded in the organization audit as organization.member_sign_in_reset and in the person's account audit. Requires a fresh proof of kind organization_member_change bound to the person's user id. People only; agents and bearer credentials have no route.
       security:
         - dashboardSession: []
       requestBody:
@@ -31149,7 +31149,7 @@ components:
           $ref: '#/components/schemas/ProjectName'
         data_region:
           $ref: '#/components/schemas/DataRegion'
-          description: The data region of the organization this creates. Absent, a new organization takes the region of the organization the creator already works in (the current project's, the one that verified their email domain, their default one), else us. Placing the project in an existing organization of another region is 409 data_region_mismatch; the same region, or none, is fine.
+          description: The data region of the organization this creates. Absent, a new organization takes the region of the organization the creator already works in (the current project's, the one that verified their email domain, their default one), else the region of the country it is created from (the browser's country, or for an agent the country its person last signed in from), else us. Placing the project in an existing organization of another region is 409 data_region_mismatch; the same region, or none, is fine.
     CreatedProject:
       type: object
       additionalProperties: false
@@ -32295,6 +32295,30 @@ components:
       enum: [us, ca, eu, apac]
       description: >-
         Where the objects an organization's projects upload (videos, images, web applications, key storage and the like) are stored: us (United States), ca (Canada), eu (Europe) or apac (Asia-Pacific). It is chosen when the organization is created, never changes, and is best effort: screenRIG is a global service, and delivery through the Cloudflare network may cache objects closer to the screen. Organizations from before regions are ca.
+    NetworkPlace:
+      type: object
+      additionalProperties: false
+      required: [country, observed_at]
+      description: >-
+        Where Cloudflare places the network the screen's latest runtime request came from, derived from its IP address: approximate, and the network's location rather than the screen's. Written when the place moves; absent until a request names a country. Kept while the screen is archived. Project cannot write it.
+      properties:
+        country: {type: string, pattern: '^[A-Z]{2}$', description: ISO 3166-1 alpha-2 country code.}
+        region_code: {type: string, maxLength: 8, description: "The region's ISO 3166-2 subdivision code without the country prefix, such as ON."}
+        region: {type: string, maxLength: 64}
+        city: {type: string, maxLength: 64}
+        timezone: {type: string, maxLength: 64, description: IANA time zone of the network's location.}
+        observed_at: {type: string, format: date-time, description: When this place was first seen.}
+    ClientPlace:
+      type: object
+      additionalProperties: false
+      required: [country, observed_at]
+      description: >-
+        Where Cloudflare places the IP address a request came from: approximate, and the network's location rather than the person's or device's.
+      properties:
+        country: {type: string, pattern: '^[A-Z]{2}$', description: ISO 3166-1 alpha-2 country code.}
+        region: {type: string, maxLength: 64}
+        city: {type: string, maxLength: 64}
+        observed_at: {type: string, format: date-time}
     SSOErrorCode:
       type: string
       enum: [no_email, email_unverified, domain_not_allowed, account_exists, managed_elsewhere, subject_mismatch, not_provisioned, sso_required, staff_account, expired, bad_state, interaction_required, provider_refused, provider_unavailable, provider_suspended, verification_failed, deactivated]
@@ -33094,6 +33118,9 @@ components:
           type: string
           format: date-time
           description: The time of this member's latest activity in the project other than a refused sign-in (listMemberActivity). Present only where the viewer may read that activity (themself; every member for the owner, an organization admin or a staff shadow) and the member has any.
+        last_active_place:
+          $ref: '#/components/schemas/ClientPlace'
+          description: Where Cloudflare places the address of the activity last_active_at names (observed_at is that time). Present with last_active_at when that activity names a country.
         upload_scope:
           $ref: '#/components/schemas/UploadScope'
           description: "Present for an uploader: the playlists and folders the member is limited to (docs/uploaders.md). An uploader never approves reviews (can_approve is false)."
@@ -33149,6 +33176,9 @@ components:
         resource: {$ref: '#/components/schemas/MemberActivityResource'}
         request_id: {type: string}
         client_ip: {type: string, description: "The client address under the server's trusted-proxy rule."}
+        client_country: {type: string, pattern: '^[A-Z]{2}$', description: "The ISO 3166-1 alpha-2 country Cloudflare places client_ip in; absent when it names none."}
+        client_region: {type: string, maxLength: 64, description: "The region Cloudflare places client_ip in, with client_country."}
+        client_city: {type: string, maxLength: 64, description: "The city Cloudflare places client_ip in, with client_country."}
         client: {$ref: '#/components/schemas/MemberActivityClient'}
         auth_method: {type: string, enum: [password, passkey, sso], description: "How a sign-in, refused sign-in or proof was made."}
         email: {type: string, description: "The normalized address a refused password sign-in named."}
@@ -34337,7 +34367,7 @@ components:
           description: The person chose to receive product news by email. Stored as consent with the person.
         data_region:
           $ref: '#/components/schemas/DataRegion'
-          description: The data region of the organization the signup creates. Absent, it takes the region of the organization the address's domain belongs to, else us.
+          description: The data region of the organization the signup creates. Absent, it takes the region of the organization the address's domain belongs to, else the region of the country you sign up from, else us.
         credential:
           oneOf:
             - $ref: '#/components/schemas/DashboardPasskeyProof'
@@ -34574,7 +34604,7 @@ components:
           $ref: '#/components/schemas/ProjectName'
         data_region:
           $ref: '#/components/schemas/DataRegion'
-          description: The data region of the organization enrollment creates. Absent, it takes the region of the organizations the address already reaches (the organization that verified its domain, the person's default one), else us.
+          description: The data region of the organization enrollment creates. Absent, it takes the region of the organizations the address already reaches (the organization that verified its domain, the person's default one), else the region of the country the enrollment request comes from, else us.
     Project:
       type: object
       additionalProperties: false
@@ -34814,6 +34844,9 @@ components:
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
         last_used_at: {type: string, format: date-time}
+        last_place:
+          $ref: '#/components/schemas/ClientPlace'
+          description: Where Cloudflare places the network of the client's latest counted request. Present only on the dashboard's list and read, for the project owner, organization admins and a staff shadow (those who read members' activity); never on a bearer or MCP read.
         authenticated_requests: {type: integer}
         tokens_issued: {type: integer}
         revoked_at: {type: string, format: date-time}
@@ -35039,6 +35072,9 @@ components:
         last_used_at:
           type: string
           format: date-time
+        last_place:
+          $ref: '#/components/schemas/ClientPlace'
+          description: Where Cloudflare places the network the agent last refreshed its access from, on this project's membership; the agent's location, never its person's. Present only for the project owner, organization admins and a staff shadow (those who read members' activity), and once a refresh names a country.
         revoked_at:
           type: string
           format: date-time
@@ -37732,6 +37768,8 @@ components:
           maxLength: 45
           description: >-
             Last client IP observed when a paired runtime SSE connected, IPv4 or IPv6 textual form. Absent until the first paired runtime SSE connect. Operational metadata; IDs and IPs are never authorization. Project cannot write it.
+        network_place:
+          $ref: "#/components/schemas/NetworkPlace"
         last_outage:
           $ref: "#/components/schemas/ScreenOutage"
         host:
@@ -37762,7 +37800,7 @@ components:
       additionalProperties: false
       required: [platform]
       description: >-
-        The shell and hardware a player runs on, as the player reported it. A HINT that names a device; never a credential, never authorization. Only the Ed25519 key authorizes. Stored per screen, replaced by every session mint that carries one, deleted with the screen, never written to operation logs, never echoed in problem responses, and never returned to any project other than the owner's. Read-only on the project API; ScreenPatch cannot write it.
+        The shell and hardware a player runs on, as the player reported it. A HINT that names a device; never a credential, never authorization. Only the identity key authorizes. Stored per screen, replaced by every session mint that carries one, deleted with the screen, never written to operation logs, never echoed in problem responses, and never returned to any project other than the owner's. Read-only on the project API; ScreenPatch cannot write it.
       properties:
         platform: {type: string, pattern: "^[a-z][a-z0-9-]{0,31}$", description: "Registered values: tizen, android, windows, qt, apple, chromeos, browser, brightsign, vega. Another value matching the pattern is stored as the player reported it."}
         host_version: {type: string, minLength: 1, maxLength: 40, description: "Shell or container product version, CalVer or vendor form."}
@@ -41504,6 +41542,15 @@ components:
     PairingComplete: {type: object, additionalProperties: true, required: [completion_nonce], properties: {completion_nonce: {type: string, pattern: "^[A-Za-z0-9_-]{43}$"}}}
     PairingCompletion: {type: object, additionalProperties: true, required: [screen, public_url], properties: {screen: {$ref: "#/components/schemas/RuntimePairingScreen"}, public_url: {type: string, format: uri}}}
     PlayerPublicKey:
+      description: >-
+        The Player's public identity key: OKP Ed25519 or AKP ML-DSA-87 (RFC 9964). The members of each are exactly those listed; any other member, a private member, or a key of the other family's members is refused. kid is the RFC 7638 SHA-256 thumbprint (OKP: crv, kty, x; AKP: alg, kty, pub). A proof signed by an OKP key carries the JWS alg EdDSA, one by an AKP key carries ML-DSA-87 (pure, empty context); any other pairing is refused.
+      oneOf:
+        - {$ref: "#/components/schemas/PlayerPublicKeyOKP"}
+        - {$ref: "#/components/schemas/PlayerPublicKeyAKP"}
+      discriminator:
+        propertyName: kty
+        mapping: {OKP: "#/components/schemas/PlayerPublicKeyOKP", AKP: "#/components/schemas/PlayerPublicKeyAKP"}
+    PlayerPublicKeyOKP:
       type: object
       additionalProperties: false
       required: [kty, crv, x]
@@ -41512,6 +41559,15 @@ components:
         crv: {type: string, enum: [Ed25519]}
         x: {type: string, pattern: "^[A-Za-z0-9_-]{43}$", description: Base64url 32-byte Ed25519 public key.}
         kid: {type: string, pattern: "^[A-Za-z0-9_-]{43}$", description: Optional RFC 7638 SHA-256 JWK thumbprint; the server computes kid from the JWK.}
+    PlayerPublicKeyAKP:
+      type: object
+      additionalProperties: false
+      required: [kty, alg, pub]
+      properties:
+        kty: {type: string, enum: [AKP]}
+        alg: {type: string, enum: [ML-DSA-87]}
+        pub: {type: string, minLength: 3456, maxLength: 3456, pattern: "^[A-Za-z0-9_-]+$", description: "Base64url 2592-byte ML-DSA-87 public key (FIPS 204)."}
+        kid: {type: string, pattern: "^[A-Za-z0-9_-]{43}$", description: "Optional RFC 7638 SHA-256 JWK thumbprint over alg, kty and pub; the server computes kid from the JWK."}
     NativePairingStart:
       type: object
       additionalProperties: true
@@ -41520,7 +41576,7 @@ components:
       properties:
         kid: {type: string, pattern: "^[A-Za-z0-9_-]{43}$"}
         public_key: {$ref: "#/components/schemas/PlayerPublicKey"}
-        signature: {type: string, minLength: 80, maxLength: 4096}
+        signature: {type: string, minLength: 80, maxLength: 8192}
         host: {$ref: "#/components/schemas/RuntimeHostHint"}
         fleet_link: {type: string, pattern: "^srfl_[A-Za-z0-9_-]{43}$", description: "Optional fleet link secret from the Player URL fragment (#fleet=). A valid, enabled link that has not expired claims this pairing session for its project at once, or recovers the device's earlier screen; the answer's fleet_link reports which. Like host, it is read tolerantly: a malformed or unknown value never refuses the start."}
     NativePairingComplete:
@@ -41531,7 +41587,7 @@ components:
         kid: {type: string, pattern: "^[A-Za-z0-9_-]{43}$"}
         completion_nonce: {type: string, pattern: "^[A-Za-z0-9_-]{43}$"}
         public_key: {$ref: "#/components/schemas/PlayerPublicKey"}
-        signature: {type: string, minLength: 80, maxLength: 4096, description: Compact EdDSA JWS with op=pairing.complete and request_hash binding the exact pairing credential and completion nonce.}
+        signature: {type: string, minLength: 80, maxLength: 8192, description: "Compact JWS (EdDSA or ML-DSA-87, by the key) with op=pairing.complete and request_hash binding the exact pairing credential and completion nonce."}
         host: {$ref: "#/components/schemas/RuntimeHostHint"}
     NativeIdentityChallengeRequest:
       type: object
@@ -41559,11 +41615,11 @@ components:
       additionalProperties: true
       required: [kid, public_key, signature]
       description: >-
-        Compact JWS protected header is exactly {"alg":"EdDSA"}. Claims are kid, nonce, aud=screenrig-runtime, op, integer iat/exp, nonempty jti, and request_hash. Contextual proofs last at most 120 seconds and expire no later than their issued challenge. request_hash is lowercase SHA-256 hex of UTF-8 strings joined by one NUL, with no trailing NUL, starting with screenrig.native.identity.request.v1 and op. Append Idempotency-Key for pairing.start and session.mint; append the exact srp_ pairing credential then completion_nonce for pairing.complete; append nothing for identity.reset. Every proof must include request_hash. A cached operation result still requires a fresh issued proof or the exact accepted proof while its short-lived receipt remains valid. Duplicate or unknown JWS/JWK members, noncanonical base64url, and non-prime-order keys are rejected. Unknown request body members are ignored.
+        Compact JWS protected header is exactly {"alg":"EdDSA"} for an OKP key or {"alg":"ML-DSA-87"} for an AKP key. Claims are kid, nonce, aud=screenrig-runtime, op, integer iat/exp, nonempty jti, and request_hash. Contextual proofs last at most 120 seconds and expire no later than their issued challenge. request_hash is lowercase SHA-256 hex of UTF-8 strings joined by one NUL, with no trailing NUL, starting with screenrig.native.identity.request.v1 and op. Append Idempotency-Key for pairing.start and session.mint; append the exact srp_ pairing credential then completion_nonce for pairing.complete; append nothing for identity.reset. Every proof must include request_hash. A cached operation result still requires a fresh issued proof or the exact accepted proof while its short-lived receipt remains valid. Duplicate or unknown JWS/JWK members, noncanonical base64url, and non-prime-order keys are rejected. Unknown request body members are ignored.
       properties:
         kid: {type: string, pattern: "^[A-Za-z0-9_-]{43}$"}
         public_key: {$ref: "#/components/schemas/PlayerPublicKey"}
-        signature: {type: string, minLength: 80, maxLength: 4096, description: Compact EdDSA JWS.}
+        signature: {type: string, minLength: 80, maxLength: 8192, description: "Compact JWS: EdDSA for an OKP key and ML-DSA-87 for an AKP key."}
     NativeIdentitySessionRequest:
       type: object
       additionalProperties: true
@@ -41573,7 +41629,7 @@ components:
       properties:
         kid: {type: string, pattern: "^[A-Za-z0-9_-]{43}$"}
         public_key: {$ref: "#/components/schemas/PlayerPublicKey"}
-        signature: {type: string, minLength: 80, maxLength: 4096, description: Compact EdDSA JWS with op=session.mint.}
+        signature: {type: string, minLength: 80, maxLength: 8192, description: "Compact JWS (EdDSA or ML-DSA-87, by the key) with op=session.mint."}
         host: {$ref: "#/components/schemas/RuntimeHostHint"}
         playback: {$ref: "#/components/schemas/PlaybackHandshake"}
         player: {$ref: "#/components/schemas/PlayerIdentity"}
@@ -44133,6 +44189,7 @@ x-problem-codes:
   - library_no_screens
   - guest_not_allowed
   - ip_not_allowed
+  - country_not_allowed
   - managed_member
   - organization_admin_member
   - member_owns_projects
