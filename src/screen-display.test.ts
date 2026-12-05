@@ -10,7 +10,7 @@ import { ExitCode } from "./exit-codes.js";
 import { run } from "./main.js";
 import { type CliRuntime } from "./runtime.js";
 import { commandLines } from "./screen-commands.js";
-import { displayLines, displayScheduleWrite, displayUntil, displayWarnings, rebootScheduleLines, rebootScheduleWrite, rebootWindowList, rebootWindowOption } from "./screen-display.js";
+import { displayLines, displayScheduleWrite, displayUntil, displayWarnings, rebootScheduleLines, rebootScheduleWrite, windowList, rebootWindowOption, updateScheduleLines, updateScheduleWrite, updateWindowOption } from "./screen-display.js";
 import { volumeLines, volumeWrite } from "./screen-volume.js";
 import { testTemp } from "./test-temp.js";
 import { memoryBackend, type FakeTransport } from "./transport/fake.js";
@@ -66,7 +66,7 @@ function screen(id: string, extra: Partial<Screen> = {}): Screen {
 
 function fleet(): FakeTransport {
   const transport = memoryBackend({ now: () => NOW });
-  transport.putScreen!(screen(LOBBY, { host: { platform: "android", capabilities: ["reboot", "display_power.cec"] } as unknown as Screen["host"] }));
+  transport.putScreen!(screen(LOBBY, { host: { platform: "android", capabilities: ["reboot", "display_power.cec", "update.policy"] } as unknown as Screen["host"] }));
   transport.putScreen!(screen(PLAIN, { host: { platform: "web", capabilities: ["display_power.scrim"] } as unknown as Screen["host"] }));
   return transport;
 }
@@ -346,11 +346,11 @@ test("reboot schedule files are checked locally with paths, and show output roun
 });
 
 test("--window reads DAYS HH:MM-HH:MM or the campaign DAYS@HH:MM-HH:MM, at least five minutes long, up to sixteen", () => {
-  assert.deepEqual(rebootWindowList(rebootWindowOption("Mon-Sun 04:00-04:30")), [{ days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], start: "04:00", end: "04:30" }]);
-  assert.deepEqual(rebootWindowList(rebootWindowOption("sat,sun@22:00-02:00", rebootWindowOption("Mon-Fri 04:00-04:05"))), [
+  assert.deepEqual(windowList(rebootWindowOption("Mon-Sun 04:00-04:30")), [{ days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], start: "04:00", end: "04:30" }]);
+  assert.deepEqual(windowList(rebootWindowOption("sat,sun@22:00-02:00", rebootWindowOption("Mon-Fri 04:00-04:05"))), [
     { days: ["mon", "tue", "wed", "thu", "fri"], start: "04:00", end: "04:05" }, { days: ["sat", "sun"], start: "22:00", end: "02:00" },
   ]);
-  assert.deepEqual(rebootWindowList(rebootWindowOption("daily")), [{ days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] }], "a window without edges is the whole day");
+  assert.deepEqual(windowList(rebootWindowOption("daily")), [{ days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] }], "a window without edges is the whole day");
   assert.throws(() => rebootWindowOption("Mon 04:00-04:04"), /5 minutes to 24 hours/);
   assert.throws(() => rebootWindowOption("Funday 04:00-05:00"), /--window "Funday 04:00-05:00": "funday" is not a day/);
   assert.throws(() => rebootWindowOption("Mon 25:00-26:00"), /--window/);
@@ -671,4 +671,83 @@ test("screen.volume_requested renders as logfmt", () => {
   const base = { cursor: "ev1_1", at: "2026-08-14T17:00:00Z", severity: "info", resource: { type: "screen", id: LOBBY } };
   assert.equal(formatEventLine({ ...base, type: "screen.volume_requested", message: "Screen volume requested", details: { volume_id: "vol_ABCDEFGH12", level: 40, muted: false } } as never),
     `at=2026-08-14T17:00:00Z type=screen.volume_requested severity=info resource_type=screen resource_id=${LOBBY} level=40 muted=false volume_id=vol_ABCDEFGH12`);
+});
+
+test("update window files and --window need both times and at least two hours", () => {
+  const windows = [{ days: ["mon", "fri"], start: "02:00", end: "05:00" }];
+  assert.deepEqual(updateScheduleWrite({ windows }), { windows });
+  assert.deepEqual(updateScheduleWrite({ ok: true, data: { update_schedule: { windows, updated_at: "x" }, player_release: { enforced: true } } }), { windows }, "show output round-trips");
+  for (const [document, pattern] of [
+    [{ windows: [] }, /windows must list 1 to 16/],
+    [{ windows: [{ days: ["mon"] }] }, /windows\[0\] needs a start and an end/],
+    [{ windows: [{ days: ["mon"], start: "02:00", end: "03:30" }] }, /windows\[0\] needs a start and an end at least 2 hours apart/],
+    [{ windows, enabled: true }, /unknown field "enabled"/],
+    [[], /must be an object/],
+  ] as const) assert.throws(() => updateScheduleWrite(document), pattern);
+  assert.deepEqual(windowList(updateWindowOption("Mon-Fri 02:00-05:00")), [{ days: ["mon", "tue", "wed", "thu", "fri"], start: "02:00", end: "05:00" }]);
+  assert.deepEqual(windowList(updateWindowOption("sat@22:00-02:00")), [{ days: ["sat"], start: "22:00", end: "02:00" }], "overnight");
+  assert.throws(() => updateWindowOption("Mon 02:00-03:59"), /at least 2 hours/);
+  assert.throws(() => updateWindowOption("daily"), /start and an end/);
+});
+
+test("Update windows lines show the windows and whether a release ring sets them", () => {
+  const schedule = { windows: [{ days: ["mon" as const], start: "02:00", end: "05:00" }], updated_at: "x" };
+  assert.deepEqual(updateScheduleLines(schedule, { windows: "screen", enforced: true }, "UTC"), ["Update windows: 1 window in UTC", "  mon 02:00-05:00"]);
+  assert.deepEqual(updateScheduleLines(schedule, { ring_id: "pilot", windows: "ring", enforced: true }, undefined), ["Update windows: 1 window (not in force: release ring pilot sets the windows)", "  mon 02:00-05:00"]);
+  assert.deepEqual(updateScheduleLines(undefined, { ring_id: "pilot", windows: "ring", enforced: true }, "UTC"), ["Update windows: set by release ring pilot"]);
+  assert.deepEqual(updateScheduleLines(undefined, undefined, "UTC"), []);
+});
+
+test("screen update-schedule set and clear: one screen, a fleet, a store-managed Player refused, bad input never sent", async () => {
+  const env = await enrolled();
+  const transport = fleet();
+  const set = await cli(["--json", "screen", "update-schedule", "set", LOBBY, "--window", "Mon-Fri 02:00-05:00", "--window", "Sat,Sun 01:00-06:00", "--expect-rev", "3"], transport, env);
+  assert.equal(set.code, ExitCode.Success, set.stdout);
+  const put = transport.calls.find((item) => item.method === "PUT" && item.path === `/api/screens/${LOBBY}/update-schedule`);
+  assert.deepEqual(put?.body, { windows: [{ days: ["mon", "tue", "wed", "thu", "fri"], start: "02:00", end: "05:00" }, { days: ["sat", "sun"], start: "01:00", end: "06:00" }] });
+  assert.equal(put?.headers?.["if-match"], '"3"');
+  assert.ok(put?.headers?.["idempotency-key"]);
+  assert.equal(set.envelope.data.update_schedule.windows.length, 2);
+  const shown = await cli(["--human", "screen", "show", LOBBY], transport, env);
+  assert.match(shown.stdout, /Update windows: 2 windows in America\/Los_Angeles\n  mon,tue,wed,thu,fri 02:00-05:00\n  sat,sun 01:00-06:00/);
+
+  await writeFile(path.join(env.cwd, "windows.json"), JSON.stringify({ windows: [{ days: ["sun"], start: "01:00", end: "04:00" }] }));
+  const file = await cli(["--json", "screen", "update-schedule", "set", LOBBY, "--file", "windows.json"], transport, env);
+  assert.equal(file.code, ExitCode.Success, file.stdout);
+  assert.deepEqual(transport.calls.filter((item) => item.method === "PUT").at(-1)?.body, { windows: [{ days: ["sun"], start: "01:00", end: "04:00" }] });
+
+  const refused = await cli(["--json", "screen", "update-schedule", "set", PLAIN, "--window", "Mon 02:00-05:00"], transport, env);
+  assert.equal(refused.code, ExitCode.Conflict, refused.stdout);
+  assert.equal(refused.envelope.error?.code, "update_schedule_unsupported");
+  assert.match(refused.envelope.error!.detail, /Nothing was stored.*through its store/);
+
+  const fleetSet = await cli(["--json", "screen", "update-schedule", "set", "--tag", "Lobby", "--window", "Mon 02:00-05:00"], transport, env);
+  assert.deepEqual((transport.calls.filter((item) => item.path === "/api/screens/actions").at(-1)?.body as { action: unknown }).action,
+    { type: "set_update_schedule", windows: [{ days: ["mon"], start: "02:00", end: "05:00" }] });
+  assert.equal(fleetSet.envelope.data.succeeded, 1);
+  assert.equal(fleetSet.envelope.data.results.find((item: any) => item.screen_id === PLAIN).problem.code, "update_schedule_unsupported");
+
+  const cleared = await cli(["--json", "screen", "update-schedule", "clear", LOBBY, "--expect-rev", "5"], transport, env);
+  assert.equal(cleared.code, ExitCode.Success, cleared.stdout);
+  const del = transport.calls.at(-1);
+  assert.equal(del?.method, "DELETE");
+  assert.equal(del?.path, `/api/screens/${LOBBY}/update-schedule`);
+  assert.equal(del?.headers?.["if-match"], '"5"');
+  assert.equal(cleared.envelope.data.update_schedule, undefined);
+  const fleetClear = await cli(["--json", "screen", "update-schedule", "clear", "--tag", "Lobby"], transport, env);
+  assert.equal(fleetClear.envelope.data.action, "clear_update_schedule");
+
+  const sent = transport.calls.filter((item) => item.path.includes("update-schedule") || item.path === "/api/screens/actions").length;
+  for (const argv of [
+    ["screen", "update-schedule", "set", LOBBY],
+    ["screen", "update-schedule", "set", LOBBY, "--window", "Mon 02:00-03:00"],
+    ["screen", "update-schedule", "set", LOBBY, "--window", "Mon 02:00-05:00", "--file", "windows.json"],
+    ["screen", "update-schedule", "set", LOBBY, PLAIN, "--window", "Mon 02:00-05:00", "--expect-rev", "3"],
+    ["screen", "update-schedule", "set", "--window", "Mon 02:00-05:00"],
+    ["screen", "update-schedule", "show", LOBBY],
+  ]) {
+    const result = await cli(["--json", ...argv], transport, env);
+    assert.equal(result.code, ExitCode.Usage, `${argv.join(" ")}: ${result.stdout}`);
+  }
+  assert.equal(transport.calls.filter((item) => item.path.includes("update-schedule") || item.path === "/api/screens/actions").length, sent, "usage errors must not reach the server");
 });

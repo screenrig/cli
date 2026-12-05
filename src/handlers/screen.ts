@@ -13,7 +13,7 @@ import { displayOutputObservationLines, kioskLines, menuPinLines } from "../scre
 import { screenFactsLines, screenFactsPatch, screenFieldsCell, screenListFacts, screenLocationCell } from "../screen-facts.js";
 import { networkSummaryLines } from "../screen-network.js";
 import { volumeLines, volumeProblem, volumeText, volumeWrite } from "../screen-volume.js";
-import { displayLines, displayPower, displayProblem, displayScheduleWrite, displayUntil, displayWarnings, playPageProblem, rebootProblem, rebootScheduleLines, rebootScheduleProblem, rebootScheduleWrite, rebootWindowList } from "../screen-display.js";
+import { displayLines, displayPower, displayProblem, displayScheduleWrite, displayUntil, displayWarnings, playPageProblem, rebootProblem, rebootScheduleLines, rebootScheduleProblem, rebootScheduleWrite, updateScheduleLines, updateScheduleProblem, updateScheduleWrite, windowList } from "../screen-display.js";
 import { commandCancelProblem, commandLines, commandResultText, expiresInSeconds, identifyDurationMs, identifyProblem, MAINTENANCE, maintenanceProblem, replaceProblem, replacedByLines, suspendMessage, suspendProblem, suspensionLines, type MaintenanceSpec } from "../screen-commands.js";
 import { flatFrameNote, frameRow, glassLines } from "../screen-glass.js";
 import { LIVE_WAIT_DEFAULT_MS, liveDurationSeconds, liveEndedError, liveHumanLines, liveNotReadyWarning, liveProblem, liveScreenId, liveSessionBody, liveWaitMs, settleLive } from "../screen-live.js";
@@ -599,6 +599,7 @@ export const handleScreenShow = commandHandler(async (args, runtime, resolved) =
       ...kioskLines(screen?.kiosk),
       ...menuPinLines(screen?.menu_pin),
       ...rebootScheduleLines(screen?.reboot_schedule, screen?.next_reboot_at, screen?.effective_timezone),
+      ...updateScheduleLines(screen?.update_schedule, screen?.player_release, screen?.effective_timezone),
       ...healthLines(screen?.health),
       ...networkSummaryLines(screen),
       ...outageLines(screen),
@@ -2582,7 +2583,7 @@ export const handleScreenRebootScheduleSet = commandHandler(async (args, runtime
   if (target.kind === "fleet") rejectFleetRevision(args, "screen reboot-schedule set");
   const write = file !== undefined
     ? rebootScheduleWrite(await readAuthoringJson(file, runtime))
-    : { enabled: !flagBool(args.flags, "disabled"), windows: rebootWindowList(windows!) };
+    : { enabled: !flagBool(args.flags, "disabled"), windows: windowList(windows!) };
   const client = clientFor(runtime, args, resolved.apiUrl, requireToken(resolved.token));
   if (target.kind === "fleet") return screenFleetAction(client, runtime, "Fleet reboot schedule set", target.selector, { type: "set_reboot_schedule", ...write });
   const id = target.id;
@@ -2618,6 +2619,55 @@ export const handleScreenRebootScheduleClear = commandHandler(async (args, runti
     envelope: jsonBody(response, client.requestId),
     exitCode: ExitCode.Success,
     human: rebootScheduleHuman(`Cleared the reboot schedule on ${id}`, response.body as Screen | undefined),
+  };
+}, true);
+
+function updateScheduleHuman(title: string, screen: Screen | undefined): string {
+  return [title, ...updateScheduleLines(screen?.update_schedule, screen?.player_release, screen?.effective_timezone), ...(screen?.revision !== undefined ? [`revision: ${screen.revision}`] : [])].join("\n");
+}
+
+export const handleScreenUpdateScheduleSet = commandHandler(async (args, runtime, resolved) => {
+  const file = flagString(args.flags, "file");
+  const windows = flagString(args.flags, "window");
+  if ((file === undefined) === (windows === undefined)) throw usageError("screen update-schedule set requires --window SPEC (repeatable) or --file FILE (or --file - for stdin).");
+  const target = await nestedScreenTarget(args, "screen update-schedule set", runtime);
+  if (target.kind === "fleet") rejectFleetRevision(args, "screen update-schedule set");
+  const write = file !== undefined ? updateScheduleWrite(await readAuthoringJson(file, runtime)) : { windows: windowList(windows!) };
+  const client = clientFor(runtime, args, resolved.apiUrl, requireToken(resolved.token));
+  if (target.kind === "fleet") return screenFleetAction(client, runtime, "Fleet update windows set", target.selector, { type: "set_update_schedule", ...write });
+  const id = target.id;
+  const revision = flagString(args.flags, "expect-rev");
+  let response;
+  try {
+    response = await client.call({
+      method: "PUT", path: `/api/screens/${encodeURIComponent(id)}/update-schedule`, idempotent: true, body: write,
+      ...(revision ? { headers: { "if-match": quotedRevision(revision) } } : {}),
+    });
+  } catch (error) {
+    throw updateScheduleProblem(screenControlProblem(error, id), id);
+  }
+  return {
+    envelope: jsonBody(response, client.requestId),
+    exitCode: ExitCode.Success,
+    human: updateScheduleHuman(`Set ${write.windows.length} update window${write.windows.length === 1 ? "" : "s"} on ${id}`, response.body as Screen | undefined),
+  };
+}, true);
+
+export const handleScreenUpdateScheduleClear = commandHandler(async (args, runtime, resolved) => {
+  const target = await nestedScreenTarget(args, "screen update-schedule clear", runtime);
+  if (target.kind === "fleet") rejectFleetRevision(args, "screen update-schedule clear");
+  const client = clientFor(runtime, args, resolved.apiUrl, requireToken(resolved.token));
+  if (target.kind === "fleet") return screenFleetAction(client, runtime, "Fleet update windows clear", target.selector, { type: "clear_update_schedule" });
+  const id = target.id;
+  const revision = flagString(args.flags, "expect-rev");
+  const response = await screenControlCall(client, id, {
+    method: "DELETE", path: `/api/screens/${encodeURIComponent(id)}/update-schedule`, idempotent: true,
+    ...(revision ? { headers: { "if-match": quotedRevision(revision) } } : {}),
+  });
+  return {
+    envelope: jsonBody(response, client.requestId),
+    exitCode: ExitCode.Success,
+    human: updateScheduleHuman(`Cleared the update windows on ${id}`, response.body as Screen | undefined),
   };
 }, true);
 

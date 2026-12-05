@@ -1,4 +1,4 @@
-import type { ScreenDisplay, ScreenRebootSchedule, ScreenScheduleWindow } from "./adapters/protocol.js";
+import type { ScreenDisplay, ScreenPlayerRelease, ScreenRebootSchedule, ScreenScheduleWindow, ScreenUpdateSchedule } from "./adapters/protocol.js";
 import type { Warning } from "./envelope.js";
 import { CliError, usageError } from "./problems.js";
 import { campaignWindow, campaignWindowSpec, CAMPAIGN_WINDOWS_MAX } from "./campaigns.js";
@@ -169,6 +169,7 @@ export function displayLines(display: ScreenDisplay | undefined, timezone: strin
 
 /** A reboot window lasts 5 minutes to 24 hours; the end of one at or before its start crosses midnight, and a window without edges is the whole day. */
 const REBOOT_WINDOW_MIN_MINUTES = 5;
+const UPDATE_WINDOW_MIN_MINUTES = 120;
 
 function windowMinutes(window: ScreenScheduleWindow): number {
   if (window.start === undefined || window.end === undefined) return 24 * 60;
@@ -177,19 +178,27 @@ function windowMinutes(window: ScreenScheduleWindow): number {
   return length === 0 ? 24 * 60 : length;
 }
 
-/** One --window of a reboot schedule: DAYS HH:MM-HH:MM such as "Mon-Sun 04:00-04:30", or the DAYS@HH:MM-HH:MM spelling of campaigns, at least 5 minutes long. */
-export function rebootWindowOption(value: string, previous?: string): string {
-  const window = campaignWindow(value, "--window");
-  if (windowMinutes(window) < REBOOT_WINDOW_MIN_MINUTES) {
-    throw usageError(`--window ${JSON.stringify(value)}: a reboot window lasts 5 minutes to 24 hours; the reboot goes out at its start.`);
-  }
-  const specs = [...(previous ? previous.split(";") : []), campaignWindowSpec(window)];
-  if (specs.length > CAMPAIGN_WINDOWS_MAX) throw usageError(`--window accepts at most ${CAMPAIGN_WINDOWS_MAX} windows.`);
-  return specs.join(";");
+/** The --window parser of a weekly schedule whose windows last at least `min` minutes; `what` names the schedule in its error. */
+function weeklyWindowOption(min: number, what: string, needsEdges = false): (value: string, previous?: string) => string {
+  return (value, previous) => {
+    const window = campaignWindow(value, "--window");
+    if (windowMinutes(window) < min || (needsEdges && window.start === undefined)) {
+      throw usageError(`--window ${JSON.stringify(value)}: ${what}`);
+    }
+    const specs = [...(previous ? previous.split(";") : []), campaignWindowSpec(window)];
+    if (specs.length > CAMPAIGN_WINDOWS_MAX) throw usageError(`--window accepts at most ${CAMPAIGN_WINDOWS_MAX} windows.`);
+    return specs.join(";");
+  };
 }
 
+/** One --window of a reboot schedule: DAYS HH:MM-HH:MM such as "Mon-Sun 04:00-04:30", or the DAYS@HH:MM-HH:MM spelling of campaigns, at least 5 minutes long. */
+export const rebootWindowOption = weeklyWindowOption(REBOOT_WINDOW_MIN_MINUTES, "a reboot window lasts 5 minutes to 24 hours; the reboot goes out at its start.");
+
+/** One --window of update windows: DAYS HH:MM-HH:MM such as "Mon-Fri 02:00-05:00", with both times, at least 2 hours long. */
+export const updateWindowOption = weeklyWindowOption(UPDATE_WINDOW_MIN_MINUTES, "an update window has a start and an end and lasts at least 2 hours; an end before the start runs overnight and belongs to its start day.", true);
+
 /** The windows a --window accumulation names, in the order given. */
-export function rebootWindowList(accumulated: string): ScreenScheduleWindow[] {
+export function windowList(accumulated: string): ScreenScheduleWindow[] {
   return accumulated.split(";").map((spec) => campaignWindow(spec));
 }
 
@@ -222,6 +231,59 @@ export function rebootScheduleProblem(error: unknown, id: string): unknown {
     }, error.exitCode, error.warnings);
   }
   return rebootProblem(error, id);
+}
+
+/** Accept ScreenUpdateScheduleWrite `{windows}`, or a saved `screen show` envelope / screen (its update_schedule is unwrapped and updated_at dropped). Every window needs start and end, at least 2 hours apart. */
+export function updateScheduleWrite(document: unknown): { windows: ScreenScheduleWindow[] } {
+  const fail = (path: string, message: string): CliError => usageError(`Update windows file: ${path} ${message}`, {
+    command: "screenrig screen update-schedule set --help",
+    reason: "The file is {\"windows\": [{\"days\": [...], \"start\": \"HH:MM\", \"end\": \"HH:MM\"}]}: 1 to 16 windows in the screen timezone, each at least 2 hours long.",
+  });
+  let value = document;
+  const envelope = record(value);
+  if (envelope && envelope.ok === true && record(envelope.data)) value = envelope.data;
+  const view = record(value);
+  if (view && "update_schedule" in view) value = view.update_schedule;
+  const object = record(value);
+  if (!object) throw fail("document", "must be an object {\"windows\": [...]}. To remove the windows, run screen update-schedule clear.");
+  const extra = Object.keys(object).find((key) => !["windows", "updated_at"].includes(key));
+  if (extra !== undefined) throw fail("document", `has unknown field ${JSON.stringify(extra).slice(0, 80)}; allowed: windows.`);
+  const windows = object.windows;
+  if (!Array.isArray(windows) || windows.length < 1 || windows.length > DISPLAY_WINDOWS_MAX) throw fail("windows", `must list 1 to ${DISPLAY_WINDOWS_MAX} windows.`);
+  return {
+    windows: windows.map((item, index) => {
+      const window = scheduleWindow(item, `windows[${index}]`, fail);
+      if (window.start === undefined || windowMinutes(window) < UPDATE_WINDOW_MIN_MINUTES) throw fail(`windows[${index}]`, "needs a start and an end at least 2 hours apart.");
+      return { days: window.days, start: window.start, end: window.end };
+    }),
+  };
+}
+
+/**
+ * `Update windows:` lines for screen show --human: the screen's own windows in its zone
+ * and, when its release ring sets the windows in force, that the ring wins.
+ */
+export function updateScheduleLines(schedule: ScreenUpdateSchedule | undefined, release: ScreenPlayerRelease | undefined, timezone: string | undefined): string[] {
+  const ring = release?.windows === "ring" ? `release ring ${release.ring_id ?? "default"}` : undefined;
+  const lines: string[] = [];
+  if (schedule && Array.isArray(schedule.windows)) {
+    lines.push(`Update windows: ${schedule.windows.length} window${schedule.windows.length === 1 ? "" : "s"}${timezone ? ` in ${timezone}` : ""}${ring ? ` (not in force: ${ring} sets the windows)` : ""}`);
+    for (const window of schedule.windows) lines.push(`  ${windowText(window)}`);
+  } else if (ring) {
+    lines.push(`Update windows: set by ${ring}`);
+  }
+  if (release?.held_at) lines.push(`Updates held since ${instantInZone(release.held_at, timezone)}`);
+  return lines;
+}
+
+/** 409 update_schedule_unsupported: the screen's Player does not update itself. */
+export function updateScheduleProblem(error: unknown, id: string): unknown {
+  if (!(error instanceof CliError) || error.problem.next || error.problem.code !== "update_schedule_unsupported") return error;
+  return new CliError({
+    ...error.problem,
+    detail: `${error.problem.detail} Nothing was stored. Only a Player that updates itself takes update windows; a store-managed Player updates through its store.`,
+    next: { command: `screenrig screen show ${id}`, reason: "Check the host capabilities. Update windows can be set once the Player declares update.policy or update.windows." },
+  }, error.exitCode, error.warnings);
 }
 
 /** 409 reboot_unsupported, explained: the Player must declare the reboot capability. */

@@ -859,6 +859,20 @@ export interface ScreenRebootSchedule {
   updated_at: string;
 }
 
+/** Screen.update_schedule: the windows in which the screen's own Player installs updates, in the screen's timezone. */
+export interface ScreenUpdateSchedule {
+  windows: ScreenScheduleWindow[];
+  updated_at: string;
+}
+
+/** Screen.player_release: the release ring the screen is in and where the update windows in force come from (a ring's windows win over the screen's). */
+export interface ScreenPlayerRelease {
+  ring_id?: string;
+  windows?: "ring" | "screen";
+  enforced: boolean;
+  held_at?: string;
+}
+
 /** GET /api/screens/{id}/reboot-schedule: the schedule (null when none) and the start of the next window the backend reboots the screen at (null with no enabled schedule). */
 export interface ScreenRebootScheduleView {
   reboot_schedule: ScreenRebootSchedule | null;
@@ -1209,6 +1223,10 @@ export interface Screen {
   reboot_schedule?: ScreenRebootSchedule;
   /** The start of the next window the backend reboots the screen at; absent with no enabled reboot schedule. Read-only. */
   next_reboot_at?: string;
+  /** The windows in which the screen's own Player installs updates. Present while one is set. Read-only: screen update-schedule set and clear change it. */
+  update_schedule?: ScreenUpdateSchedule;
+  /** The release ring and the source of the update windows in force. Read-only. */
+  player_release?: ScreenPlayerRelease;
   /**
    * Approximate steady-state target selection (no transition) from the last
    * reported capacity and the screen's desired manifest. Absent without a
@@ -1316,6 +1334,8 @@ export type ScreenAction =
   | { type: "clear_display_schedule" }
   | { type: "set_reboot_schedule"; enabled: boolean; windows: ScreenScheduleWindow[] }
   | { type: "clear_reboot_schedule" }
+  | { type: "set_update_schedule"; windows: ScreenScheduleWindow[] }
+  | { type: "clear_update_schedule" }
   | ({ type: "volume" } & ScreenVolumeWrite);
 
 export type ScreenActionType = ScreenAction["type"];

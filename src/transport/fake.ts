@@ -1110,6 +1110,8 @@ export function memoryBackend(options: {
     | { kind: "display_schedule_clear" }
     | { kind: "reboot_schedule"; enabled: boolean; windows: Array<Record<string, unknown>> }
     | { kind: "reboot_schedule_clear" }
+    | { kind: "update_schedule"; windows: Array<Record<string, unknown>> }
+    | { kind: "update_schedule_clear" }
     | { kind: "display_clear" };
   const resolveDisplay = (screen: Screen, schedule: NonNullable<Screen["display"]>["schedule"] | undefined, override: NonNullable<Screen["display"]>["override"] | undefined): Screen => {
     const { display: _old, ...rest } = screen;
@@ -1134,6 +1136,15 @@ export function memoryBackend(options: {
       if (!screen.reboot_schedule) return { screen };
       const { reboot_schedule: _schedule, next_reboot_at: _next, ...rest } = screen;
       return { screen: { ...rest, revision: screen.revision + 1 } };
+    }
+    if (change.kind === "update_schedule") {
+      const capabilities = screen.host?.capabilities ?? [];
+      if (!capabilities.includes("update.policy") && !capabilities.includes("update.windows")) return { problem: controlProblem(409, "update_schedule_unsupported", "The screen's Player does not update itself.") };
+      return { screen: { ...screen, revision: screen.revision + 1, update_schedule: { windows: change.windows as unknown as NonNullable<Screen["update_schedule"]>["windows"], updated_at: "2026-08-14T17:00:00.000Z" } } };
+    }
+    if (change.kind === "update_schedule_clear") {
+      const { update_schedule: _schedule, ...rest } = screen;
+      return { screen: screen.update_schedule ? { ...rest, revision: screen.revision + 1 } : screen };
     }
     const current = screen.display;
     if (change.kind === "display") {
@@ -1364,6 +1375,8 @@ export function memoryBackend(options: {
     return displayRoute(req, { kind: "reboot_schedule", enabled: body.enabled, windows: body.windows ?? [] });
   });
   transport.on("DELETE", /^\/api\/screens\/[^/]+\/reboot-schedule$/, (req) => displayRoute(req, { kind: "reboot_schedule_clear" }));
+  transport.on("PUT", /^\/api\/screens\/[^/]+\/update-schedule$/, (req) => displayRoute(req, { kind: "update_schedule", windows: ((req.body ?? {}) as { windows?: Array<Record<string, unknown>> }).windows ?? [] }));
+  transport.on("DELETE", /^\/api\/screens\/[^/]+\/update-schedule$/, (req) => displayRoute(req, { kind: "update_schedule_clear" }));
 
   const commandReplaysByKey = new Map<string, TransportResponse>();
   transport.on("POST", /^\/api\/screens\/[^/]+\/volume$/, (req): TransportResponse => {
@@ -1451,12 +1464,14 @@ export function memoryBackend(options: {
         const outcome = rebootOutcome(screen, action);
         return "problem" in outcome ? { screen_id: id, status: "failed", problem: outcome.problem } : { screen_id: id, status: "ok", reboot: outcome.accepted };
       }
-      if (["display", "display_clear", "set_display_schedule", "clear_display_schedule", "set_reboot_schedule", "clear_reboot_schedule"].includes(action.type)) {
+      if (["display", "display_clear", "set_display_schedule", "clear_display_schedule", "set_reboot_schedule", "clear_reboot_schedule", "set_update_schedule", "clear_update_schedule"].includes(action.type)) {
         const control = action as unknown as { type: string; power: "on" | "off"; until?: string | null; enabled: boolean; windows?: Array<Record<string, unknown>> };
         const change: DisplayChange = control.type === "display" ? { kind: "display", power: control.power, until: control.until }
           : control.type === "clear_display_schedule" ? { kind: "display_schedule_clear" }
           : control.type === "set_reboot_schedule" ? { kind: "reboot_schedule", enabled: control.enabled, windows: control.windows ?? [] }
           : control.type === "clear_reboot_schedule" ? { kind: "reboot_schedule_clear" }
+          : control.type === "set_update_schedule" ? { kind: "update_schedule", windows: control.windows ?? [] }
+          : control.type === "clear_update_schedule" ? { kind: "update_schedule_clear" }
           : control.type === "display_clear" ? { kind: "display_clear" } : { kind: "display_schedule", enabled: control.enabled, windows: control.windows ?? [] };
         const outcome = applyDisplay(screen, change);
         if ("problem" in outcome) return { screen_id: id, status: "failed", problem: outcome.problem };

@@ -55,6 +55,7 @@ test("a lone - is accepted wherever the help documents stdin, and only there", (
     [["screen", "schedule", "set", "scr_TEST", "--file", "-"], "file"],
     [["screen", "display-schedule", "set", "scr_TEST", "--file", "-"], "file"],
     [["screen", "reboot-schedule", "set", "scr_TEST", "--file", "-"], "file"],
+    [["screen", "update-schedule", "set", "scr_TEST", "--file", "-"], "file"],
     [["notifications", "create", "--email", "owner", "--conditions", "screen_offline", "--audience", "-"], "audience"],
     [["notifications", "update", "ntf_AAAAAAAAAAAAAAAAAAAA", "--audience", "-"], "audience"],
     [["context", "set", "screen", "scr_TEST", "--file", "-"], "file"],

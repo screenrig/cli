@@ -5,14 +5,14 @@ import { addContextOptions } from "./context-options.js";
 import type { CommandHandler } from "../commands.js";
 import { handleScreenScheduleRestore, handleScreenSchedulePreview, handleScreenScheduleRevisions } from "../handlers/screen-schedule-change.js";
 import { calendarInstantOption } from "../change-control.js";
-import { handleScreenPublish, handleScreenPair, handleScreenProvision, handleScreenUpdate, handleScreenList, handleScreenShow, handleScreenStorageForecast, handleScreenAssign, handleScreenSetTimezone, handleScreenWallSet, handleScreenWallClear, handleScreenArchive, handleScreenUnarchive, handleScreenDelete, handleScreenRotatePublicId, handleScreenRecover, handleScreenReload, handleScreenToast, handleScreenPlayPage, handleScreenScreenshot, handleScreenTag, handleScreenScheduleShow, handleScreenScheduleSet, handleScreenScheduleClear, handleScreenTakeover, handleScreenTakeoverClear, handleScreenReboot, handleScreenClearCache, handleScreenRestartApp, handleScreenUpdateSoftware, handleScreenDisplay, handleScreenDisplayClear, handleScreenDisplayScheduleShow, handleScreenDisplayScheduleSet, handleScreenDisplayScheduleClear, handleScreenRebootScheduleShow, handleScreenRebootScheduleSet, handleScreenRebootScheduleClear, handleScreenVolume, handleScreenUptime, handleScreenPresence, handleScreenHealthHistory, handleScreenIdentify, handleScreenSuspend, handleScreenResume, handleScreenReplace, handleScreenCommandCancel, handleScreenLiveStart, handleScreenLiveStatus, handleScreenLiveStop, handleScreenLiveFrame } from "../handlers/screen.js";
+import { handleScreenPublish, handleScreenPair, handleScreenProvision, handleScreenUpdate, handleScreenList, handleScreenShow, handleScreenStorageForecast, handleScreenAssign, handleScreenSetTimezone, handleScreenWallSet, handleScreenWallClear, handleScreenArchive, handleScreenUnarchive, handleScreenDelete, handleScreenRotatePublicId, handleScreenRecover, handleScreenReload, handleScreenToast, handleScreenPlayPage, handleScreenScreenshot, handleScreenTag, handleScreenScheduleShow, handleScreenScheduleSet, handleScreenScheduleClear, handleScreenTakeover, handleScreenTakeoverClear, handleScreenReboot, handleScreenClearCache, handleScreenRestartApp, handleScreenUpdateSoftware, handleScreenDisplay, handleScreenDisplayClear, handleScreenDisplayScheduleShow, handleScreenDisplayScheduleSet, handleScreenDisplayScheduleClear, handleScreenRebootScheduleShow, handleScreenRebootScheduleSet, handleScreenRebootScheduleClear, handleScreenUpdateScheduleSet, handleScreenUpdateScheduleClear, handleScreenVolume, handleScreenUptime, handleScreenPresence, handleScreenHealthHistory, handleScreenIdentify, handleScreenSuspend, handleScreenResume, handleScreenReplace, handleScreenCommandCancel, handleScreenLiveStart, handleScreenLiveStatus, handleScreenLiveStop, handleScreenLiveFrame } from "../handlers/screen.js";
 import { handleScreenBrightness, handleScreenDisplayCec, handleScreenDisplayIdle, handleScreenDisplayOutput, handleScreenKioskLock, handleScreenMenuPinClear, handleScreenMenuPinSet } from "../handlers/screen-device-settings.js";
 import { DISPLAY_BRIGHTNESS_MODES, displayIdleAfterOption, displayIdleWakeOption, displayOutputModeOption, menuPinFileOption } from "../screen-device-settings.js";
 import { durationOption, takeoverReason, takeoverUntilOption } from "../screen-control.js";
 import { expiresInOption, identifyDurationOption, MAINTENANCE, suspendMessageOption, type MaintenanceSpec } from "../screen-commands.js";
 import { liveDurationOption, liveWaitOption } from "../screen-live.js";
 import { liveFrameIntervalOption } from "../screen-live-frame.js";
-import { rebootWindowOption, untilOption } from "../screen-display.js";
+import { rebootWindowOption, untilOption, updateWindowOption } from "../screen-display.js";
 import { handleScreenNetworkSet, handleScreenNetworkShow } from "../handlers/screen-network.js";
 import { networkAddressOption, networkDnsOption, networkGatewayOption, networkRollbackOption, wifiNameOption } from "../screen-network.js";
 import { volumeLevelOption } from "../screen-volume.js";
@@ -578,6 +578,31 @@ export function registerScreenCommands(root: Command, bind: CommandActionBinder)
     "screenrig screen reboot-schedule set scr_LOBBY --file reboots.json --expect-rev 4");
   addCommandExamples(rebootSchedule.commands.find((command) => command.name() === "clear")!,
     "screenrig screen reboot-schedule clear scr_LOBBY", "screenrig screen reboot-schedule clear --tag Cafe");
+  const updateSchedule = screen.command("update-schedule").description("Set or clear the windows in which a screen's Player installs updates");
+  const updateScheduleSet = subcommand(updateSchedule, "set").description("Replace the update windows on a screen or a fleet of screens")
+    .argument("[id...]", "Screen identifier; several ids target those screens in one fleet request")
+    .option("--tag <TAG>", "Target every active screen carrying this tag", screenTagOption)
+    .addOption(folderSelector())
+    .addOption(audienceSelector())
+    .addOption(new Option("--window <SPEC>", "Install updates only inside this weekly window, DAYS HH:MM-HH:MM such as \"Mon-Fri 02:00-05:00\" (repeatable, at most 16); each window lasts at least 2 hours").argParser(updateWindowOption).conflicts(["file"]))
+    .addOption(new Option("--file <FILE>", "Update windows JSON {\"windows\": [...]}, or - for stdin, instead of --window").conflicts(["window"]))
+    .option("--expect-rev <REVISION>", "Optionally require this screen revision (one screen id only)", revision)
+    .action(bind(handleScreenUpdateScheduleSet));
+  requireOptionGroup(updateScheduleSet, "exactlyOne", ["--window", "--file"]);
+  updateSchedule.command("clear").description("Remove the update windows from a screen or a fleet of screens")
+    .argument("[id...]", "Screen identifier; several ids target those screens in one fleet request")
+    .option("--tag <TAG>", "Target every active screen carrying this tag", screenTagOption)
+    .addOption(folderSelector())
+    .addOption(audienceSelector())
+    .option("--expect-rev <REVISION>", "Optionally require this screen revision (one screen id only)", revision)
+    .action(bind(handleScreenUpdateScheduleClear));
+  addCommandNotes(updateSchedule, "Update windows:\n  Only a Player that updates itself takes them (update_schedule_unsupported otherwise);\n  a store-managed Player updates through its store. Each --window is DAYS HH:MM-HH:MM in\n  the screen timezone, at least 2 hours long, with both times (an end before the start\n  runs overnight and belongs to its start day). The Player installs updates only inside\n  them. They never hold a person's screen update or reboot, and an organization release\n  ring's windows win over the screen's. screen show prints the windows and whether a\n  ring sets them (player_release).");
+  addCommandExamples(updateScheduleSet,
+    'screenrig screen update-schedule set scr_LOBBY --window "Mon-Fri 02:00-05:00"',
+    'screenrig screen update-schedule set --tag Cafe --window "Mon-Fri 02:00-05:00" --window "Sat,Sun 01:00-06:00"',
+    "screenrig screen update-schedule set scr_LOBBY --file windows.json --expect-rev 4");
+  addCommandExamples(updateSchedule.commands.find((command) => command.name() === "clear")!,
+    "screenrig screen update-schedule clear scr_LOBBY", "screenrig screen update-schedule clear --tag Cafe");
   const volume = screen.command("volume").description("Set a screen's volume or mute it now, or a fleet's volumes")
     .argument("[id...]", "Screen identifier; several ids target those screens in one fleet request")
     .option("--tag <TAG>", "Target every active screen carrying this tag", screenTagOption)
