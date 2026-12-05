@@ -1061,9 +1061,16 @@ paths:
             type: string
             minLength: 1
             maxLength: 200
-      description: Removes a member from the current project. The project owner removes any other member, and so does an admin of the project's organization who is a member; any member removes themselves to leave. The owner is never removed and never leaves (owner_cannot_leave; transfer ownership first). A member removing someone else is refused with owner_required. A person who is not a member, including one already removed, is not_found. In one transaction the membership ends, that person's outstanding email invitations to the project are revoked, and the project event member.removed is appended (details user_id, removed_by_user_id, left). The person's sessions stop resolving the project on their next request and fall back as they do after a project deletion. Agent memberships are separate and stay. People only; no bearer route.
+      description: Removes a member from the current project. The project owner removes any other member, and so does an admin of the project's organization who is a member; any member removes themselves to leave. The owner is never removed and never leaves (owner_cannot_leave; transfer ownership first). A member removing someone else is refused with owner_required. Removing someone else takes the caller's fresh proof of kind member_access_change for the member's user id, in the body's proof member (or a single sign-on proof from a session that signed in through single sign-on at most 10 minutes ago), and answers 401 reauthentication_required without one, checked after the authority to remove and before anything is removed. Leaving takes no body and no proof. A person who is not a member, including one already removed, is not_found. In one transaction the membership ends, that person's outstanding email invitations to the project are revoked, and the project event member.removed is appended (details user_id, removed_by_user_id, left). The person's sessions stop resolving the project on their next request and fall back as they do after a project deletion. Agent memberships are separate and stay. People only; no bearer route.
       security:
         - dashboardSession: []
+      requestBody:
+        required: false
+        description: Required when removing another member; a member leaving sends none.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DashboardProofRequest'
       responses:
         '204':
           description: The membership ended.
@@ -1200,7 +1207,7 @@ paths:
         description: Backend-owned project dashboard origin
     post:
       operationId: startDashboardReauthentication
-      description: Starts passkey step-up bound to the session, kind, and subject. A person without a passkey receives resource_conflict and uses a password proof.
+      description: Starts passkey proof bound to the session, kind, and subject. A password session uses a password proof for ordinary protected changes until it adds a passkey. Actions that require a staff passkey use this route.
       security:
         - dashboardSession: []
       requestBody:
@@ -1272,7 +1279,7 @@ paths:
         description: Backend-owned project dashboard origin
     put:
       operationId: setDashboardPassword
-      description: Sets or replaces the person’s password after fresh proof. The first password requires passkey proof; replacement accepts the current password or a passkey. Revokes other sessions and queues a sign-in changed notice. A person whose email address is unverified, such as a self-serve signup before they verify it, cannot set a password and receives 403 email_verification_required.
+      description: Sets or replaces the person’s password after fresh proof. The first password requires passkey proof; replacement follows the session's proof requirements. Revokes other sessions and queues a sign-in changed notice. A person whose email address is unverified, such as a self-serve signup before they verify it, cannot set a password and receives 403 email_verification_required.
       security:
         - dashboardSession: []
       requestBody:
@@ -1284,6 +1291,67 @@ paths:
       responses:
         '204':
           description: Sets or replaces the person’s password after fresh proof.
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/me/sessions:
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned project dashboard origin
+    get:
+      operationId: listDashboardSessions
+      description: >-
+        Lists the signed-in person's live dashboard sessions, the most recently active first: every browser, app and extension the person is signed in on, the current one marked. A session is one server-side row, so ending it ends every copy of its cookie, wherever the cookie was copied to; a session showing a client or place the person does not recognise, the current one included, is ended by signing it out (DELETE /api/me/sessions/{id}). People only; a bearer credential has no session list.
+      security:
+        - dashboardSession: []
+      responses:
+        '200':
+          description: The caller's live sessions.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardSessionList'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/me/sessions/sign-out-others:
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned project dashboard origin
+    post:
+      operationId: signOutOtherDashboardSessions
+      description: >-
+        Ends every live session of the signed-in person except the current one, as signing each out does (the edge learns of the revocation, then the row is deleted, and the organization audit log records one person.sign_out entry per session). It takes no body and no proof, because it only removes access. Idempotent: with no other session it answers signed_out 0.
+      security:
+        - dashboardSession: []
+      responses:
+        '200':
+          description: How many sessions were ended.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardSignedOutOthers'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/me/sessions/{id}:
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned project dashboard origin
+    delete:
+      operationId: endDashboardSession
+      description: >-
+        Ends one of the caller's own live sessions by the id GET /api/me/sessions lists, the current one included (which also expires the session cookie and clears the browser's HTTP cache for the dashboard origin, as POST /api/logout does). The edge learns of the revocation, the row is deleted, and the organization audit log records a person.sign_out entry. It takes no body and no proof. A session id that is not one of the caller's live sessions, another person's included, is not_found.
+      security:
+        - dashboardSession: []
+      parameters:
+        - $ref: '#/components/parameters/ResourceID'
+      responses:
+        '204':
+          description: The session ended.
         default:
           $ref: '#/components/responses/Problem'
   /api/me/passkeys:
@@ -1345,7 +1413,7 @@ paths:
               $ref: '#/components/schemas/DashboardPasskeyComplete'
       responses:
         '201':
-          description: Stores the new passkey, revokes the person’s other sessions, and queues a sign-in changed notice..
+          description: The new passkey and the initiating session’s current proof method.
           content:
             application/json:
               schema:
@@ -1424,7 +1492,7 @@ paths:
           $ref: '#/components/responses/Problem'
     delete:
       operationId: deleteDashboardPasskey
-      description: Deletes a passkey after fresh proof and sends a sign-in changed notice. Removing the last sign-in method returns last_credential. A person whose account requires a passkey (every staff member) cannot remove their last passkey; that returns 409 resource_conflict.
+      description: Deletes a passkey after fresh proof and sends a sign-in changed notice. Removing the last sign-in method returns last_credential. An account policy requiring a passkey prevents removal of the account's last passkey. A session requiring passkey proof must keep a passkey usable on the current site. Both requirements return 409 resource_conflict when they block removal.
       security:
         - dashboardSession: []
       parameters:
@@ -1438,6 +1506,44 @@ paths:
       responses:
         '204':
           description: Deletes a passkey after fresh proof and sends a sign-in changed notice.
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/me/notification-preferences:
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned project dashboard origin
+    get:
+      operationId: getNotificationPreferences
+      description: Returns the signed-in person's notification email preferences across projects. No project selection is required.
+      security:
+        - dashboardSession: []
+      responses:
+        '200':
+          description: Effective personal notification preferences, including defaults.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPreferences'
+        default:
+          $ref: '#/components/responses/Problem'
+    put:
+      operationId: putNotificationPreferences
+      description: Updates the signed-in person's notification email preferences across projects and rules. Omit email_disabled or disabled_events to retain its saved value. Rule hold times, active hours, snoozes and unsubscribes still apply.
+      security:
+        - dashboardSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotificationPreferences'
+      responses:
+        '200':
+          description: Saved personal notification preferences.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPreferences'
         default:
           $ref: '#/components/responses/Problem'
   /api/me/email:
@@ -5285,7 +5391,7 @@ paths:
         - RateLimit-Policy
         - RateLimit
       description: >-
-        Shows browser tabs on screens. Makes one temporary playlist of a full-canvas 1920x1080 iframe page per tab and takes every target screen over with it (reason "Shared browser tab") until until, at most 24 hours ahead (the default). Targets are the union of screen_ids, every active screen in folder_ids and the folders inside them, and every active screen carrying any of tags; offline screens are included and show the share when they return. A caller limited to screens (docs/screen-scope.md) reaches only the screens in its scope: a screen outside it is skipped (outside_screen_scope), and the schedule of the request is otherwise the same. One tab stays up until the share ends; several advance after each tab's duration_s. reload_s reloads every page. qr adds a QR code of the page address, about 14% of the canvas height, in the bottom-right corner. cookies are the sender's sign-in for the pages: they are sealed at rest, never returned by any read, event, audit entry or revision, and served only in the runtime manifest of a screen showing the share (the iframe cookies member); a Player that cannot set them ignores them, and the web Player and the shells that hand off to it do. A target that cannot be taken over (protected folder, no default playlist, archived, not found, format mismatch, outside scope, rate limited) is listed in skipped and does not fail the request. A screen already showing an earlier share is taken over by this one, and the earlier playlist is deleted once no screen shows it. When no target is taken over the temporary playlist is deleted and the answer is the problem of the one target, or 409 resource_conflict naming the reasons. warnings lists tab addresses the backend could not embed (embedding_blocked: X-Frame-Options or frame-ancestors refuse the Player web app), checked once per address with a 3 second budget; it never blocks the share. The screen-control rate limits apply per target screen (organization and screen), and the IP limit once per request. Every call is a new share; an Idempotency-Key replays nothing. The change is live: refused with insufficient_access under Propose access, and on the dashboard lane with approver_required to a member who cannot approve reviews. On the dashboard lane the session's current project is used (no_project when none), and the request may come from the dashboard origin or from a Chrome or Firefox extension origin (chrome-extension://ID, moz-extension://UUID) with Sec-Fetch-Site absent, same-origin or none; a present X-ScreenRig-CSRF header must match csrf_token from GET /api/session. Only this route, DELETE /api/tab-shares/{id}, POST /api/playlists/{id}/pages and POST /api/screens/{id}/screenshot take an extension origin.
+        Shows browser tabs on screens. Makes one temporary playlist of a full-canvas 1920x1080 iframe page per tab and takes every target screen over with it (reason "Shared browser tab") until until, at most 24 hours ahead (the default). Targets are the union of screen_ids, every active screen in folder_ids and the folders inside them, and every active screen carrying any of tags; offline screens are included and show the share when they return. A caller limited to screens (docs/screen-scope.md) reaches only the screens in its scope: a screen outside it is skipped (outside_screen_scope), and the schedule of the request is otherwise the same. One tab stays up until the share ends; several advance after each tab's duration_s. reload_s reloads every page. qr adds a QR code of the page address, about 14% of the canvas height, in the bottom-right corner. cookies are the sender's sign-in for the pages. screenRIG's own cookies are dropped, not refused: a cookie whose name starts __Host-screenrig- or screenrig-local- (the session cookies), and one whose domain is, or is under, a host of this deployment's dashboard, API, Player runtime or website origins (which also covers sr_vid, sr_staff and screenrig_demo), so an extension that sends a whole browser jar never hands the person's session to the pages. The rest are sealed at rest, never returned by any read, event, audit entry or revision, and served only in the runtime manifest of a screen showing the share (the iframe cookies member); a Player that cannot set them ignores them, and the web Player and the shells that hand off to it do. A target that cannot be taken over (protected folder, no default playlist, archived, not found, format mismatch, outside scope, rate limited) is listed in skipped and does not fail the request. A screen already showing an earlier share is taken over by this one, and the earlier playlist is deleted once no screen shows it. When no target is taken over the temporary playlist is deleted and the answer is the problem of the one target, or 409 resource_conflict naming the reasons. warnings lists tab addresses the backend could not embed (embedding_blocked: X-Frame-Options or frame-ancestors refuse the Player web app), checked once per address with a 3 second budget; it never blocks the share. The screen-control rate limits apply per target screen (organization and screen), and the IP limit once per request. Every call is a new share; an Idempotency-Key replays nothing. The change is live: refused with insufficient_access under Propose access, and on the dashboard lane with approver_required to a member who cannot approve reviews. On the dashboard lane the session's current project is used (no_project when none), and the request may come from the dashboard origin or from a Chrome or Firefox extension origin (chrome-extension://ID, moz-extension://UUID) with Sec-Fetch-Site absent, same-origin or none; a present X-ScreenRig-CSRF header must equal csrf_token from GET /api/session (403 forbidden without it). Only this route, DELETE /api/tab-shares/{id}, POST /api/playlists/{id}/pages and POST /api/screens/{id}/screenshot take an extension origin.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -6683,6 +6789,118 @@ paths:
     servers:
       - url: https://screenrig.ai
         description: Backend-owned project dashboard origin
+  /api/screens/{id}/update-schedule:
+    parameters:
+      - $ref: '#/components/parameters/ProjectTarget'
+      - $ref: '#/components/parameters/ResourceID'
+    put:
+      x-screenrig-access: write
+      operationId: setScreenUpdateSchedule
+      x-rate-limit-policies:
+        - name: display-org
+          quota: 600
+          windowSeconds: 60
+        - name: display-screen
+          quota: 10
+          windowSeconds: 60
+        - name: display-ip
+          quota: 60
+          windowSeconds: 60
+      x-rate-limit-admitted-response-headers:
+        - RateLimit-Policy
+        - RateLimit
+      description: 'Replaces the screen''s own update windows: 1 to 16 windows (days, start and end HH:MM, each at least 2 hours long; an end before the start runs overnight and belongs to the day it starts on) judged on the wall clock of the screen''s effective_timezone. The windows ride the runtime manifest''s playerRelease member to a Player whose host declared update.policy or update.windows (docs/player-compatibility.md §6.5.3), which installs updates only inside them. A Player that declared only update.windows is sent the member only while windows are in force, never for a ring''s ceiling alone. A release ring''s windows set by an organization admin always win: while the screen''s ring has windows these are stored and not sent, and they never widen or replace a ring''s; player_release.windows on the screen read says which are in force. Every plan. The screen''s host hint must declare update.policy or update.windows, else 409 update_schedule_unsupported and nothing is stored (a store-managed Player updates through its store); a screen that loses the capability later keeps its windows, inert, and honours them again when it declares it. The screen''s Player is told to read its manifest at once and once per UTC day after. A person''s player.update and reboot are not held by these windows. Appends screen.update_schedule_changed, bumps the revision (If-Match guards it) and moves the manifest generation. The screen must be active.'
+      security:
+        - projectBearer: []
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/OptionalIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScreenUpdateScheduleWrite'
+      responses:
+        '200':
+          description: Screen with its update_schedule.
+          headers:
+            ETag:
+              schema:
+                type: string
+            RateLimit-Policy:
+              $ref: '#/components/headers/RateLimitPolicy'
+            RateLimit:
+              $ref: '#/components/headers/RateLimit'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Screen'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '412':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/RateLimitedProblem'
+        default:
+          $ref: '#/components/responses/Problem'
+    delete:
+      x-screenrig-access: write
+      operationId: clearScreenUpdateSchedule
+      x-rate-limit-policies:
+        - name: display-org
+          quota: 600
+          windowSeconds: 60
+        - name: display-screen
+          quota: 10
+          windowSeconds: 60
+        - name: display-ip
+          quota: 60
+          windowSeconds: 60
+      x-rate-limit-admitted-response-headers:
+        - RateLimit-Policy
+        - RateLimit
+      description: Removes the screen's own update windows, whatever its host declares now. Its Player is told to read its manifest at once. Clearing none answers 200 unchanged.
+      security:
+        - projectBearer: []
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/OptionalIdempotencyKey'
+      responses:
+        '200':
+          description: Screen without update windows.
+          headers:
+            ETag:
+              schema:
+                type: string
+            RateLimit-Policy:
+              $ref: '#/components/headers/RateLimitPolicy'
+            RateLimit:
+              $ref: '#/components/headers/RateLimit'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Screen'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '412':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/RateLimitedProblem'
+        default:
+          $ref: '#/components/responses/Problem'
   /api/screens/{id}/toast:
     parameters:
       - $ref: '#/components/parameters/ProjectTarget'
@@ -7416,6 +7634,41 @@ paths:
     servers:
       - url: https://screenrig.ai
         description: Backend-owned project dashboard origin
+  /api/connections/{id}/calendars:
+    parameters:
+      - $ref: '#/components/parameters/ProjectTarget'
+      - $ref: '#/components/parameters/ResourceID'
+    get:
+      x-screenrig-access: read
+      operationId: listConnectionCalendars
+      description: Lists Google calendars with event read access through a built-in app connection. If the connection needs calendar list permission or Google no longer accepts its grant, reconnect_required is true and the list is empty.
+      security:
+        - projectBearer: []
+        - dashboardSession: []
+      parameters:
+        - in: query
+          name: page_token
+          description: The next_page_token from the previous page.
+          schema:
+            type: string
+            maxLength: 4096
+      responses:
+        '200':
+          description: One page of calendars for the connected Google account.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionCalendarPage'
+        '404':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
   /api/connections/{id}/test:
     parameters:
       - $ref: '#/components/parameters/ProjectTarget'
@@ -13539,7 +13792,7 @@ paths:
       x-screenrig-access: read
       operationId: getFeed
       description: >-
-        Reads a shared third-party feed document: the same document a built-in card placement with the same params reads (docs/feeds.md). Query parameters normalize into the card's feed key, named by the ScreenRig-Feed-Key header: weather, airquality and alerts take lat and lon (rounded to a 0.25 degree cell); earthquakes lat, lon, radius_km (10 to 20000, default 500), min_magnitude (0 to 9, default 2.5) and hours (1 to 168, default 24); cyclones basins (comma separated at, ep, cp, wp; default all) and optionally lat, lon and radius_km (the storms near that place); tides station (a NOAA tide prediction station id such as 9414290) or lat and lon (the nearest station within 100 km, else invalid_request); launches no parameters (the next launches worldwide); rates base (an ECB reference currency, default EUR); crypto symbols (CoinGecko ids or tickers, comma separated, at most 20) and currency (default usd); headlines url (an http or https RSS or Atom URL); cap (screenrig.cap/v1) the CAP alerts matching a screen: url (repeatable, up to 5 CAP alert or ATOM/RSS index URLs), public (also read the public feeds covering lat and lon; default when no url), lat and lon, geocode (repeatable NAME:VALUE area codes), min_severity, max_severity, min_urgency, min_certainty, event, exclude_event, sender, status (default Actual), scope (default Public), language (repeatable, in preference order) and area_unknown (hide or show); drugalerts (screenrig.drugalerts/v1) the recent recall reports of a country: country (us, ca or gb, required) and category (drug, the default, or food); respiratory (screenrig.respiratory/v1) the weekly flu, COVID-19 and RSV activity of a place: country (us or gb, required) and region (a US state, territory or DC by name or postal code, or England or a UKHSA region; the nation when empty); almanac (screenrig.almanac/v1) the observances, On This Day events, sun and moon of a date for the today card: country (an ISO 3166-1 alpha-2 code, for its public holidays), language (an On This Day edition: ar, bs, cs, de, en, es, fr, it, pt, ru, sv, tr, uk or zh; default en), optionally lat and lon (rounded to a 0.1 degree cell, for the sun) and date (a fixed day; default the days around today); outdoorsafety (screenrig.outdoorsafety/v1) the heat for the outdoor-safety card, an estimate of the wet bulb globe temperature, from lat and lon (the weather's 0.25 degree cell); it reports no lightning; departures (screenrig.departures/v1) the next departures at one to four stops of one open-data provider: provider (tfl, entur or digitransit) and stops (comma separated ids, at most 4: TfL StopPoint ids, Entur NSR stop place or quay ids, Digitransit gtfsIds), merged into one board in leaving order and polled every minute; bikeshare (screenrig.bikeshare/v1) the GBFS bike share stations nearest lat and lon (rounded to a 0.001 degree cell, about 100 m), each with its distance from that cell, from system (a listed system id) or, without it, the nearest listed system that covers the place (invalid_request at system where none does). The request never calls the provider. 200 is the document (schema, fetchedAt, attribution and the family's fields, as the cards contract defines them); its ETag is the sha256 of the bytes and If-None-Match answers 304; Cache-Control max-age runs to the next scheduled fetch. 202 means no document yet: the read registered demand, and the feed worker fetches the key within about a minute (Retry-After). An API read keeps a key fetched for 24 hours. An organization registers at most 50 new keys a day across its projects (rate_limited past it). A family with no source on this deployment answers not_found.
+        Reads a shared third-party feed document: the same document a built-in card placement with the same params reads (docs/feeds.md). Query parameters normalize into the card's feed key, named by the ScreenRig-Feed-Key header: weather, airquality and alerts take lat and lon (rounded to a 0.25 degree cell); earthquakes lat, lon, radius_km (10 to 20000, default 500), min_magnitude (0 to 9, default 2.5) and hours (1 to 168, default 24); cyclones basins (comma separated at, ep, cp, wp; default all) and optionally lat, lon and radius_km (the storms near that place); tides station (a NOAA tide prediction station id such as 9414290) or lat and lon (the nearest station within 100 km, else invalid_request); launches no parameters (the next launches worldwide); rates base (an ECB reference currency, default EUR); crypto symbols (CoinGecko ids or tickers, comma separated, at most 20) and currency (default usd); headlines url (an http or https RSS or Atom URL); cap (screenrig.cap/v1) the CAP alerts matching a screen: url (repeatable, up to 5 CAP alert or ATOM/RSS index URLs), public (also read the public feeds covering lat and lon; default when no url), lat and lon, geocode (repeatable NAME:VALUE area codes), min_severity, max_severity, min_urgency, min_certainty, event, exclude_event, sender, status (default Actual), scope (default Public), language (repeatable, in preference order) and area_unknown (hide or show); drugalerts (screenrig.drugalerts/v1) the recent recall reports of a country: country (us, ca or gb, required) and category (drug, the default, or food); respiratory (screenrig.respiratory/v1) the weekly flu, COVID-19 and RSV activity of a place: country (us or gb, required) and region (a US state, territory or DC by name or postal code, or England or a UKHSA region; the nation when empty); almanac (screenrig.almanac/v1) the observances, On This Day events, sun and moon of a date for the today card: country (an ISO 3166-1 alpha-2 code, for its public holidays), language (an On This Day edition: ar, bs, cs, de, en, es, fr, it, pt, ru, sv, tr, uk or zh; default en), optionally lat and lon (rounded to a 0.1 degree cell, for the sun) and date (a fixed day; default the days around today); outdoorsafety (screenrig.outdoorsafety/v1) the heat for the outdoor-safety card, an estimate of the wet bulb globe temperature, from lat and lon (the weather's 0.25 degree cell); it reports no lightning; departures (screenrig.departures/v1) the next departures at one to four stops of one open-data provider: provider (tfl, entur, digitransit, mbta or cta) and stops (comma separated ids, at most 4: TfL StopPoint ids, Entur NSR stop place or quay ids, Digitransit or agency GTFS stop ids), or lat and lon for up to four stops within 500 metres, merged into one board in leaving order and polled every minute; explicit stops take precedence; bikeshare (screenrig.bikeshare/v1) the GBFS bike share stations nearest lat and lon (rounded to a 0.001 degree cell, about 100 m), each with its distance from that cell, from system (a listed system id) or, without it, the nearest listed system that covers the place (invalid_request at system where none does). The request never calls the provider. 200 is the document (schema, fetchedAt, attribution and the family's fields, as the cards contract defines them); its ETag is the sha256 of the bytes and If-None-Match answers 304; Cache-Control max-age runs to the next scheduled fetch. 202 means no document yet: the read registered demand, and the feed worker fetches the key within about a minute (Retry-After). An API read keeps a key fetched for 24 hours. An organization registers at most 50 new keys a day across its projects (rate_limited past it). A family with no source on this deployment answers not_found.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -13572,8 +13825,8 @@ paths:
         - {name: category, in: query, required: false, schema: {type: string, enum: [drug, food]}, description: "drugalerts: drug (default) or food."}
         - {name: region, in: query, required: false, schema: {type: string, maxLength: 48}, description: "respiratory: a US state, territory or DC by name or postal code, or England or a UKHSA region; the nation when empty."}
         - {name: date, in: query, required: false, schema: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, description: "almanac: one fixed day instead of the days around today."}
-        - {name: provider, in: query, required: false, schema: {type: string, enum: [tfl, entur, digitransit]}, description: "departures: the transit provider of the stops."}
-        - {name: stops, in: query, required: false, schema: {type: string, maxLength: 200}, description: "departures: one to four stop ids, comma separated (TfL 940GZZLUOXC, Entur NSR:StopPlace:337 or NSR:Quay:568, Digitransit HSL:1040129)."}
+        - {name: provider, in: query, required: false, schema: {type: string, enum: [tfl, entur, digitransit, mbta, cta]}, description: "departures: the transit provider of the stops."}
+        - {name: stops, in: query, required: false, schema: {type: string, maxLength: 200}, description: "departures: one to four stop ids, comma separated (TfL 940GZZLUOXC, Entur NSR:StopPlace:337 or NSR:Quay:568, Digitransit HSL:1040129, or an agency GTFS stop id); omit to find nearby stops using lat and lon."}
         - {name: system, in: query, required: false, schema: {type: string, maxLength: 64}, description: "bikeshare: a listed GBFS system id; without it the nearest listed system that covers lat and lon."}
         - {name: If-None-Match, in: header, required: false, schema: {type: string}}
       responses:
@@ -15309,7 +15562,7 @@ paths:
     get:
       x-screenrig-access: read
       operationId: listMediaSyncAccounts
-      description: 'Lists the project''s media sync accounts, newest first (200 per page; next_cursor continues). Each shows its tenant and client id, its state and its last test; the client secret is never returned, only whether one is set and its last four characters.'
+      description: 'Lists the project''s media sync accounts, newest first (200 per page; next_cursor continues). Each shows its tenant and client id, its state and its last test; the client secret is never returned, only whether one is set and its last four characters. dropbox_redirect_uri gives the Dropbox app redirect URI even when the list is empty.'
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -15333,7 +15586,7 @@ paths:
     post:
       x-screenrig-access: write
       operationId: createMediaSyncAccount
-      description: 'Adds an account that syncs read through. kind microsoft365 stores the credentials of the project''s own Microsoft Entra app, so syncs can read a SharePoint or OneDrive for work folder: config.tenant_id is the tenant''s directory id or primary domain (common, organizations and consumers are refused), config.client_id the app''s application id, and secret the value of one of the app''s client secrets; the app needs the Microsoft Graph application permission Sites.Selected (granted on each site) or Files.Read.All, with admin consent. Instead of those three, config.connection_id names a Microsoft connection of the project (createConnection), in either mode, which signs in and holds the secret. kind canva takes only a name: the account is pending_consent and the answer carries authorize_url, a one-time link (valid for authorize_expires_at) that the person who owns the Canva account opens, signed in to Canva, to connect it through screenRIG''s Canva integration. The grant belongs to the project, so its syncs outlive the person who connected it. A server without the Canva integration answers 409 canva_not_configured. kind dropbox works like canva: the account is pending_consent and authorize_url is a one-time link that the person who owns the Dropbox account opens to approve read-only access at Dropbox (files.metadata.read, files.content.read, account_info.read, sharing.read) and then confirm the destination project and media sync account at screenRIG. It goes through screenRIG''s Dropbox app, or through the customer''s own Dropbox app when config.app_key names it (PKCE, so no app secret; the app must list https://API_ORIGIN/api/dropbox/callback as a redirect URI). A server without screenRIG''s Dropbox app answers 409 dropbox_not_configured to a dropbox account with no app_key. kind google_drive is ready at once and reads the folders shared with config.service_account_email: screenRIG''s service account, or the customer''s own when secret is that service account''s JSON key. A folder shared with screenRIG''s service account syncs only when a member of the project with a verified email shared it or owns it. A server without screenRIG''s service account answers 409 google_drive_not_configured to a google_drive account with no key. A secret is sealed at rest and never returned or logged. Appends media_sync_account.created. An exact retry with the same Idempotency-Key returns the same account (a Canva or Dropbox retry gets a new link).'
+      description: 'Adds an account that syncs read through. kind microsoft365 stores the credentials of the project''s own Microsoft Entra app, so syncs can read a SharePoint or OneDrive for work folder: config.tenant_id is the tenant''s directory id or primary domain (common, organizations and consumers are refused), config.client_id the app''s application id, and secret the value of one of the app''s client secrets; the app needs the Microsoft Graph application permission Sites.Selected (granted on each site) or Files.Read.All, with admin consent. Instead of those three, config.connection_id names a Microsoft connection of the project (createConnection), in either mode, which signs in and holds the secret. kind canva takes only a name: the account is pending_consent and the answer carries authorize_url, a one-time link (valid for authorize_expires_at) that the person who owns the Canva account opens, signed in to Canva, to connect it through screenRIG''s Canva integration. The grant belongs to the project, so its syncs outlive the person who connected it. A server without the Canva integration answers 409 canva_not_configured. kind dropbox works like canva: the account is pending_consent and authorize_url is a one-time link that the person who owns the Dropbox account opens to approve read-only access at Dropbox (files.metadata.read, files.content.read, account_info.read, sharing.read) and then confirm the destination project and media sync account at screenRIG. It goes through screenRIG''s Dropbox app, or through the customer''s own Dropbox app when config.app_key names it (PKCE, so no app secret; the app must register the dropbox_redirect_uri from the account list). A server without screenRIG''s Dropbox app answers 409 dropbox_not_configured to a dropbox account with no app_key. kind google_drive is ready at once and reads the folders shared with config.service_account_email: screenRIG''s service account, or the customer''s own when secret is that service account''s JSON key. A folder shared with screenRIG''s service account syncs only when a member of the project with a verified email shared it or owns it. A server without screenRIG''s service account answers 409 google_drive_not_configured to a google_drive account with no key. A secret is sealed at rest and never returned or logged. Appends media_sync_account.created. An exact retry with the same Idempotency-Key returns the same account (a Canva or Dropbox retry gets a new link).'
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -22909,7 +23162,7 @@ paths:
           maxLength: 200
     post:
       operationId: dashboardOrganizationsCreateMemberInvitations
-      description: A designated admin invites people by email to join the organization as members. Accepting sets the person's home organization to this one, from any previous home, and creates their login if they have none; it grants no project membership. An address whose person is already a home member of the organization is invalid_request; one whose person another organization manages is managed_elsewhere. Email invitations expire after seven days; an outstanding invitation to the same address is reused. The organization and inviter names must be fit for email. Accepting an invitation to the staff organization (plan_id staff) also makes the person staff, so only staff send those, one address per request with a staff_grant proof bound to it (reauthentication_required without one). People only; agents and bearer credentials have no admin route.
+      description: A designated admin invites people by email to join the organization as members. Accepting sets the person's home organization to this one, from any previous home, and creates their login if they have none; it grants no project membership. An address whose person is already a home member of the organization is invalid_request; one whose person another organization manages is managed_elsewhere. Email invitations expire after seven days; an outstanding invitation to the same address is reused. The organization and inviter names must be fit for email. Accepting an invitation to the staff organization (plan_id staff) also makes the person staff, so only staff send those, one address per request with a staff_grant proof bound to it (reauthentication_required without one). Every other organization's invitations take one fresh proof of kind organization_invitation_create bound to the organization (or a single sign-on proof from a session that signed in through single sign-on at most 10 minutes ago), because whoever accepts becomes a member after the inviting session ends; without it the answer is 401 reauthentication_required, checked after the caller is known to be an admin and before any invitation exists. People only; agents and bearer credentials have no admin route.
       security:
         - dashboardSession: []
       parameters:
@@ -23206,7 +23459,7 @@ paths:
     put:
       operationId: dashboardOrganizationsSetPlayerReleases
       description: >-
-        A designated admin replaces the organization's Player release policy. rings (at most 20, in precedence order) and default_ring are both required; the body is the whole policy, and a policy that holds nothing back (no ceiling and no window anywhere) clears it. Each ring has a unique id (a lowercase letter, then up to 31 lowercase letters, digits, hyphens or underscores; default is reserved), a name, members (at most 500 across the rings; every project_id is a live project of this organization and a folder_id a screen folder of it, a member naming neither folder_id nor tag is the whole project, and one naming both is invalid_request), player_ceiling (a YY.MM.N version or null; one below the minimum Player version the service supports is invalid_request, code below_minimum), os_ceiling (a whole number or null) and windows (at most 16). A window is days (distinct weekdays mon to sun), start and end (24-hour HH:MM); it is at least 2 hours long. A window is judged on the wall clock of the screen's own time zone (the zone its manifest carries), at the moment of the check: start is inside and end is outside; an end before the start runs overnight and belongs to the weekday it starts on (friday 22:00-06:00 holds saturday's early hours, and a window listed for saturday does not); a daylight-saving change never lengthens or shortens a window on its own, an hour the clock skips is never seen, an hour it repeats is inside both times, and a window that starts inside a skipped hour opens when the clock resumes. A ring with no windows is always open. If-Match carries the revision and is required (0 before the first change); a stale value is revision_conflict with current_revision. proof is required: a fresh passkey or password proof of kind player_releases_change with the organization id as subject_id, or {type: sso} from a session that signed in through single sign-on at most 10 minutes ago. Setting a policy that holds something back needs the player_releases plan feature (Enterprise; feature_not_in_plan, 402 otherwise); clearing one is always accepted. A change is recorded in the organization audit (organization.player_releases_set), increments the revision, and tells every screen of the organization whose Player declared update.policy to read its manifest again, in the background; a screen that missed it reads the policy at its next manifest read. The same notice goes to those screens once per UTC day while the policy holds something back, so the policy's expiry (7 to 8 days ahead) never lapses under a Player on a healthy stream; moving a screen to another ring (a tag or folder change) is read by it at the next of these. People only; agents and bearer credentials have no route.
+        A designated admin replaces the organization's Player release policy. rings (at most 20, in precedence order) and default_ring are both required; the body is the whole policy, and a policy that holds nothing back (no ceiling and no window anywhere) clears it. Each ring has a unique id (a lowercase letter, then up to 31 lowercase letters, digits, hyphens or underscores; default is reserved), a name, members (at most 500 across the rings; every project_id is a live project of this organization and a folder_id a screen folder of it, a member naming neither folder_id nor tag is the whole project, and one naming both is invalid_request), player_ceiling (a YY.MM.N version or null; one below the minimum Player version the service supports is invalid_request, code below_minimum), os_ceiling (a whole number or null) and windows (at most 16). A window is days (distinct weekdays mon to sun), start and end (24-hour HH:MM); it is at least 2 hours long. A window is judged on the wall clock of the screen's own time zone (the zone its manifest carries), at the moment of the check: start is inside and end is outside; an end before the start runs overnight and belongs to the weekday it starts on (friday 22:00-06:00 holds saturday's early hours, and a window listed for saturday does not); a daylight-saving change never lengthens or shortens a window on its own, an hour the clock skips is never seen, an hour it repeats is inside both times, and a window that starts inside a skipped hour opens when the clock resumes. A ring with no windows is always open. If-Match carries the revision and is required (0 before the first change); a stale value is revision_conflict with current_revision. proof is required: a fresh passkey or password proof of kind player_releases_change with the organization id as subject_id, or {type: sso} from a session that signed in through single sign-on at most 10 minutes ago. Setting a policy that holds something back needs the player_releases plan feature (Enterprise; feature_not_in_plan, 402 otherwise); clearing one is always accepted. A change is recorded in the organization audit (organization.player_releases_set), increments the revision, and tells every screen of the organization whose Player declared update.policy, or update.windows while windows are in force for it, to read its manifest again, in the background; a screen that missed it reads the policy at its next manifest read. The same notice goes to those screens once per UTC day while the policy holds something back, so the policy's expiry (7 to 8 days ahead) never lapses under a Player on a healthy stream; moving a screen to another ring (a tag or folder change) is read by it at the next of these. People only; agents and bearer credentials have no route.
       security:
         - dashboardSession: []
       parameters:
@@ -28549,7 +28802,7 @@ paths:
     get:
       x-screenrig-access: read
       operationId: listMediaSyncAccountsInProject
-      description: 'Lists the project''s media sync accounts, newest first (200 per page; next_cursor continues). Each shows its tenant and client id, its state and its last test; the client secret is never returned, only whether one is set and its last four characters.'
+      description: 'Lists the project''s media sync accounts, newest first (200 per page; next_cursor continues). Each shows its tenant and client id, its state and its last test; the client secret is never returned, only whether one is set and its last four characters. dropbox_redirect_uri gives the Dropbox app redirect URI even when the list is empty.'
       security:
         - projectBearer: []
       parameters:
@@ -28572,7 +28825,7 @@ paths:
     post:
       x-screenrig-access: write
       operationId: createMediaSyncAccountInProject
-      description: 'Adds an account that syncs read through. kind microsoft365 stores the credentials of the project''s own Microsoft Entra app, so syncs can read a SharePoint or OneDrive for work folder: config.tenant_id is the tenant''s directory id or primary domain (common, organizations and consumers are refused), config.client_id the app''s application id, and secret the value of one of the app''s client secrets; the app needs the Microsoft Graph application permission Sites.Selected (granted on each site) or Files.Read.All, with admin consent. Instead of those three, config.connection_id names a Microsoft connection of the project (createConnection), in either mode, which signs in and holds the secret. kind canva takes only a name: the account is pending_consent and the answer carries authorize_url, a one-time link (valid for authorize_expires_at) that the person who owns the Canva account opens, signed in to Canva, to connect it through screenRIG''s Canva integration. The grant belongs to the project, so its syncs outlive the person who connected it. A server without the Canva integration answers 409 canva_not_configured. kind dropbox works like canva: the account is pending_consent and authorize_url is a one-time link that the person who owns the Dropbox account opens to approve read-only access at Dropbox (files.metadata.read, files.content.read, account_info.read, sharing.read) and then confirm the destination project and media sync account at screenRIG. It goes through screenRIG''s Dropbox app, or through the customer''s own Dropbox app when config.app_key names it (PKCE, so no app secret; the app must list https://API_ORIGIN/api/dropbox/callback as a redirect URI). A server without screenRIG''s Dropbox app answers 409 dropbox_not_configured to a dropbox account with no app_key. kind google_drive is ready at once and reads the folders shared with config.service_account_email: screenRIG''s service account, or the customer''s own when secret is that service account''s JSON key. A folder shared with screenRIG''s service account syncs only when a member of the project with a verified email shared it or owns it. A server without screenRIG''s service account answers 409 google_drive_not_configured to a google_drive account with no key. A secret is sealed at rest and never returned or logged. Appends media_sync_account.created. An exact retry with the same Idempotency-Key returns the same account (a Canva or Dropbox retry gets a new link).'
+      description: 'Adds an account that syncs read through. kind microsoft365 stores the credentials of the project''s own Microsoft Entra app, so syncs can read a SharePoint or OneDrive for work folder: config.tenant_id is the tenant''s directory id or primary domain (common, organizations and consumers are refused), config.client_id the app''s application id, and secret the value of one of the app''s client secrets; the app needs the Microsoft Graph application permission Sites.Selected (granted on each site) or Files.Read.All, with admin consent. Instead of those three, config.connection_id names a Microsoft connection of the project (createConnection), in either mode, which signs in and holds the secret. kind canva takes only a name: the account is pending_consent and the answer carries authorize_url, a one-time link (valid for authorize_expires_at) that the person who owns the Canva account opens, signed in to Canva, to connect it through screenRIG''s Canva integration. The grant belongs to the project, so its syncs outlive the person who connected it. A server without the Canva integration answers 409 canva_not_configured. kind dropbox works like canva: the account is pending_consent and authorize_url is a one-time link that the person who owns the Dropbox account opens to approve read-only access at Dropbox (files.metadata.read, files.content.read, account_info.read, sharing.read) and then confirm the destination project and media sync account at screenRIG. It goes through screenRIG''s Dropbox app, or through the customer''s own Dropbox app when config.app_key names it (PKCE, so no app secret; the app must register the dropbox_redirect_uri from the account list). A server without screenRIG''s Dropbox app answers 409 dropbox_not_configured to a dropbox account with no app_key. kind google_drive is ready at once and reads the folders shared with config.service_account_email: screenRIG''s service account, or the customer''s own when secret is that service account''s JSON key. A folder shared with screenRIG''s service account syncs only when a member of the project with a verified email shared it or owns it. A server without screenRIG''s service account answers 409 google_drive_not_configured to a google_drive account with no key. A secret is sealed at rest and never returned or logged. Appends media_sync_account.created. An exact retry with the same Idempotency-Key returns the same account (a Canva or Dropbox retry gets a new link).'
       security:
         - projectBearer: []
       parameters:
@@ -30165,7 +30418,7 @@ components:
       type: apiKey
       in: cookie
       name: __Host-screenrig-dashboard
-      description: Person session cookie. HttpOnly, Secure, SameSite=Strict, Path=/. The current project can be absent; project-scoped operations then return no_project. A response that refuses a presented invalid, expired or revoked session expires the cookie; a dependency failure preserves it for retry.
+      description: "Person session cookie. HttpOnly, Secure, SameSite=Strict, Path=/. The current project can be absent; project-scoped operations then return no_project. A response that refuses a presented invalid, expired or revoked session expires the cookie; a dependency failure preserves it for retry. A session is bound to the country (Cloudflare's country, Tor, or unknown) of the request that signed it in: a request from another country ends the session, expires the cookie and answers 401 unauthorized, and the person signs in again. A state change carries X-ScreenRig-CSRF (the csrf_token of GET /api/session)."
     releaseGrantCookie: {type: apiKey, in: cookie, name: __Host-screenrig-release, description: Exact-host release/screen/generation/grant cookie; never valid on runtime or project routes.}
     releaseLaunchTicket: {type: apiKey, in: query, name: ticket, description: Random single-use 30-second ticket consumed only on its exact release host.}
     operatorBearer: {type: http, scheme: bearer}
@@ -32439,7 +32692,7 @@ components:
       properties:
         email: {type: string, format: email, minLength: 3, maxLength: 254, description: "The address the person typed. Its domain selects the organization's connection."}
         return_to: {type: string, minLength: 1, maxLength: 512, pattern: "^/dashboard/", description: "A path under /dashboard/ the sign-in lands on. Absent lands on /dashboard/; any other value is invalid_request."}
-        invitation_token: {type: string, pattern: "^[A-Za-z0-9_-]{43}$", writeOnly: true, description: "An invitation the sign-in accepts for the person once they are signed in."}
+        invitation_token: {type: string, pattern: "^(srin_)?[A-Za-z0-9_-]{43}$", writeOnly: true, description: "An invitation the sign-in accepts for the person once they are signed in."}
         prompt: {type: string, enum: [none, login], description: "none asks the provider for a silent sign-in and passes no login hint, so email only selects the domain; login makes it authenticate the person again."}
     SSOStart:
       type: object
@@ -33329,7 +33582,7 @@ components:
     DashboardPasswordProof:
       type: object
       additionalProperties: false
-      description: Proof by the current password, for a person who holds no passkey. Once a person holds a passkey every protected change takes the passkey (or a recent single sign-on), and a password proof answers 401 reauthentication_required ("Confirm with a passkey to do this."). Staff never prove with a password.
+      description: Proof by the current password for a password session. After the session adds a passkey, a password proof answers 401 reauthentication_required ("Confirm with a passkey to do this."). Actions that require a staff passkey also refuse a password proof.
       required:
         - type
         - password
@@ -33377,6 +33630,7 @@ components:
             - project_owner_change
             - organization_member_change
             - project_invitation_create
+            - organization_invitation_create
             - member_access_change
             - security_change
             - data_export_change
@@ -33384,7 +33638,7 @@ components:
         subject_id:
           type: string
           minLength: 1
-          description: "The subject the reauthentication binds to. kind account_delete requires the signed-in person's user id. kind staff_grant is staff only and requires the added person's email address. kind staff_action requires the specific prepared request_id. kind staff_featuresets is staff only and requires the organization id (replacing its featuresets). kind staff_education_eligible is staff only and requires the organization id (marking it a verified K-12 school or district, or clearing the mark). kind dashboard_token is staff only and requires the signed-in staff person's user id (creating or replacing a dashboard link token). kinds oauth_authorization_approval and oauth_authorization_denial require the authorization id (oaz_...). kind service_client_change requires the service client id, or the project id when creating a client. kind review_policy_change requires the project id (turning Require review for agent changes off). kinds identity_provider_change, sso_policy_change and scim_change require the organization id (an organization admin changing its single sign-on connection, its Require SSO policy, or its SCIM settings and tokens). kind organization_admins_change requires the organization id (an organization admin naming or inviting admins). kind project_owner_change requires the project id (handing a project to another owner). kind organization_member_change requires the member's user id (an organization admin deleting or removing a home member, or resetting their sign-in). kind project_invitation_create requires the project id (a person inviting someone into the project by email or link). kind member_access_change requires the member's user id, or the agent's id for an agent's screen scope (letting a member approve reviews, or ending a member's screen or upload scope or an agent's screen scope). kind security_change requires the organization id (an organization admin changing its security controls). kind data_export_change requires the organization id (an organization admin setting up, changing or removing the warehouse export or an audit stream). kind player_releases_change requires the organization id (an organization admin changing its Player release rings and maintenance windows). For these organization and project kinds a session that signed in through single sign-on proves with {type: sso} instead and starts no reauthentication."
+          description: "The subject the reauthentication binds to. kind account_delete requires the signed-in person's user id. kind staff_grant is staff only and requires the added person's email address. kind staff_action requires the specific prepared request_id. kind staff_featuresets is staff only and requires the organization id (replacing its featuresets). kind staff_education_eligible is staff only and requires the organization id (marking it a verified K-12 school or district, or clearing the mark). kind dashboard_token is staff only and requires the signed-in staff person's user id (creating or replacing a dashboard link token). kinds oauth_authorization_approval and oauth_authorization_denial require the authorization id (oaz_...). kind service_client_change requires the service client id, or the project id when creating a client. kind review_policy_change requires the project id (turning Require review for agent changes off). kinds identity_provider_change, sso_policy_change and scim_change require the organization id (an organization admin changing its single sign-on connection, its Require SSO policy, or its SCIM settings and tokens). kind organization_admins_change requires the organization id (an organization admin naming or inviting admins). kind project_owner_change requires the project id (handing a project to another owner). kind organization_member_change requires the member's user id (an organization admin deleting or removing a home member, or resetting their sign-in). kind project_invitation_create requires the project id (a person inviting someone into the project by email or link). kind organization_invitation_create requires the organization id (an organization admin inviting people to join the organization as members; the staff organization takes staff_grant instead). kind member_access_change requires the member's user id, or the agent's id for an agent's screen scope (letting a member approve reviews, or ending a member's screen or upload scope or an agent's screen scope, and removing another member from a project). kind security_change requires the organization id (an organization admin changing its security controls). kind data_export_change requires the organization id (an organization admin setting up, changing or removing the warehouse export or an audit stream). kind player_releases_change requires the organization id (an organization admin changing its Player release rings and maintenance windows). For these organization and project kinds a session that signed in through single sign-on proves with {type: sso} instead and starts no reauthentication."
     DashboardReauthentication:
       type: object
       additionalProperties: false
@@ -33443,6 +33697,48 @@ components:
             - type: string
               format: date-time
             - type: 'null'
+        proof_method:
+          type: string
+          enum: [password, passkey, sso]
+          description: The session method for sensitive-action proof after adding the passkey. Present on registration completion.
+        session_id:
+          type: string
+          description: The session which added the passkey. Present on registration completion.
+    DashboardSessionListItem:
+      type: object
+      additionalProperties: false
+      required: [id, current, auth_method, signed_in_at, expires_at]
+      properties:
+        id: {type: string, description: "The session's id. An id never authorizes anything; it names the row for DELETE /api/me/sessions/{id}."}
+        current: {type: boolean, description: This is the session making the request.}
+        auth_method: {type: string, enum: [password, passkey, sso]}
+        signed_in_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time, description: "When the session ends. A passkey session is extended by use, to at most 30 days after the person signed in with a passkey."}
+        last_active_at: {type: string, format: date-time, description: "The last time the session was used, written at most hourly. Absent on a session signed in before it was recorded."}
+        client:
+          $ref: '#/components/schemas/MemberActivityClient'
+          description: The client that signed the session in (parsed from its User-Agent, which is never kept). Absent when the request sent no User-Agent, and on a session signed in before it was recorded.
+        sign_in_place:
+          $ref: '#/components/schemas/ClientPlace'
+          description: Where Cloudflare places the address the session was signed in from (country, region, city). Absent when it names no country, and on a session signed in before it was recorded.
+        last_place:
+          $ref: '#/components/schemas/ClientPlace'
+          description: Where Cloudflare places the address of the last use last_active_at names. Absent when it names no country.
+    DashboardSessionList:
+      type: object
+      additionalProperties: false
+      required: [sessions]
+      properties:
+        sessions:
+          type: array
+          maxItems: 100
+          items: {$ref: '#/components/schemas/DashboardSessionListItem'}
+    DashboardSignedOutOthers:
+      type: object
+      additionalProperties: false
+      required: [signed_out]
+      properties:
+        signed_out: {type: integer, minimum: 0, description: How many other sessions were ended.}
     DashboardPasskeyList:
       type: object
       additionalProperties: false
@@ -33867,6 +34163,7 @@ components:
       additionalProperties: false
       required:
         - emails
+        - proof
       properties:
         emails:
           type: array
@@ -33877,7 +34174,7 @@ components:
             format: email
             minLength: 3
             maxLength: 254
-        proof: {$ref: "#/components/schemas/DashboardProof", description: "The staff organization only, with exactly one address in emails: a passkey proof of kind staff_grant bound to that address."}
+        proof: {$ref: "#/components/schemas/DashboardProof", description: "A fresh proof of kind organization_invitation_create bound to the organization, or {type: sso}; for the staff organization, with exactly one address in emails, a passkey proof of kind staff_grant bound to that address."}
     OrganizationMemberInvitation:
       type: object
       additionalProperties: false
@@ -33987,7 +34284,7 @@ components:
       properties:
         token:
           type: string
-          pattern: ^[A-Za-z0-9_-]{43}$
+          pattern: ^(srin_)?[A-Za-z0-9_-]{43}$
           writeOnly: true
     SignInPolicy:
       type: object
@@ -34166,7 +34463,7 @@ components:
       properties:
         token:
           type: string
-          pattern: ^[A-Za-z0-9_-]{43}$
+          pattern: ^(srin_)?[A-Za-z0-9_-]{43}$
           writeOnly: true
         mode:
           type: string
@@ -34189,7 +34486,7 @@ components:
       properties:
         token:
           type: string
-          pattern: ^[A-Za-z0-9_-]{43}$
+          pattern: ^(srin_)?[A-Za-z0-9_-]{43}$
           writeOnly: true
         display_name:
           $ref: '#/components/schemas/DashboardDisplayName'
@@ -34282,7 +34579,7 @@ components:
       properties:
         token:
           type: string
-          pattern: ^[A-Za-z0-9_-]{43}$
+          pattern: ^(srin_)?[A-Za-z0-9_-]{43}$
           writeOnly: true
         mode:
           type: string
@@ -36336,6 +36633,40 @@ components:
       properties:
         review: {$ref: "#/components/schemas/AdvertisingReview"}
         creative: {$ref: "#/components/schemas/AdvertisingCreative"}
+    NotificationPreferences:
+      type: object
+      additionalProperties: false
+      required:
+        - screen_offline
+        - screen_recovery
+        - repeat_minutes
+      properties:
+        screen_offline:
+          type: boolean
+          description: Receive screen offline email.
+          default: true
+        screen_recovery:
+          type: boolean
+          description: Receive screen recovery email.
+          default: true
+        repeat_minutes:
+          type: integer
+          enum: [0, 15, 60, 240]
+          default: 60
+          description: Minimum minutes between emails for the same person, project, screen and incident phase, across matching rules. Grouped email uses the group in place of the screen. Zero applies no additional repeat interval.
+        email_disabled:
+          type: boolean
+          default: false
+          description: Pause this person's notification rule email across all event types while keeping the individual choices saved.
+        disabled_events:
+          type: array
+          uniqueItems: true
+          maxItems: 31
+          default: []
+          description: Disabled email event types, expressed as a notification condition followed by .opened or .resolved. Crashing has only an opened phase. The screen_offline and screen_recovery switches also apply to their respective screen_offline phases.
+          items:
+            type: string
+            pattern: '^[a-z_]+\.(opened|resolved)$'
     DashboardEmail:
       type: object
       additionalProperties: false
@@ -36701,11 +37032,11 @@ components:
     PlaylistApplicationPrimitiveWrite: {type: object, additionalProperties: false, required: [id, primitive, release_id, layer, content_fit], properties: {id: {type: string, pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$"}, primitive: {type: string, enum: [application]}, application_id: {type: string, description: Optional ownership assertion; the server resolves the authoritative application from release_id.}, release_id: {type: string}, rect: {$ref: "#/components/schemas/PlaylistRect", description: "Required unless displays is set. With displays, omit it or send the rect derived from them."}, displays: {$ref: "#/components/schemas/PlaylistDisplays"}, locked: {$ref: "#/components/schemas/PlaylistPrimitiveLocked"}, layer: {type: integer, minimum: 0, maximum: 1024}, content_fit: {type: string, enum: [fill]}, controller: {type: boolean, default: false}, params: {type: object, maxProperties: 16, propertyNames: {pattern: "^[a-z0-9_]{1,32}$"}, additionalProperties: {type: string, maxLength: 512}, description: "Launch parameters, up to 16: the launch URL carries each as a query parameter after ticket, so the application reads them from location.search. Launch params reach applications on the web Player and the Players that run it (Samsung Tizen, BrightSign, webOS and Vega); the Qt, Android, Apple and Windows Players load the application from their local package, which has no launch URL, and do not receive them. Names are 1 to 32 lower case letters, digits or underscores; ticket and policy are reserved. A value may carry screen tokens ({screen.id}, {screen.name}, {screen.timezone}, {screen.field.NAME}, {screen.location.lat}, {screen.location.lon}, {screen.location.name}, {screen.location.address}), filled for the launching screen and percent-encoded; a filled value is at most 512 characters, and the encoded params together at most 4096 characters in the launch URL. A screen that lacks a value, or whose values fill into more than that, is not shown the application, on any Player (manifest diagnostic screen_fact_missing or screen_fact_invalid), and the write answers with a screen_fact_missing warning (PlaylistWarning). The launch route is keyed by release, so every primitive that pins a release carries the same params. Params are hints, not credentials: whoever holds the release host's cookie can open the page with any query, so an application reads the screen's identity from context.screen_id and treats params as untrusted input."}, enter: {$ref: "#/components/schemas/PrimitiveEnter"}, motion: {$ref: "#/components/schemas/PrimitiveMotion"}}}
     PlaylistImagePrimitiveWrite: {type: object, additionalProperties: false, required: [id, primitive, selector, layer, content_fit], properties: {id: {type: string, pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$"}, primitive: {type: string, enum: [image]}, selector: {$ref: "#/components/schemas/PlaylistMediaSelector"}, alt: {type: string, maxLength: 300}, dwell_ms: {type: integer, minimum: 1000, maximum: 86400000, description: "Refused: an image has no dwell of its own; its page's advance sets how long it shows."}, rect: {$ref: "#/components/schemas/PlaylistRect", description: "Required unless displays is set. With displays, omit it or send the rect derived from them."}, displays: {$ref: "#/components/schemas/PlaylistDisplays"}, locked: {$ref: "#/components/schemas/PlaylistPrimitiveLocked"}, layer: {type: integer, minimum: 0, maximum: 1024}, content_fit: {type: string, enum: [contain, cover, fill]}, enter: {$ref: "#/components/schemas/PrimitiveEnter"}, motion: {$ref: "#/components/schemas/PrimitiveMotion"}}}
     PlaylistVideoPrimitiveWrite: {type: object, additionalProperties: false, required: [id, primitive, selector, layer, content_fit], properties: {id: {type: string, pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$"}, primitive: {type: string, enum: [video]}, selector: {$ref: "#/components/schemas/PlaylistMediaSelector"}, muted: {type: boolean, default: true, description: "true plays the video silent. false plays its audio at the screen volume while its page is current and pauses the playlist soundtrack for that page (docs/playlist-audio.md); such a page cannot carry an audio_cue."}, loop: {type: boolean, default: false}, rect: {$ref: "#/components/schemas/PlaylistRect", description: "Required unless displays is set. With displays, omit it or send the rect derived from them."}, displays: {$ref: "#/components/schemas/PlaylistDisplays"}, locked: {$ref: "#/components/schemas/PlaylistPrimitiveLocked"}, layer: {type: integer, minimum: 0, maximum: 1024}, content_fit: {type: string, enum: [contain, cover, fill]}, enter: {$ref: "#/components/schemas/PrimitiveEnter"}, motion: {$ref: "#/components/schemas/PrimitiveMotion"}}}
-    PlaylistIframePrimitiveWrite: {type: object, additionalProperties: false, required: [id, primitive, src, title, layer, content_fit], properties: {id: {type: string, pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$"}, primitive: {type: string, enum: [iframe]}, src: {type: string, pattern: "^(https?://|\\s*<iframe\\b)", description: "An http or https page, any host including the screen's LAN, with optional user:pass@ credentials, or a pasted iframe embed code, read for its src. Native Players show all of these; the web Player only https pages without credentials. A Google Slides, Docs or Sheets link or a Microsoft 365 Embed link is stored rebuilt for the screen; a file that asks viewers to sign in is refused (document_not_shared). The path, query and fragment may carry screen tokens ({screen.id}, {screen.name}, {screen.timezone}, {screen.field.NAME}, {screen.location.lat}, {screen.location.lon}, {screen.location.name}, {screen.location.address}): the template is stored as written and each screen's manifest carries its own address, every value percent-encoded for its place in the URL. A token in the scheme, credentials, host or port, or in a YouTube, Google or Microsoft document or BI view address, is invalid_request at src. A screen that lacks a value, or whose values fill into an address over 2048 characters or one with a path segment of . or .., gets no iframe on any Player (manifest diagnostic screen_fact_missing or screen_fact_invalid) and the write answers with a screen_fact_missing warning (PlaylistWarning)."}, title: {type: string, minLength: 1, maxLength: 200}, reload_s: {type: integer, minimum: 0, maximum: 86400, description: "Seconds between reloads of the page while it is on glass: 0 (no reload, the default) or 60 to 86400. Each reload loads src again, so a recovered src replaces the fallback. A write of 0 stores nothing."}, fallback_src: {type: string, pattern: "^(https?://|\\s*<iframe\\b)", description: "The page a screen shows in src's place when src does not load: a network, DNS, TLS or connection error, an HTTP status of 400 or above, or no completed load within 30 seconds. Takes the forms and rules of src (a pasted iframe embed code, a YouTube link stored as its canonical embed, a Google or Microsoft document link stored rebuilt for the screen, with the document_not_shared refusal). Omit it for none; an empty string is refused."}, navigation_allowlist: {type: array, minItems: 1, maxItems: 64, items: {type: string, minLength: 1, maxLength: 2048}, description: "Where the page may navigate, as 1 to 64 entries. Each entry is [scheme://]host[:port][path], a CSP host-source: the scheme is http or https (an http entry also matches https; no scheme matches both); host is a name, an IPv4 address, an IPv6 address in brackets, *.name (any subdomain of name, not name itself) or *, with no other wildcard; port is a number or * (absent: the scheme's default port); a path ending in / or /* covers everything under it, any other path only itself. No credentials, query, fragment, spaces or ; , ' \" characters. With a list, the page's own links, scripted navigations, forms and redirects reach only src, fallback_src and addresses an entry matches; a refused navigation leaves the page where it was. Query and fragment never count, and a redirect is matched without its path. Frames inside the page and YouTube embeds are not restricted. Entries are stored with the scheme and host lowercased and /* written as /, repeats removed. An empty array is refused: omit the key for no restriction."}, rect: {$ref: "#/components/schemas/PlaylistRect", description: "Required unless displays is set. With displays, omit it or send the rect derived from them."}, displays: {$ref: "#/components/schemas/PlaylistDisplays"}, locked: {$ref: "#/components/schemas/PlaylistPrimitiveLocked"}, layer: {type: integer, minimum: 0, maximum: 1024}, content_fit: {type: string, enum: [fill]}, enter: {$ref: "#/components/schemas/PrimitiveEnter"}, motion: {$ref: "#/components/schemas/PrimitiveMotion"}}}
+    PlaylistIframePrimitiveWrite: {type: object, additionalProperties: false, required: [id, primitive, src, title, layer, content_fit], properties: {id: {type: string, pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$"}, primitive: {type: string, enum: [iframe]}, src: {type: string, pattern: "^(https?://|\\s*<iframe\\b)", description: "An http or https page, any host including the screen's LAN, with optional user:pass@ credentials, or a pasted iframe embed code, read for its src. The password is stored sealed, apart from the page: reads return the URL with a reference (user:ucr_ID@) in its place, writing that URL back keeps the password, a new password replaces it, and a reference whose host, port, scheme or user no longer matches is invalid_request (enter the password again). Native Players show all of these; the web Player only https pages without credentials. A Google Slides, Docs or Sheets link or a Microsoft 365 Embed link is stored rebuilt for the screen; a file that asks viewers to sign in is refused (document_not_shared). The path, query and fragment may carry screen tokens ({screen.id}, {screen.name}, {screen.timezone}, {screen.field.NAME}, {screen.location.lat}, {screen.location.lon}, {screen.location.name}, {screen.location.address}): the template is stored as written and each screen's manifest carries its own address, every value percent-encoded for its place in the URL. A token in the scheme, credentials, host or port, or in a YouTube, Google or Microsoft document or BI view address, is invalid_request at src. A screen that lacks a value, or whose values fill into an address over 2048 characters or one with a path segment of . or .., gets no iframe on any Player (manifest diagnostic screen_fact_missing or screen_fact_invalid) and the write answers with a screen_fact_missing warning (PlaylistWarning)."}, title: {type: string, minLength: 1, maxLength: 200}, reload_s: {type: integer, minimum: 0, maximum: 86400, description: "Seconds between reloads of the page while it is on glass: 0 (no reload, the default) or 60 to 86400. Each reload loads src again, so a recovered src replaces the fallback. A write of 0 stores nothing."}, fallback_src: {type: string, pattern: "^(https?://|\\s*<iframe\\b)", description: "The page a screen shows in src's place when src does not load: a network, DNS, TLS or connection error, an HTTP status of 400 or above, or no completed load within 30 seconds. Takes the forms and rules of src (a pasted iframe embed code, a YouTube link stored as its canonical embed, a Google or Microsoft document link stored rebuilt for the screen, with the document_not_shared refusal). Omit it for none; an empty string is refused."}, navigation_allowlist: {type: array, minItems: 1, maxItems: 64, items: {type: string, minLength: 1, maxLength: 2048}, description: "Where the page may navigate, as 1 to 64 entries. Each entry is [scheme://]host[:port][path], a CSP host-source: the scheme is http or https (an http entry also matches https; no scheme matches both); host is a name, an IPv4 address, an IPv6 address in brackets, *.name (any subdomain of name, not name itself) or *, with no other wildcard; port is a number or * (absent: the scheme's default port); a path ending in / or /* covers everything under it, any other path only itself. No credentials, query, fragment, spaces or ; , ' \" characters. With a list, the page's own links, scripted navigations, forms and redirects reach only src, fallback_src and addresses an entry matches; a refused navigation leaves the page where it was. Query and fragment never count, and a redirect is matched without its path. Frames inside the page and YouTube embeds are not restricted. Entries are stored with the scheme and host lowercased and /* written as /, repeats removed. An empty array is refused: omit the key for no restriction."}, rect: {$ref: "#/components/schemas/PlaylistRect", description: "Required unless displays is set. With displays, omit it or send the rect derived from them."}, displays: {$ref: "#/components/schemas/PlaylistDisplays"}, locked: {$ref: "#/components/schemas/PlaylistPrimitiveLocked"}, layer: {type: integer, minimum: 0, maximum: 1024}, content_fit: {type: string, enum: [fill]}, enter: {$ref: "#/components/schemas/PrimitiveEnter"}, motion: {$ref: "#/components/schemas/PrimitiveMotion"}}}
     PlaylistApplicationPrimitive: {type: object, additionalProperties: false, required: [id, primitive, release_id, rect, layer, content_fit], properties: {id: {type: string, pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$"}, primitive: {type: string, enum: [application]}, application_id: {type: string, description: Optional ownership assertion; the server resolves the authoritative application from release_id.}, release_id: {type: string}, rect: {$ref: "#/components/schemas/PlaylistRect"}, displays: {$ref: "#/components/schemas/PlaylistDisplays"}, locked: {$ref: "#/components/schemas/PlaylistPrimitiveLocked"}, layer: {type: integer, minimum: 0, maximum: 1024}, content_fit: {type: string, enum: [fill]}, controller: {type: boolean, default: false}, params: {type: object, maxProperties: 16, propertyNames: {pattern: "^[a-z0-9_]{1,32}$"}, additionalProperties: {type: string, maxLength: 512}, description: "Launch parameters, up to 16: the launch URL carries each as a query parameter after ticket, so the application reads them from location.search. Launch params reach applications on the web Player and the Players that run it (Samsung Tizen, BrightSign, webOS and Vega); the Qt, Android, Apple and Windows Players load the application from their local package, which has no launch URL, and do not receive them. Names are 1 to 32 lower case letters, digits or underscores; ticket and policy are reserved. A value may carry screen tokens ({screen.id}, {screen.name}, {screen.timezone}, {screen.field.NAME}, {screen.location.lat}, {screen.location.lon}, {screen.location.name}, {screen.location.address}), filled for the launching screen and percent-encoded; a filled value is at most 512 characters, and the encoded params together at most 4096 characters in the launch URL. A screen that lacks a value, or whose values fill into more than that, is not shown the application, on any Player (manifest diagnostic screen_fact_missing or screen_fact_invalid), and the write answers with a screen_fact_missing warning (PlaylistWarning). The launch route is keyed by release, so every primitive that pins a release carries the same params. Params are hints, not credentials: whoever holds the release host's cookie can open the page with any query, so an application reads the screen's identity from context.screen_id and treats params as untrusted input."}, enter: {$ref: "#/components/schemas/PrimitiveEnter"}, motion: {$ref: "#/components/schemas/PrimitiveMotion"}}}
     PlaylistImagePrimitive: {type: object, additionalProperties: false, required: [id, primitive, selector, resolved_media, rect, layer, content_fit, controller], properties: {id: {type: string}, primitive: {type: string, enum: [image]}, selector: {$ref: "#/components/schemas/PlaylistMediaSelector"}, resolved_media: {type: array, minItems: 0, maxItems: 1024, items: {$ref: "#/components/schemas/PlaylistResolvedMedia"}, description: Static ID matches; all/tag/folder selectors carry an empty array and resolve at runtime. Clients must not send this field.}, alt: {type: string, maxLength: 300}, dwell_ms: {type: integer, minimum: 1000, maximum: 86400000, description: "Only on a page stored when an image could end a media_end page; Players receive that page as a duration page without it. A write refuses it."}, rect: {$ref: "#/components/schemas/PlaylistRect"}, displays: {$ref: "#/components/schemas/PlaylistDisplays"}, locked: {$ref: "#/components/schemas/PlaylistPrimitiveLocked"}, layer: {type: integer, minimum: 0, maximum: 1024}, content_fit: {type: string, enum: [contain, cover, fill]}, controller: {type: boolean, enum: [false]}, enter: {$ref: "#/components/schemas/PrimitiveEnter"}, motion: {$ref: "#/components/schemas/PrimitiveMotion"}}}
     PlaylistVideoPrimitive: {type: object, additionalProperties: false, required: [id, primitive, selector, resolved_media, muted, loop, rect, layer, content_fit, controller], properties: {id: {type: string}, primitive: {type: string, enum: [video]}, selector: {$ref: "#/components/schemas/PlaylistMediaSelector"}, resolved_media: {type: array, minItems: 0, maxItems: 1024, items: {$ref: "#/components/schemas/PlaylistResolvedMedia"}, description: Static ID matches; all/tag/folder selectors carry an empty array and resolve at runtime. Clients must not send this field.}, muted: {type: boolean, description: "false plays the video's audio at the screen volume while its page is current and pauses the playlist soundtrack for that page."}, loop: {type: boolean}, rect: {$ref: "#/components/schemas/PlaylistRect"}, displays: {$ref: "#/components/schemas/PlaylistDisplays"}, locked: {$ref: "#/components/schemas/PlaylistPrimitiveLocked"}, layer: {type: integer, minimum: 0, maximum: 1024}, content_fit: {type: string, enum: [contain, cover, fill]}, controller: {type: boolean, enum: [false]}, enter: {$ref: "#/components/schemas/PrimitiveEnter"}, motion: {$ref: "#/components/schemas/PrimitiveMotion"}}}
-    PlaylistIframePrimitive: {type: object, additionalProperties: false, required: [id, primitive, src, title, rect, layer, content_fit, controller], properties: {id: {type: string}, primitive: {type: string, enum: [iframe]}, src: {type: string, pattern: "^https?://", description: "An http or https page, any host including the screen's LAN, with optional user:pass@ credentials. Native Players show all of these; the web Player only https pages without credentials. A Google Slides, Docs or Sheets link or a Microsoft 365 Embed link is stored rebuilt for the screen, and a pasted iframe embed code is stored as the address in its src. A template with screen tokens ({screen.field.NAME} and the others of the write schema) is returned as written, braces included; each screen's manifest carries its own filled address."}, title: {type: string, minLength: 1, maxLength: 200}, reload_s: {type: integer, minimum: 60, maximum: 86400, description: "Seconds between reloads of the page while it is on glass. Present only when above 0; absent means the page never reloads."}, fallback_src: {type: string, pattern: "^https?://", description: "The page a screen shows in src's place when src does not load, stored by the rules of src, screen tokens included (returned as written). Absent means no fallback."}, navigation_allowlist: {type: array, minItems: 1, maxItems: 64, items: {type: string, minLength: 1, maxLength: 2048}, description: "Where the page may navigate, as stored entries ([scheme://]host[:port][path], CSP host-sources; the write schema has the rules). Absent means no restriction."}, rect: {$ref: "#/components/schemas/PlaylistRect"}, displays: {$ref: "#/components/schemas/PlaylistDisplays"}, locked: {$ref: "#/components/schemas/PlaylistPrimitiveLocked"}, layer: {type: integer, minimum: 0, maximum: 1024}, content_fit: {type: string, enum: [fill]}, controller: {type: boolean, enum: [false]}, enter: {$ref: "#/components/schemas/PrimitiveEnter"}, motion: {$ref: "#/components/schemas/PrimitiveMotion"}}}
+    PlaylistIframePrimitive: {type: object, additionalProperties: false, required: [id, primitive, src, title, rect, layer, content_fit, controller], properties: {id: {type: string}, primitive: {type: string, enum: [iframe]}, src: {type: string, pattern: "^https?://", description: "An http or https page, any host including the screen's LAN, with optional user:pass@ credentials. The password is stored sealed, apart from the page: reads return the URL with a reference (user:ucr_ID@) in its place, writing that URL back keeps the password, a new password replaces it, and a reference whose host, port, scheme or user no longer matches is invalid_request (enter the password again). Native Players show all of these; the web Player only https pages without credentials. A Google Slides, Docs or Sheets link or a Microsoft 365 Embed link is stored rebuilt for the screen, and a pasted iframe embed code is stored as the address in its src. A template with screen tokens ({screen.field.NAME} and the others of the write schema) is returned as written, braces included; each screen's manifest carries its own filled address."}, title: {type: string, minLength: 1, maxLength: 200}, reload_s: {type: integer, minimum: 60, maximum: 86400, description: "Seconds between reloads of the page while it is on glass. Present only when above 0; absent means the page never reloads."}, fallback_src: {type: string, pattern: "^https?://", description: "The page a screen shows in src's place when src does not load, stored by the rules of src, screen tokens included (returned as written). Absent means no fallback."}, navigation_allowlist: {type: array, minItems: 1, maxItems: 64, items: {type: string, minLength: 1, maxLength: 2048}, description: "Where the page may navigate, as stored entries ([scheme://]host[:port][path], CSP host-sources; the write schema has the rules). Absent means no restriction."}, rect: {$ref: "#/components/schemas/PlaylistRect"}, displays: {$ref: "#/components/schemas/PlaylistDisplays"}, locked: {$ref: "#/components/schemas/PlaylistPrimitiveLocked"}, layer: {type: integer, minimum: 0, maximum: 1024}, content_fit: {type: string, enum: [fill]}, controller: {type: boolean, enum: [false]}, enter: {$ref: "#/components/schemas/PrimitiveEnter"}, motion: {$ref: "#/components/schemas/PrimitiveMotion"}}}
     MediaSelectorTagFilter: {type: object, additionalProperties: false, minProperties: 1, description: "Tag filters of a tag selector: a file must carry every all tag, at least one any tag and no none tag, in any letter case (Lobby and lobby are one tag). An entry may be {screen.tags}, which stands for every tag of the screen the playlist plays on: any [\"{screen.tags}\"] plays the files that share a tag with the screen, so one playlist plays each screen its own media, and a screen without tags plays none of them.", properties: {all: {type: array, minItems: 1, maxItems: 32, uniqueItems: true, items: {type: string, maxLength: 128, pattern: "^(\\{screen\\.tags\\}|([A-Za-z0-9]|\\{screen\\.id\\}|\\{screen\\.field\\.[a-z0-9_]{1,32}\\})+)$"}}, any: {type: array, minItems: 1, maxItems: 32, uniqueItems: true, items: {type: string, maxLength: 128, pattern: "^(\\{screen\\.tags\\}|([A-Za-z0-9]|\\{screen\\.id\\}|\\{screen\\.field\\.[a-z0-9_]{1,32}\\})+)$"}}, none: {type: array, minItems: 1, maxItems: 32, uniqueItems: true, items: {type: string, maxLength: 128, pattern: "^(\\{screen\\.tags\\}|([A-Za-z0-9]|\\{screen\\.id\\}|\\{screen\\.field\\.[a-z0-9_]{1,32}\\})+)$"}}}}
     MediaSelectorWeights:
       type: object
@@ -37218,7 +37549,7 @@ components:
               url: {type: string, minLength: 1, description: "The address of the tab (http or https, checked as any playlist iframe address is; at most 1024 characters when qr is true)."}
               title: {type: string, maxLength: 120, description: Optional name of the tab. No control characters. The address's host when omitted.}
               duration_s: {type: integer, minimum: 5, maximum: 3600, description: "Seconds the page stays up before the next tab; 30 when omitted. Ignored when there is one tab."}
-        cookies: {type: array, maxItems: 200, items: {$ref: "#/components/schemas/TabShareCookie"}, description: "The sender's cookies for the pages, at most 64 KiB encoded. Secrets; see POST /api/tab-shares."}
+        cookies: {type: array, maxItems: 200, items: {$ref: "#/components/schemas/TabShareCookie"}, description: "The sender's cookies for the pages, at most 64 KiB encoded. Secrets; screenRIG's own cookies are dropped, not refused (see POST /api/tab-shares)."}
         reload_s: {type: integer, description: "0 (never, the default) or 60 to 86400: every page's iframe reloads this often."}
         until: {type: string, format: date-time, description: "Strictly in the future and at most 24 hours ahead; 24 hours from now when omitted. The end of the takeover on every target and the expiry of the temporary playlist."}
         qr: {type: boolean, description: "When true every page carries a QR code of its address in the bottom-right corner. Default false."}
@@ -37709,6 +38040,7 @@ components:
         menu_pin: {$ref: "#/components/schemas/ScreenMenuPin"}
         kiosk: {$ref: "#/components/schemas/ScreenKiosk"}
         reboot_schedule: {$ref: "#/components/schemas/ScreenRebootSchedule"}
+        update_schedule: {$ref: "#/components/schemas/ScreenUpdateSchedule"}
         next_reboot_at: {type: string, format: date-time, description: "The start of the next window the backend reboots the screen at (PUT /api/screens/{id}/reboot-schedule); on a day a spring-forward gap swallows a whole window it is the minute the gap ends, and that occurrence is skipped (screen.reboot_skipped, window_missed). Absent while the screen has no enabled reboot schedule, and while it is archived. Read-only."}
         commands: {type: array, maxItems: 10, items: {$ref: "#/components/schemas/ScreenCommand"}, description: "The reboots and reloads asked of this screen, oldest first, newest last, at most 10 (the oldest that are no longer waiting drop first; GET /api/screens/{id}/commands lists every one). Absent when the screen has none. Read-only: POST reboot and reload add to it, POST /api/screens/{id}/commands/{command_id}/cancel cancels a queued entry."}
         suspension: {$ref: "#/components/schemas/ScreenSuspension"}
@@ -37794,6 +38126,8 @@ components:
           $ref: "#/components/schemas/HostContext"
         player_release:
           $ref: "#/components/schemas/ScreenPlayerRelease"
+        player_outdated:
+          $ref: "#/components/schemas/ScreenPlayerOutdated"
         host_updated_at:
           type: string
           format: date-time
@@ -37927,6 +38261,8 @@ components:
         - {$ref: "#/components/schemas/ScreenActionClearDisplaySchedule"}
         - {$ref: "#/components/schemas/ScreenActionSetRebootSchedule"}
         - {$ref: "#/components/schemas/ScreenActionClearRebootSchedule"}
+        - {$ref: "#/components/schemas/ScreenActionSetUpdateSchedule"}
+        - {$ref: "#/components/schemas/ScreenActionClearUpdateSchedule"}
         - {$ref: "#/components/schemas/ScreenActionMaintenance"}
         - {$ref: "#/components/schemas/ScreenActionVolume"}
       discriminator: {propertyName: type}
@@ -38077,6 +38413,21 @@ components:
       description: Removes each screen's reboot schedule; a screen without one is ok and unchanged. Manage access only.
       properties:
         type: {type: string, enum: [clear_reboot_schedule]}
+    ScreenActionSetUpdateSchedule:
+      type: object
+      additionalProperties: false
+      required: [type, windows]
+      description: Replaces each screen's update windows (ScreenUpdateScheduleWrite), normalized once before fan-out. Manage access only. A screen whose Player declared neither update.policy nor update.windows fails alone with update_schedule_unsupported.
+      properties:
+        type: {type: string, enum: [set_update_schedule]}
+        windows: {type: array, minItems: 1, maxItems: 16, items: {$ref: "#/components/schemas/PlayerReleaseWindow"}}
+    ScreenActionClearUpdateSchedule:
+      type: object
+      additionalProperties: false
+      required: [type]
+      description: Removes each screen's update windows; a screen without them is ok and unchanged. Manage access only.
+      properties:
+        type: {type: string, enum: [clear_update_schedule]}
     ScreenActionMaintenance:
       type: object
       additionalProperties: false
@@ -38100,7 +38451,7 @@ components:
       additionalProperties: false
       required: [action, matched, succeeded, failed, results]
       properties:
-        action: {type: string, enum: [assign, clear_playlist, reload, toast, set_tags, add_tags, remove_tags, takeover, takeover_clear, set_playlist_schedule, clear_playlist_schedule, reboot, display, display_clear, set_display_schedule, clear_display_schedule, set_reboot_schedule, clear_reboot_schedule, clear_cache, restart_app, update, volume]}
+        action: {type: string, enum: [assign, clear_playlist, reload, toast, set_tags, add_tags, remove_tags, takeover, takeover_clear, set_playlist_schedule, clear_playlist_schedule, reboot, display, display_clear, set_display_schedule, clear_display_schedule, set_reboot_schedule, clear_reboot_schedule, set_update_schedule, clear_update_schedule, clear_cache, restart_app, update, volume]}
         matched: {type: integer, minimum: 0}
         succeeded: {type: integer, minimum: 0}
         failed: {type: integer, minimum: 0}
@@ -38115,7 +38466,7 @@ components:
       additionalProperties: false
       required: [screen_id, status]
       description: >-
-        One screen's outcome. ok carries the result of the single-screen path: revision (and tags for tag actions) for assign, tag, takeover, takeover_clear, set_playlist_schedule, clear_playlist_schedule, set_reboot_schedule and clear_reboot_schedule actions, reload for reload, toast for toast. failed carries the problem that screen's own request would have answered.
+        One screen's outcome. ok carries the result of the single-screen path: revision (and tags for tag actions) for assign, tag, takeover, takeover_clear, set_playlist_schedule, clear_playlist_schedule, set_reboot_schedule, clear_reboot_schedule, set_update_schedule and clear_update_schedule actions, reload for reload, toast for toast. failed carries the problem that screen's own request would have answered.
       properties:
         screen_id: {type: string}
         status: {type: string, enum: [ok, failed]}
@@ -38580,7 +38931,7 @@ components:
         kind: {type: string, description: "The Player kind (qt, web, android, ...); empty for a screen that has not reported one."}
         version: {type: string}
         screens: {type: integer, minimum: 0}
-        honouring: {type: integer, minimum: 0, description: "How many of those screens' Players declared update.policy."}
+        honouring: {type: integer, minimum: 0, description: "How many of those screens' Players declared update.policy. A Player that declared update.windows honours windows only and is not counted."}
     PlayerReleaseStatusRing:
       type: object
       additionalProperties: false
@@ -38589,7 +38940,7 @@ components:
         ring_id: {type: string, description: "A ring id, or default."}
         name: {type: string}
         screens: {type: integer, minimum: 0, description: "Active screens the ring holds."}
-        honouring: {type: integer, minimum: 0, description: "How many of them declared update.policy: their Player's own updater applies the ring's ceiling and windows."}
+        honouring: {type: integer, minimum: 0, description: "How many of them declared update.policy: their Player's own updater applies the ring's ceiling and windows. A Player that declared update.windows honours windows only and is not counted."}
         players: {type: array, items: {$ref: "#/components/schemas/PlayerReleaseStatusPlayer"}, description: "By Player kind then version."}
     PlayerReleaseStatus:
       type: object
@@ -38602,12 +38953,21 @@ components:
     ScreenPlayerRelease:
       type: object
       additionalProperties: false
-      required: [ring_id, enforced]
-      description: The release ring the screen is in, read with the screen (GET /api/screens/{id} and the results of changes to it, not the lists). Absent when the organization has no policy.
+      required: [enforced]
+      description: The release ring the screen is in and the update windows in force, read with the screen (GET /api/screens/{id} and the results of changes to it, not the lists). Absent when the organization has no policy and the screen has no update windows its Player honours.
       properties:
-        ring_id: {type: string, description: "A ring id, or default."}
-        enforced: {type: boolean, description: "True when the ring holds something back (a ceiling or a window) and the screen's Player declared update.policy, so its own updater applies it. A window also holds reboot and update commands whatever the Player."}
-        held_at: {type: string, format: date-time, description: "When the screen's current hold began: the end of the most recent maintenance window of its ring (the last week is searched). Absent inside a window, for a ring without windows, and when none ended in the last week. The next window's start is in the update_held problem."}
+        ring_id: {type: string, description: "A ring id, or default. Absent when the organization has no policy."}
+        windows: {type: string, enum: [ring, screen], description: "Where the windows in force come from: ring when the screen's ring has windows (they always win), screen when the ring has none and the screen's own update_schedule applies because its Player declared update.policy or update.windows. Absent when no windows are in force."}
+        enforced: {type: boolean, description: "True when the screen's Player honours what holds it back itself: it declared update.policy and the ring holds something back (a ceiling or a window) or its own update windows are in force, or it declared update.windows and windows are in force (that Player honours windows only, never a ceiling). A ring's window also holds reboot and update commands whatever the Player; the screen's own windows hold none."}
+        held_at: {type: string, format: date-time, description: "When the screen's current hold began: the end of the most recent window in force (the last week is searched). Absent inside a window, without windows, and when none ended in the last week. The next ring window's start is in the update_held problem."}
+    ScreenPlayerOutdated:
+      type: object
+      additionalProperties: false
+      required: [newest_version, remote_update]
+      description: Present when the screen's Linux Player (player.kind qt) has no hourly updater of its own (its host did not declare update.policy) and runs a release older than the newest Linux Player release, the newest that self-updating Linux Players run. Read with the screen (GET /api/screens/{id} and the results of changes to it, not the lists). Absent otherwise, and while the newest release is not known.
+      properties:
+        newest_version: {type: string, description: "The newest Linux Player release, YY.MM.N."}
+        remote_update: {type: boolean, description: "The Player declared the update host capability: POST /api/screens/{id}/update installs the published release now."}
     ScreenCommandWrite:
       type: object
       additionalProperties: false
@@ -39830,7 +40190,16 @@ components:
           properties:
             authorize_url: {type: string, description: "Present for a Canva or Dropbox account."}
             authorize_expires_at: {type: string, format: date-time, description: "Present for a Canva or Dropbox account."}
-    MediaSyncAccountList: {type: object, additionalProperties: false, required: [items, next_cursor], properties: {items: {type: array, maxItems: 200, items: {$ref: "#/components/schemas/MediaSyncAccount"}}, next_cursor: {type: string, nullable: true}}}
+    MediaSyncAccountList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor, dropbox_redirect_uri]
+      properties:
+        items: {type: array, maxItems: 200, items: {$ref: "#/components/schemas/MediaSyncAccount"}}
+        next_cursor: {type: string, nullable: true}
+        dropbox_redirect_uri:
+          type: string
+          description: The exact OAuth redirect URI Dropbox apps register and the server sends to Dropbox. Empty when no redirect URI is configured.
     MediaSyncAccountWrite:
       type: object
       additionalProperties: false
@@ -40514,7 +40883,7 @@ components:
         last_error:
           type: string
           description: >-
-            Why the last attempt failed: http_status, timeout, connection_failed, tls_failed, dns_failed, url_rejected, payment_required (historical), webhook_disabled, webhook_deleted, event_expired, secret_unavailable (the signing secret or the custom headers cannot be opened; send the headers again), body_too_large (the body a template rendered is over 262144 bytes), content_denied (the delivery's address, headers or body contained a screenRIG credential or other secret, so it was not sent; it is not retried), rate_limited (the destination reached its delivery limit; the delivery is retried), approval_required (the destination is waiting for a person to approve it with a passkey in the dashboard; the delivery is retried), email_failed, email_rejected. Or why a skipped notice was not sent: condition_cleared (the screen left the state before the hold ended), not_opened (no notice of that condition was sent to resolve), snoozed (the notification is snoozed), acknowledged (someone acknowledged or snoozed the screen's alert during the hold), muted (a mute covers the screen), outside_hours (the notification's active hours were closed and it drops notices outside them), below_severity (the notice is below min_severity, which was raised after it was queued), no_recipients (no recipient is a member with a verified address who has not unsubscribed), planned_reboot (the screen crashed while restarting for a reboot the backend sent, until it is done or ten minutes after it was sent; its offline and display disconnected notices wait for the end of that period instead), grouped (the screen is part of a group whose one notice says it; group_id names the group), no_longer_judged (a loop_stalled, glass_blank or glass_frozen condition ended because its check stopped judging the screen, a reach_dropped one because the campaign was published again or deleted, a group_empty one because a publish removed the tag or folder from the campaign's audience, or a card_data_stale one because the card's data was deleted, not because it was seen to recover, so no mail or chat notice says it did). Readers treat an unknown value as absent.
+            Why the last attempt failed: http_status, timeout, connection_failed, tls_failed, dns_failed, url_rejected, payment_required (historical), webhook_disabled, webhook_deleted, event_expired, secret_unavailable (the signing secret or the custom headers cannot be opened; send the headers again), body_too_large (the body a template rendered is over 262144 bytes), content_denied (the delivery's address, headers or body contained a screenRIG credential or other secret, so it was not sent; it is not retried), rate_limited (the destination reached its delivery limit; the delivery is retried), approval_required (the destination is waiting for a person to approve it with a passkey in the dashboard; the delivery is retried), email_failed, email_rejected. Or why a skipped notice was not sent: condition_cleared (the screen left the state before the hold ended), not_opened (no notice of that condition was sent to resolve), snoozed (the notification is snoozed), acknowledged (someone acknowledged or snoozed the screen's alert during the hold), muted (a mute covers the screen), outside_hours (the notification's active hours were closed and it drops notices outside them), below_severity (the notice is below min_severity, which was raised after it was queued), no_recipients (no recipient is a member with a verified address who has not unsubscribed), personal_preferences (all eligible recipients have disabled this notification email or are within their personal repeat interval), planned_reboot (the screen crashed while restarting for a reboot the backend sent, until it is done or ten minutes after it was sent; its offline and display disconnected notices wait for the end of that period instead), grouped (the screen is part of a group whose one notice says it; group_id names the group), no_longer_judged (a loop_stalled, glass_blank or glass_frozen condition ended because its check stopped judging the screen, a reach_dropped one because the campaign was published again or deleted, a group_empty one because a publish removed the tag or folder from the campaign's audience, or a card_data_stale one because the card's data was deleted, not because it was seen to recover, so no mail or chat notice says it did). Readers treat an unknown value as absent.
         last_duration_ms: {type: integer, minimum: 0, description: "How long the last attempt took, in milliseconds."}
         completed_at: {type: string, format: date-time, description: "When the delivery reached its final state; absent while it is pending."}
         created_at: {type: string, format: date-time, description: "When the delivery was queued."}
@@ -40905,6 +41274,36 @@ components:
         at: {type: string, format: date-time}
         ok: {type: boolean, description: "True when no check failed; a warning does not fail it."}
         checks: {type: array, items: {$ref: "#/components/schemas/ConnectionCheck"}}
+    ConnectionCalendarPage:
+      type: object
+      required: [items, next_page_token, reconnect_required]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConnectionCalendar'
+        next_page_token:
+          anyOf: [{type: string}, {type: "null"}]
+          description: Pass this to page_token to get the next page. Null means there are no more pages.
+        reconnect_required:
+          type: boolean
+          description: The Google account must reconnect to renew access or grant calendar list permission.
+    ConnectionCalendar:
+      type: object
+      required: [id, name, time_zone, primary]
+      properties:
+        id:
+          type: string
+          description: Google calendar ID to use in a Google Calendar source.
+        name:
+          type: string
+          description: The name Google shows to the connected account.
+        time_zone:
+          type: string
+          description: The calendar's IANA time zone, or an empty string if Google omits it.
+        primary:
+          type: boolean
+          description: Whether this is the account's primary calendar.
     Connection:
       type: object
       additionalProperties: false
@@ -41069,7 +41468,7 @@ components:
         config: {$ref: "#/components/schemas/BIConnectionConfig"}
         secret: {type: string, minLength: 1, maxLength: 4096, description: "Required except for web, and for a Power BI connection that names connection_id. The service-account token (Grafana), the app's client secret value (Power BI), the connected app's secret value (Tableau) or the service account's password (web: required by login_mode auto, not used by none). Sealed on arrival; the CLI reads it from a file or stdin, never an argument."}
         totp_secret: {type: string, maxLength: 1024, description: "Web: the base32 key of the account's authenticator app (16 to 128 characters, spaces allowed), or its otpauth://totp address, which may set the algorithm (SHA1, SHA256, SHA512), the digits (6 to 8) and the period. Sealed; only the computed code leaves the server."}
-        cookies: {type: array, maxItems: 100, items: {$ref: "#/components/schemas/BIWebCookie"}, description: "Web: a cookie jar exported from a signed-in browser. Sealed; renewed from every capture."}
+        cookies: {type: array, maxItems: 100, items: {$ref: "#/components/schemas/BIWebCookie"}, description: "Web: a cookie jar exported from a signed-in browser. Sealed; renewed from every capture. screenRIG's own cookies (the session cookies named __Host-screenrig-* and screenrig-local-*, and any cookie of this deployment's dashboard, API, Player runtime or website hosts) are dropped, not refused, from this jar and from every captured one."}
     BIConnectionPatch:
       type: object
       additionalProperties: false
@@ -41079,7 +41478,7 @@ components:
         config: {$ref: "#/components/schemas/BIConnectionConfig"}
         secret: {type: string, maxLength: 4096, description: "Replaces the stored secret. On a web connection an empty string removes the password."}
         totp_secret: {type: string, maxLength: 1024, description: "Web: replaces the TOTP secret; an empty string removes it."}
-        cookies: {type: array, maxItems: 100, items: {$ref: "#/components/schemas/BIWebCookie"}, description: "Web: replaces the cookie jar; an empty list removes it."}
+        cookies: {type: array, maxItems: 100, items: {$ref: "#/components/schemas/BIWebCookie"}, description: "Web: replaces the cookie jar; an empty list removes it. screenRIG's own cookies are dropped from it, as on create."}
     BITarget:
       type: object
       additionalProperties: false
@@ -42298,7 +42697,7 @@ components:
     StreamSource: {"oneOf": [{"$ref": "#/components/schemas/HLSStreamSource"}, {"$ref": "#/components/schemas/UDPStreamSource"}, {"$ref": "#/components/schemas/RTSPStreamSource"}], "discriminator": {"propertyName": "protocol"}}
     StreamSourceWrite: {"description": "A stream source. A source may give only its url and let the scheme name the protocol: https is hls, rtsp and rtsps are rtsp.", "oneOf": [{"$ref": "#/components/schemas/HLSStreamSource"}, {"$ref": "#/components/schemas/UDPStreamSource"}, {"$ref": "#/components/schemas/RTSPStreamSource"}, {"$ref": "#/components/schemas/URLStreamSource"}]}
     URLStreamSource: {"type": "object", "additionalProperties": false, "required": ["url"], "properties": {"url": {"type": "string", "format": "uri", "maxLength": 2048, "pattern": "^(?:https|rtsps?)://"}}}
-    RTSPStreamSource: {"type": "object", "additionalProperties": false, "required": ["protocol", "url"], "properties": {"protocol": {"type": "string", "enum": ["rtsp"]}, "url": {"type": "string", "format": "uri", "maxLength": 2048, "pattern": "^rtsps?://", "description": "The camera's or recorder's RTSP URL, as it gives it (user:pass@ and LAN hosts included). The Player connects to it directly."}}}
+    RTSPStreamSource: {"type": "object", "additionalProperties": false, "required": ["protocol", "url"], "properties": {"protocol": {"type": "string", "enum": ["rtsp"]}, "url": {"type": "string", "format": "uri", "maxLength": 2048, "pattern": "^rtsps?://", "description": "The camera's or recorder's RTSP URL, as it gives it (user:pass@ and LAN hosts included). The Player connects to it directly. The password is stored sealed, apart from the page: reads return the URL with a reference (user:ucr_ID@) in its place, writing that URL back keeps the password, a new password replaces it, and a reference whose host, port, scheme or user no longer matches is invalid_request (enter the password again)."}}}
     HLSStreamSource: {"type": "object", "additionalProperties": false, "required": ["protocol", "url"], "properties": {"protocol": {"type": "string", "enum": ["hls"]}, "url": {"type": "string", "format": "uri", "maxLength": 2048, "pattern": "^https://"}}}
     UDPStreamSource: {"type": "object", "additionalProperties": false, "required": ["protocol", "group", "port"], "properties": {"protocol": {"type": "string", "enum": ["udp-mpegts"]}, "group": {"type": "string", "description": "IPv4 ASM group within 239.0.0.0/8. Raw MPEG-TS over UDP, not RTP."}, "port": {"type": "integer", "minimum": 1, "maximum": 65535}}}
     PlaylistCardPrimitiveWrite:
@@ -42891,6 +43290,9 @@ components:
         - passkey_enrolment_confirmation_required
         - email_verification_required
       properties:
+        session_id:
+          type: string
+          description: The current session's id. An id never authorizes anything.
         user_id:
           type: string
         screen_scope:
@@ -42916,6 +43318,11 @@ components:
             - passkey
             - password
             - sso
+        proof_method:
+          type: string
+          enum: [password, passkey, sso]
+          description: >-
+            The session method for sensitive-action proof. A password session switches to passkey after successfully adding a passkey. Single sign-on and staff actions retain their own proof requirements.
         authenticated_at:
           type: string
           format: date-time
@@ -42952,7 +43359,7 @@ components:
           type: string
           minLength: 22
           maxLength: 43
-          description: Present when the session cookie is a session token. The client sends it as the X-ScreenRig-CSRF header on every state-changing dashboard request; it is the same for the whole session. A state change with a session-token cookie must also carry Origin equal to the dashboard origin, and Sec-Fetch-Site same-origin when the browser sends it.
+          description: Present when the session cookie is a session token. The client sends it as the X-ScreenRig-CSRF header on every state-changing dashboard request; it is the same for the whole session, and a state change without it is refused with 403 forbidden. A state change with a session-token cookie must also carry Origin equal to the dashboard origin, and Sec-Fetch-Site same-origin when the browser sends it.
       description: 'Person session. Identifiers are descriptive; the session cookie establishes authority. A person with no projects has project: null.'
     DashboardSessionOrganization:
       type: object
@@ -43572,6 +43979,20 @@ components:
       properties:
         enabled: {type: boolean}
         windows: {type: array, maxItems: 16, items: {$ref: "#/components/schemas/DisplayWindow"}}
+        updated_at: {type: string, format: date-time}
+    ScreenUpdateScheduleWrite:
+      type: object
+      additionalProperties: false
+      required: [windows]
+      properties:
+        windows: {type: array, minItems: 1, maxItems: 16, items: {$ref: "#/components/schemas/PlayerReleaseWindow"}, description: "Windows in which the screen's Player installs updates, in the screen's effective timezone. Each is at least 2 hours long."}
+    ScreenUpdateSchedule:
+      type: object
+      additionalProperties: false
+      required: [windows, updated_at]
+      description: The windows in which the screen's own Player installs updates (PUT /api/screens/{id}/update-schedule). Present while one is set, also while the Player does not declare update.policy or update.windows, when it is stored and not sent.
+      properties:
+        windows: {type: array, maxItems: 16, items: {$ref: "#/components/schemas/PlayerReleaseWindow"}}
         updated_at: {type: string, format: date-time}
     ScreenRebootScheduleView:
       type: object
@@ -44252,6 +44673,7 @@ x-problem-codes:
   - identify_unsupported
   - volume_unsupported
   - menu_pin_unsupported
+  - update_schedule_unsupported
   - display_output_unsupported
   - display_cec_unsupported
   - page_not_on_screen
