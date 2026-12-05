@@ -84,8 +84,8 @@ export function registerNotificationsCommands(root: Command, bind: CommandAction
     "  chat address waits again); its notices wait and retry meanwhile. An",
     "  organization has at most 50 notifications of every channel across its projects, and a new",
     "  project starts with one email to its owner for screens that go offline,",
-    "  turned off until you turn it on from the organization's Notifications page",
-    "  in the dashboard.",
+    "  turned off until you turn it on under Notification rules in the organization's",
+    "  settings in the dashboard.",
   ].join("\n"));
 
   const create = notifications.command("create").description("Create an email, webhook, Slack, Teams, PagerDuty or Telegram notification for screen state changes")
