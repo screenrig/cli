@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { writeConfigAtomic, type ConfigFs } from "./config.js";
 import { ExitCode } from "./exit-codes.js";
 import { run } from "./main.js";
-import { readKeyFile } from "./oauth.js";
+import { publicJwk, readKeyFile } from "./oauth.js";
 import type { SignedRawPut } from "./runtime.js";
 import { testTemp } from "./test-temp.js";
 import { FakeTransport } from "./transport/fake.js";
@@ -449,4 +449,9 @@ test("a key file is EC P-384 (ES384), Ed25519, EC P-256 or RSA; another curve is
   assert.equal(p384.publicKey.d, undefined, "the registered half carries no private member");
   assert.equal(readKeyFile(pem("P-256")).alg, "ES256");
   assert.throws(() => readKeyFile(pem("secp521r1")), /EC P-384, Ed25519, EC P-256 or RSA/);
+});
+
+test("publicJwk strips RFC 9964 AKP priv and symmetric k members alongside classical private fields", () => {
+  const cleaned = publicJwk({ kty: "AKP", alg: "ML-DSA-87", pub: "public-bytes", priv: "secret-seed", d: "ec", k: "sym", key_ops: ["sign"], ext: true });
+  assert.deepEqual(cleaned, { kty: "AKP", alg: "ML-DSA-87", pub: "public-bytes" });
 });

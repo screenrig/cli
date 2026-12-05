@@ -400,9 +400,9 @@ function algorithmOf(jwk: Jwk): KeyAlgorithm {
   throw credentialsError("The key must be EC P-384, Ed25519, EC P-256 or RSA of at least 2048 bits.");
 }
 
-/** The public half of a JWK, without private members. */
+/** The public half of a JWK, without private members (RFC 7518 §6 and RFC 9964 AKP `priv`). */
 export function publicJwk(jwk: Jwk): Jwk {
-  const { d: _d, p: _p, q: _q, dp: _dp, dq: _dq, qi: _qi, oth: _oth, k: _k, key_ops: _ops, ext: _ext, ...rest } = jwk;
+  const { d: _d, p: _p, q: _q, dp: _dp, dq: _dq, qi: _qi, oth: _oth, k: _k, priv: _priv, key_ops: _ops, ext: _ext, ...rest } = jwk;
   return rest as Jwk;
 }
 
