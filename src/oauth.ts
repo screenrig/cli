@@ -353,15 +353,16 @@ export function clientAssertion(service: Extract<ServiceClientCredentials, { met
   })}`;
   const data = Buffer.from(input);
   const signature = service.alg === "EdDSA" ? sign(null, data, service.key)
-    : service.alg === "ES256" ? sign("sha256", data, { key: service.key, dsaEncoding: "ieee-p1363" })
-      : sign("sha256", data, service.key);
+    : service.alg === "ES384" ? sign("sha384", data, { key: service.key, dsaEncoding: "ieee-p1363" })
+      : service.alg === "ES256" ? sign("sha256", data, { key: service.key, dsaEncoding: "ieee-p1363" })
+        : sign("sha256", data, service.key);
   return `${input}.${signature.toString("base64url")}`;
 }
 
 /** How a service client authenticates at the token endpoint. Never printed. */
 export type ServiceClientCredentials =
   | { clientId: string; method: "client_secret_basic"; secret: string }
-  | { clientId: string; method: "private_key_jwt"; key: KeyObject; kid: string; alg: "EdDSA" | "ES256" | "RS256" };
+  | { clientId: string; method: "private_key_jwt"; key: KeyObject; kid: string; alg: KeyAlgorithm };
 
 /** A JSON Web Key, as read from a key file or sent for registration. */
 export interface Jwk {
@@ -388,12 +389,15 @@ function credentialsError(detail: string): CliError {
   }), ExitCode.Config);
 }
 
-/** The signing algorithm a key's type allows: Ed25519, P-256 or RSA of at least 2048 bits. */
-function algorithmOf(jwk: Jwk): "EdDSA" | "ES256" | "RS256" {
+/** The signing algorithm a client key's type allows: EC P-384 (recommended), Ed25519, EC P-256 or RSA of at least 2048 bits. */
+export type KeyAlgorithm = "ES384" | "EdDSA" | "ES256" | "RS256";
+
+function algorithmOf(jwk: Jwk): KeyAlgorithm {
+  if (jwk.kty === "EC" && jwk.crv === "P-384") return "ES384";
   if (jwk.kty === "OKP" && jwk.crv === "Ed25519") return "EdDSA";
   if (jwk.kty === "EC" && jwk.crv === "P-256") return "ES256";
   if (jwk.kty === "RSA" && typeof jwk.n === "string" && Buffer.from(jwk.n, "base64url").length * 8 >= 2048) return "RS256";
-  throw credentialsError("The key must be Ed25519, EC P-256 or RSA of at least 2048 bits.");
+  throw credentialsError("The key must be EC P-384, Ed25519, EC P-256 or RSA of at least 2048 bits.");
 }
 
 /** The public half of a JWK, without private members. */
@@ -415,7 +419,7 @@ export function jwkThumbprint(jwk: Jwk): string {
  * half too, for registration. A key without a kid takes its RFC 7638
  * thumbprint, as the server does when it registers one.
  */
-export function readKeyFile(text: string): { publicKey: Jwk; privateKey?: KeyObject; kid: string; alg: "EdDSA" | "ES256" | "RS256" } {
+export function readKeyFile(text: string): { publicKey: Jwk; privateKey?: KeyObject; kid: string; alg: KeyAlgorithm } {
   const trimmed = text.trim();
   let jwk: Jwk;
   let privateKey: KeyObject | undefined;

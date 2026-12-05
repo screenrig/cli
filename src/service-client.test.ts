@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { writeConfigAtomic, type ConfigFs } from "./config.js";
 import { ExitCode } from "./exit-codes.js";
 import { run } from "./main.js";
+import { readKeyFile } from "./oauth.js";
 import type { SignedRawPut } from "./runtime.js";
 import { testTemp } from "./test-temp.js";
 import { FakeTransport } from "./transport/fake.js";
@@ -249,6 +250,7 @@ async function readdirSafe(dir: string): Promise<string[]> {
 
 test("a saved key file signs an assertion that meets the server's rules", async () => {
   for (const [type, options, alg] of [
+    ["ec", { namedCurve: "P-384" }, "ES384"],
     ["ed25519", {}, "EdDSA"],
     ["ec", { namedCurve: "P-256" }, "ES256"],
     ["rsa", { modulusLength: 2048 }, "RS256"],
@@ -285,8 +287,9 @@ test("a saved key file signs an assertion that meets the server's rules", async 
       const data = Buffer.from(`${head}.${body}`);
       const proof = Buffer.from(signature, "base64url");
       const valid = alg === "EdDSA" ? verify(null, data, publicKey, proof)
-        : alg === "ES256" ? verify("sha256", data, { key: publicKey, dsaEncoding: "ieee-p1363" }, proof)
-          : verify("sha256", data, publicKey, proof);
+        : alg === "ES384" ? verify("sha384", data, { key: publicKey, dsaEncoding: "ieee-p1363" }, proof)
+          : alg === "ES256" ? verify("sha256", data, { key: publicKey, dsaEncoding: "ieee-p1363" }, proof)
+            : verify("sha256", data, publicKey, proof);
       assert.ok(valid, `${alg} signature verifies with the registered public key`);
       const payload = decodePart(body) as { iss: string; sub: string; aud: unknown; jti: string; iat: number; exp: number };
       assert.deepEqual([payload.iss, payload.sub, payload.aud], [CLIENT, CLIENT, API], "iss = sub = client_id; aud is the issuer as one string");
@@ -436,4 +439,14 @@ test("service-client writes the secret through the file it created, not through 
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("a key file is EC P-384 (ES384), Ed25519, EC P-256 or RSA; another curve is refused", () => {
+  const pem = (namedCurve: string) => generateKeyPairSync("ec", { namedCurve }).privateKey.export({ format: "pem", type: "pkcs8" }) as string;
+  const p384 = readKeyFile(pem("P-384"));
+  assert.equal(p384.alg, "ES384");
+  assert.equal(p384.publicKey.crv, "P-384");
+  assert.equal(p384.publicKey.d, undefined, "the registered half carries no private member");
+  assert.equal(readKeyFile(pem("P-256")).alg, "ES256");
+  assert.throws(() => readKeyFile(pem("secp521r1")), /EC P-384, Ed25519, EC P-256 or RSA/);
 });

@@ -9,7 +9,7 @@ import { ACCESS_LEVELS } from "../oauth.js";
 export function registerServiceClientCommands(root: Command, bind: CommandActionBinder): void {
   const group = root.command("service-client").description("Create and manage this project's service clients");
   addCommandNotes(group,
-    "A service client is a server, script or CI job owned by this project. It signs in with client credentials, not a person's approval: screenrig --config PATH login --client-id scl_... --client-key-file KEY.pem (a private key whose public half is registered; recommended) or --client-secret-file FILE saves the client in that config, and every screenrig command with that config runs as that client, reading the key or secret file each time. Such a run keeps its token in memory and writes nothing else to the config; screenrig logout removes the client. Changing service clients requires identity scope, this agent's Manage grant with the project capability on the project, and a live organization admin role. Reading clients requires a project grant. A service client cannot manage clients.");
+    "A service client is a server, script or CI job owned by this project. It signs in with client credentials, not a person's approval: screenrig --config PATH login --client-id scl_... --client-key-file KEY.pem (a private key whose public half is registered; recommended) or --client-secret-file FILE saves the client in that config, and every screenrig command with that config runs as that client, reading the key or secret file each time. A key is EC P-384 (ES384, recommended; made with openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out KEY.pem), Ed25519, EC P-256 or RSA of at least 2048 bits. Such a run keeps its token in memory and writes nothing else to the config; screenrig logout removes the client. Changing service clients requires identity scope, this agent's Manage grant with the project capability on the project, and a live organization admin role. Reading clients requires a project grant. A service client cannot manage clients.");
 
   group.command("list").description("List this project's service clients").action(bind(handleServiceClientList));
   group.command("show").description("Show one service client").argument("<id>", "Service client id (scl_...)").action(bind(handleServiceClientShow));
@@ -28,7 +28,7 @@ export function registerServiceClientCommands(root: Command, bind: CommandAction
     .option("--uploader", "Limit the client to the playlists and media folders given with --playlist-id and --folder-id")
     .option("--folder-id <ID[,ID]>", "With --uploader, the media folders (mfd_...) it uploads into; at least one")
     .option("--playlist-id <ID[,ID]>", "With --uploader, the playlists (pl_...) it changes pages of")
-    .option("--key-file <PATH>", "Register this public key (a JWK or PEM; a private key file sends only its public half)")
+    .option("--key-file <PATH>", "Register this public key (a JWK or PEM of an EC P-384, Ed25519, EC P-256 or RSA key; a private key file sends only its public half)")
     .option("--secret-file <PATH>", "Generate a secret and write it to this new 0600 file")
     .action(bind(handleServiceClientCreate));
   requireOptionGroup(create, "requires", ["--folder-id", "--uploader"]);
