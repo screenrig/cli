@@ -29,7 +29,7 @@ jobs:
           registry-url: https://registry.npmjs.org/
           package-manager-cache: false
       - name: Use an npm CLI with trusted publishing support
-        run: npm install --global npm@11.5.1
+        run: npm install --global npm@11.21.3
       - name: Verify immutable release identity
         id: package
         env:
@@ -87,6 +87,8 @@ jobs:
         with:
           node-version: "24.22.1"
           package-manager-cache: false
+      - name: Use an npm CLI that enforces devEngines and allowScripts
+        run: npm install --global npm@11.21.3
       - run: npm ci
       - run: npm run build
       - name: Build stable offline CLI archive and checksum

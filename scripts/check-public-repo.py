@@ -63,6 +63,8 @@ def check_metadata(errors: list[str]) -> None:
         "registry": "https://registry.npmjs.org/",
     }:
         errors.append("package.json publishConfig must require public npm access and provenance")
+    if not str((package.get("scripts") or {}).get("check", "")).endswith("npm audit --audit-level=high"):
+        errors.append("package.json scripts.check must end with npm audit --audit-level=high")
     package_files = package.get("files") or []
     if not isinstance(package_files, list) or "SECURITY.md" not in package_files:
         errors.append("package.json files must include SECURITY.md in the public npm package")
@@ -100,7 +102,6 @@ def check_public_tree(errors: list[str]) -> None:
             "fetch-depth: 0",
             "python3 scripts/check-public-repo.py",
             "npm run check",
-            "npm audit --audit-level=high --package-lock-only",
             "name: screenrig-cli",
             "name: npm install (${{ matrix.os }}, Node 22.23.4)",
             'node-version: "22.23.4"',
@@ -140,7 +141,7 @@ def check_public_tree(errors: list[str]) -> None:
             "github.event.release.prerelease == false",
             "environment: npm",
             "id-token: write",
-            "npm install --global npm@11.5.1",
+            "npm install --global npm@11.21.3",
             "node scripts/check-release-tag.mjs",
             "node scripts/calver.mjs stamp",
             "npm publish --access public",

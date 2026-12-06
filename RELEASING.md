@@ -8,7 +8,7 @@ laptop or the ordinary `main` workflow.
 The npm trusted publisher is configured for organization `screenrig`, repository
 `cli`, workflow `npm-release.yml`, environment `npm` (protected, with required
 reviewers). Publishing uses OIDC on a GitHub-hosted runner, with no npm token;
-npm generates provenance. The workflow pins npm 11.5.1.
+npm generates provenance. The workflow pins npm 11.21.3.
 
 ## Versioning
 
