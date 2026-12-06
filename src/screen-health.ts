@@ -17,7 +17,7 @@ const number = (value: unknown): value is number => typeof value === "number" &&
 
 /**
  * The problems `screen list` flags: a disconnected display, a hot device
- * (80 °C or more), a device running on its battery, crashing (3 or more
+ * (80 °C or more), a Player another app covers, a device running on its battery, crashing (3 or more
  * crashes in 24 hours), or a stale report.
  */
 export function healthIssues(health: ScreenHealth | undefined): string[] {
@@ -25,6 +25,8 @@ export function healthIssues(health: ScreenHealth | undefined): string[] {
   const issues: string[] = [];
   if (health.stale === true) issues.push("stale");
   if (health.display?.connected === false) issues.push("display disconnected");
+  // The not_in_front condition: another app or the lock screen has been in front of the Player.
+  if (health.display?.in_front === false) issues.push("not in front");
   if (number(health.temperature_c) && health.temperature_c >= HEALTH_HOT_C) issues.push(`hot ${Math.round(health.temperature_c)}°C`);
   // The on_battery condition: the device has a battery and reports no power source.
   if (health.battery?.source === "none") issues.push(number(health.battery.level_percent) ? `on battery ${Math.round(health.battery.level_percent)}%` : "on battery");
@@ -106,6 +108,7 @@ export function healthLines(health: ScreenHealth | undefined): string[] {
     add("display", [
       display.connected === true ? "connected" : display.connected === false ? "disconnected" : undefined,
       display.power ? `power ${display.power}` : undefined,
+      display.in_front === true ? "in front" : display.in_front === false ? "not in front" : undefined,
     ].filter(Boolean).join(", "));
   }
   lines.push(...networkLines(health.network));

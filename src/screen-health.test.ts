@@ -215,3 +215,23 @@ test("screen list passes the platform filters to the server and refuses malforme
   }
   assert.equal(transport.calls.length, before);
 });
+
+test("a Player that is not in front prints in the health block and is an issue", () => {
+  const covered: ScreenHealth = { ...healthy, display: { connected: true, power: "on", in_front: false } };
+  assert.ok(healthLines(covered).includes("display: connected, power on, not in front"));
+  assert.ok(healthLines(covered).includes("attention: not in front"));
+  assert.deepEqual(healthIssues(covered), ["not in front"]);
+  const front: ScreenHealth = { ...healthy, display: { connected: true, power: "on", in_front: true } };
+  assert.ok(healthLines(front).includes("display: connected, power on, in front"));
+  assert.deepEqual(healthIssues(front), []);
+  assert.deepEqual(healthIssues({ ...healthy, display: { connected: true } }), [], "a Player that cannot tell reports nothing");
+});
+
+test("screen.health_changed renders not_in_front and in_front", () => {
+  const line = formatEventLine({
+    cursor: "ev1_11", type: "screen.health_changed", severity: "warning", message: "Screen health changed", at: "2026-09-25T10:00:00Z",
+    resource: { type: "screen", id: "scr_KIOSK" },
+    details: { reported_at: "2026-09-25T10:00:00Z", changes: [{ change: "not_in_front" }, { change: "in_front" }] },
+  } as never);
+  assert.match(line ?? "", /changes=not_in_front,in_front /);
+});

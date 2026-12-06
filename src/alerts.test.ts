@@ -111,6 +111,19 @@ test("an on_battery alert lists and shows like any other condition", async () =>
   assert.equal(shown.envelope.data.condition, "on_battery");
 });
 
+test("a not_in_front alert lists and shows like any other condition", async () => {
+  const env = await enrolled();
+  const transport = seeded();
+  const COVERED = alertId("COVERED");
+  transport.putAlert!({ id: COVERED, screen_id: ENTRANCE, screen_name: "Entrance", condition: "not_in_front", state: "open", since: "2026-10-27T16:30:00Z" });
+  const listed = await cli(["--human", "alerts", "list"], transport, env);
+  assert.equal(listed.code, 0, listed.stderr);
+  assert.match(listed.stdout, new RegExp(`^${COVERED}\\s+Entrance\\s+not_in_front\\s+2026-10-27T16:30:00Z\\s+30m\\s+open$`, "m"));
+  const shown = await cli(["--json", "alerts", "show", COVERED], transport, env);
+  assert.equal(shown.code, 0, shown.stdout);
+  assert.equal(shown.envelope.data.condition, "not_in_front");
+});
+
 test("alerts list reads the open alerts and prints the table with how long each has lasted and the counts line", async () => {
   const env = await enrolled();
   const transport = seeded();

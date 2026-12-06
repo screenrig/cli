@@ -13,9 +13,9 @@ export function registerAlertsCommands(root: Command, bind: CommandActionBinder)
   addCommandNotes(alerts, [
     "Alerts:",
     "  An alert is one screen and one condition while it lasts: it opens when the",
-    "  condition begins (screen_offline, display_disconnected, running_hot,",
-    "  on_battery, storage_full, content_stuck, not_playing, loop_stalled,",
-    "  glass_blank or glass_frozen) and resolves when it clears. A screen has at most one open",
+    "  condition begins (screen_offline, display_disconnected, not_in_front,",
+    "  running_hot, on_battery, storage_full, content_stuck, not_playing,",
+    "  loop_stalled, glass_blank or glass_frozen) and resolves when it clears. A screen has at most one open",
     "  alert per condition; crashing is a notice, never an alert. Resolved alerts",
     "  stay for the plan's event retention. attention is true for an open alert",
     "  that is not acknowledged, snoozed or muted, the count the dashboard shows.",

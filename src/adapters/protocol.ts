@@ -646,7 +646,7 @@ export interface ScreenHealth {
   memory?: { used_bytes?: number; total_bytes?: number };
   cpu?: { load_1m?: number; cores?: number; utilization_percent?: number; app_percent?: number };
   temperature_c?: number;
-  display?: { connected?: boolean; power?: "on" | "off" | "standby" | "unknown" };
+  display?: { connected?: boolean; power?: "on" | "off" | "standby" | "unknown"; in_front?: boolean };
   volume?: { level?: number; muted?: boolean; hardware?: boolean };
   /** kind and wifi_rssi_dbm are the default route's; hostname and interfaces, where the Player reports them, locate the device on its own network. */
   network?: {

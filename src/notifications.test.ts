@@ -205,7 +205,7 @@ test("notifications create validates input and declared relationships before any
     [["--webhook", "not a url", "--conditions", "screen_offline"], /--webhook must be an absolute https URL/],
     [["--webhook", "https://user:pass@hooks.example.com/x", "--conditions", "screen_offline"], /--webhook must not carry credentials/],
     [["--webhook", "https://hooks.example.com/x#frag", "--conditions", "screen_offline"], /--webhook must not carry a fragment/],
-    [["--email", "owner", "--conditions", "screen_offline,bogus"], /--conditions does not take "bogus"; use screen_offline, display_disconnected, running_hot, on_battery, storage_full, content_stuck, not_playing, loop_stalled, glass_blank, glass_frozen, crashing/],
+    [["--email", "owner", "--conditions", "screen_offline,bogus"], /--conditions does not take "bogus"; use screen_offline, display_disconnected, not_in_front, running_hot, on_battery, storage_full, content_stuck, not_playing, loop_stalled, glass_blank, glass_frozen, crashing/],
     [["--email", "owner", "--conditions", "Screen_Offline"], /--conditions does not take "Screen_Offline"/],
     [["--email", "owner", "--conditions", "screen_offline,,running_hot"], /--conditions takes comma-separated conditions with no empty entries/],
     [["--email", "owner", "--conditions", "screen_offline,screen_offline"], /--conditions must not repeat a condition/],
@@ -1488,4 +1488,17 @@ test("notifications create carries the approval and next of a pending destinatio
   const human = await cli(["--human", "notifications", "create", "--webhook", "https://hooks.example.com/screenrig", "--conditions", "screen_offline"], transport, env);
   assert.match(human.stdout, /^approval: pending$/m);
   assert.match(human.stdout, /^next: Waiting for approval: /m);
+});
+
+test("--conditions and --severity accept not_in_front, and help describes it", async () => {
+  const env = await enrolled();
+  const transport = memoryBackend();
+  const created = await cli(["--json", "notifications", "create", "--email", "owner", "--conditions", "not_in_front,screen_offline", "--severity", "not_in_front=error"], transport, env);
+  assert.equal(created.code, 0, created.stdout);
+  assert.deepEqual(notificationCalls(transport).at(-1)!.body, { channel: "email", recipients: ["owner"], conditions: ["not_in_front", "screen_offline"], severity: { not_in_front: "error" } });
+  assert.deepEqual(created.envelope.data.conditions, ["not_in_front", "screen_offline"]);
+  const help = commandHelp(["notifications", "create"]);
+  assert.match(help.options.find((option) => option.name === "--conditions")?.description ?? "", /\bnot_in_front\b/);
+  assert.match(help.options.find((option) => option.name === "--severity")?.description ?? "", /\bnot_in_front\b/);
+  assert.match(help.notes.join("\n"), /not_in_front \(the Player reports that another app or the lock screen has been in front of it for 10 seconds or longer/);
 });
