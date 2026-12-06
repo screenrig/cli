@@ -69,7 +69,7 @@
     "smoke:server": "npm run build && node dist/server-smoke.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run vendor:check && npm run build && node --test $(find dist -name '*.test.js')",
-    "check": "npm run typecheck && npm test && npm audit --audit-level=high",
+    "check": "npm run typecheck && npm test && npm audit signatures && npm audit --audit-level=high",
     "pack:dry": "npm pack --dry-run",
     "pack:release": "bash scripts/package-release.sh screenrig-cli.tgz",
     "check:npm-install": "node scripts/check-npm-install.mjs",
