@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { Warning } from "../envelope.js";
 import { CliError } from "../problems.js";
-import { isSensitiveKey, isSensitiveValue, redactText, redactValue } from "../redact.js";
+import { isSensitiveKey, isSensitiveValue, redactTextDetected, redactValueDetected } from "../redact.js";
 import type { SignedRawPut } from "../runtime.js";
 import type { RunProcess } from "../runtime.js";
 import type { Transport, TransportStream } from "../transport/types.js";
@@ -38,17 +38,28 @@ function isLogParamValue(value: unknown): value is LogParamValue {
   return typeof value === "string" || (typeof value === "number" && Number.isFinite(value)) || typeof value === "boolean";
 }
 
-function keepParam(key: string, value: LogParamValue): boolean {
+function keepParam(key: string, value: LogParamValue, onLeak?: () => void): boolean {
   if (isSensitiveKey(key)) {
+    if (typeof value === "string" && value.length > 0 && value !== "***" && !/^[a-z_]+_\*\*\*$/i.test(value)) {
+      onLeak?.();
+    }
     return false;
   }
-  if (typeof value === "string" && (value.length === 0 || isSensitiveValue(value))) {
+  if (typeof value === "string" && value.length === 0) {
+    return false;
+  }
+  if (typeof value === "string" && isSensitiveValue(value)) {
+    onLeak?.();
     return false;
   }
   return true;
 }
 
-function takeParams(source: Record<string, unknown> | undefined, keys?: ReadonlySet<string>): Record<string, LogParamValue> {
+function takeParams(
+  source: Record<string, unknown> | undefined,
+  keys?: ReadonlySet<string>,
+  onLeak?: () => void,
+): Record<string, LogParamValue> {
   const out: Record<string, LogParamValue> = {};
   if (!source) {
     return out;
@@ -57,7 +68,7 @@ function takeParams(source: Record<string, unknown> | undefined, keys?: Readonly
     if (keys && !keys.has(key)) {
       continue;
     }
-    if (!isLogParamValue(value) || !keepParam(key, value)) {
+    if (!isLogParamValue(value) || !keepParam(key, value, onLeak)) {
       continue;
     }
     out[key] = value;
@@ -72,11 +83,15 @@ function asParamRecord(value: unknown): Record<string, unknown> | undefined {
   return value as Record<string, unknown>;
 }
 
-function compactParams(explicit?: unknown, fields?: LogFields): Record<string, LogParamValue> | undefined {
+function compactParams(
+  explicit?: unknown,
+  fields?: LogFields,
+  onLeak?: () => void,
+): Record<string, LogParamValue> | undefined {
   const out: Record<string, LogParamValue> = {
-    ...takeParams(asParamRecord(explicit)),
-    ...takeParams(asParamRecord(fields?.params)),
-    ...takeParams(fields, LOCAL_PARAM_KEYS),
+    ...takeParams(asParamRecord(explicit), undefined, onLeak),
+    ...takeParams(asParamRecord(fields?.params), undefined, onLeak),
+    ...takeParams(fields, LOCAL_PARAM_KEYS, onLeak),
   };
   return Object.keys(out).length > 0 ? out : undefined;
 }
@@ -116,32 +131,40 @@ function isoNow(now: () => Date): string {
   return now().toISOString();
 }
 
-function errorMessage(err: unknown): string {
-  if (err instanceof CliError) {
-    return redactText(err.problem.detail || err.problem.title);
+function errorMessage(err: unknown, onLeak?: () => void): string {
+  const raw = err instanceof CliError
+    ? err.problem.detail || err.problem.title
+    : typeof err === "string"
+      ? err
+      : err instanceof Error
+        ? err.message
+        : undefined;
+  if (raw === undefined) {
+    return "unknown error";
   }
-  if (typeof err === "string") {
-    return redactText(err);
-  }
-  if (err instanceof Error) {
-    return redactText(err.message);
-  }
-  return "unknown error";
+  const result = redactTextDetected(raw);
+  if (result.detected) onLeak?.();
+  return result.value;
 }
 
-function errorProblem(err: unknown): LogEvent["problem"] | undefined {
+function errorProblem(err: unknown, onLeak?: () => void): LogEvent["problem"] | undefined {
   if (err instanceof CliError) {
+    const detail = redactTextDetected(err.problem.detail);
+    const title = redactTextDetected(err.problem.title);
+    if (detail.detected || title.detected) onLeak?.();
     return {
       code: err.problem.code,
-      detail: redactText(err.problem.detail),
-      message: redactText(err.problem.title),
+      detail: detail.value,
+      message: title.value,
     };
   }
   return undefined;
 }
 
-function summarizeJson(value: unknown): unknown {
-  const redacted = redactValue(value);
+function summarizeJson(value: unknown, onLeak?: () => void): unknown {
+  const result = redactValueDetected(value);
+  if (result.detected) onLeak?.();
+  const redacted = result.value;
   let encoded: string;
   try {
     encoded = JSON.stringify(redacted);
@@ -157,7 +180,11 @@ function summarizeJson(value: unknown): unknown {
   };
 }
 
-export function requestSummary(body: unknown, contentType?: string): { content_type?: string; byte_length?: number; request?: unknown } {
+export function requestSummary(
+  body: unknown,
+  contentType?: string,
+  onLeak?: () => void,
+): { content_type?: string; byte_length?: number; request?: unknown } {
   if (body === undefined) {
     return contentType ? { content_type: contentType } : {};
   }
@@ -165,19 +192,26 @@ export function requestSummary(body: unknown, contentType?: string): { content_t
     return { content_type: contentType ?? "application/octet-stream", byte_length: body.byteLength };
   }
   if (typeof body === "string") {
+    const redacted = redactTextDetected(body);
+    if (redacted.detected) onLeak?.();
     return {
       content_type: contentType ?? "text/plain",
       byte_length: Buffer.byteLength(body, "utf8"),
-      request: summarizeJson(redactText(body).slice(0, SUMMARY_LIMIT)),
+      request: summarizeJson(redacted.value.slice(0, SUMMARY_LIMIT), onLeak),
     };
   }
   return {
     content_type: contentType ?? "application/json",
-    request: summarizeJson(body),
+    request: summarizeJson(body, onLeak),
   };
 }
 
-export function responseSummary(body: unknown, binary: boolean, contentType?: string): { content_type?: string; byte_length?: number; response?: unknown } {
+export function responseSummary(
+  body: unknown,
+  binary: boolean,
+  contentType?: string,
+  onLeak?: () => void,
+): { content_type?: string; byte_length?: number; response?: unknown } {
   if (binary || body instanceof Uint8Array) {
     const bytes = body instanceof Uint8Array ? body.byteLength : undefined;
     return { content_type: contentType, byte_length: bytes };
@@ -185,13 +219,15 @@ export function responseSummary(body: unknown, binary: boolean, contentType?: st
   if (body === undefined) {
     return contentType ? { content_type: contentType } : {};
   }
-  return { content_type: contentType, response: summarizeJson(body) };
+  return { content_type: contentType, response: summarizeJson(body, onLeak) };
 }
 
-function serializeEvent(event: LogEvent): string {
-  const redacted = redactValue(event) as LogEvent;
-  const line = JSON.stringify(redacted);
-  return redactText(line);
+function serializeEvent(event: LogEvent): { line: string; detected: boolean } {
+  const valueResult = redactValueDetected(event);
+  const redacted = valueResult.value as LogEvent;
+  const rawLine = JSON.stringify(redacted);
+  const textResult = redactTextDetected(rawLine);
+  return { line: textResult.value, detected: valueResult.detected || textResult.detected };
 }
 
 class SpanStack {
@@ -243,7 +279,37 @@ class BaseLogger implements OperationLogger {
     return this.sink.droppedCount();
   }
 
-  emit(event: Omit<LogEvent, "v" | "ts" | "event_id" | "run_id" | "command"> & Partial<Pick<LogEvent, "command">>): void {
+  emitLeakDetected(surface: string, correlationId?: string): void {
+    if (!this.enabled || this.closed) {
+      return;
+    }
+    const event: LogEvent = {
+      v: LOG_EVENT_VERSION,
+      ts: isoNow(this.now),
+      event_id: randomUUID(),
+      correlation_id: correlationId ?? this.stack.parent() ?? randomUUID(),
+      run_id: this.runId,
+      command: this.command,
+      kind: "local",
+      phase: "error",
+      op: "security.leak_detected",
+      tag: "security_leak_detected",
+      level: "error",
+      event_code: "security.leak_detected",
+      surface,
+      message: "credential material redacted before emission",
+    };
+    try {
+      this.sink.writeLine(JSON.stringify(event));
+    } catch {
+      // The sink must never fail the command.
+    }
+  }
+
+  private emitWithLeakSurface(
+    event: Omit<LogEvent, "v" | "ts" | "event_id" | "run_id" | "command"> & Partial<Pick<LogEvent, "command">>,
+    preDetectedSurface?: string,
+  ): void {
     if (!this.enabled || this.closed) {
       return;
     }
@@ -255,13 +321,20 @@ class BaseLogger implements OperationLogger {
       run_id: this.runId,
       command: event.command ?? this.command,
     } as LogEvent;
-    const line = serializeEvent(full);
+    const { line, detected } = serializeEvent(full);
     try {
       this.sink.writeLine(line);
     } catch {
       // The sink must never fail the command. DroppingLogSink and UnixSocketSink
       // already count without throwing; this is a last-resort guard.
     }
+    if ((detected || preDetectedSurface) && full.event_code !== "security.leak_detected") {
+      this.emitLeakDetected(preDetectedSurface ?? "operation_log", full.correlation_id);
+    }
+  }
+
+  emit(event: Omit<LogEvent, "v" | "ts" | "event_id" | "run_id" | "command"> & Partial<Pick<LogEvent, "command">>): void {
+    this.emitWithLeakSurface(event);
   }
 
   startHttp(init: StartHttpInit): HttpSpan {
@@ -273,8 +346,9 @@ class BaseLogger implements OperationLogger {
     const started = this.now().getTime();
     const tag = httpTag(init.method, init.path);
     const id = resourceId(init.id) ?? httpResourceId(init.path);
-    const params = compactParams(init.params);
-    this.emit({
+    let paramLeak = false;
+    const params = compactParams(init.params, undefined, () => { paramLeak = true; });
+    this.emitWithLeakSurface({
       kind: "http",
       phase: "request",
       op: init.op,
@@ -291,16 +365,17 @@ class BaseLogger implements OperationLogger {
       ...(init.request !== undefined ? { request: init.request } : {}),
       ...(id ? { id } : {}),
       ...(params ? { params } : {}),
-    });
+    }, paramLeak ? "operation_log" : undefined);
     let closed = false;
-    const close = (phase: "response" | "error", fields?: LogFields) => {
+    const close = (phase: "response" | "error", fields?: LogFields, preDetectedSurface?: string) => {
       if (closed) {
         return;
       }
       closed = true;
       this.stack.pop(correlationId);
-      const closeParams = compactParams(params, fields) ?? params;
-      this.emit({
+      let closeParamLeak = false;
+      const closeParams = compactParams(params, fields, () => { closeParamLeak = true; }) ?? params;
+      this.emitWithLeakSurface({
         kind: "http",
         phase,
         op: init.op,
@@ -314,7 +389,7 @@ class BaseLogger implements OperationLogger {
         tag,
         ...(id ? { id } : {}),
         ...(closeParams ? { params: closeParams } : {}),
-      });
+      }, preDetectedSurface ?? (closeParamLeak ? "operation_log" : undefined));
     };
     return {
       correlationId,
@@ -322,13 +397,17 @@ class BaseLogger implements OperationLogger {
         return closed;
       },
       response: (status, fields) => close("response", { status, ...(fields ?? {}) }),
-      error: (err, fields) =>
+      error: (err, fields) => {
+        let errorLeak = false;
+        const onLeak = () => { errorLeak = true; };
+        const problem = errorProblem(err, onLeak);
         close("error", {
-          message: errorMessage(err),
-          ...(errorProblem(err) ? { problem: errorProblem(err) } : {}),
+          message: errorMessage(err, onLeak),
+          ...(problem ? { problem } : {}),
           ...(err instanceof CliError ? { status: err.problem.status } : {}),
           ...(fields ?? {}),
-        }),
+        }, errorLeak ? "http_error_log" : undefined);
+      },
     };
   }
 
@@ -342,8 +421,9 @@ class BaseLogger implements OperationLogger {
     const { op, message, id: initId, params: initParams, quiet, ...rest } = init;
     const tag = localTag(op);
     const id = resourceId(typeof initId === "string" ? initId : undefined, rest);
-    const params = compactParams(initParams, rest);
-    this.emit({
+    let paramLeak = false;
+    const params = compactParams(initParams, rest, () => { paramLeak = true; });
+    this.emitWithLeakSurface({
       kind: "local",
       phase: "start",
       op,
@@ -354,12 +434,12 @@ class BaseLogger implements OperationLogger {
       tag,
       ...(id ? { id } : {}),
       ...(params ? { params } : {}),
-    });
+    }, paramLeak ? "operation_log" : undefined);
     if (quiet) {
       this.suppressNested += 1;
     }
     let closed = false;
-    const close = (phase: "finish" | "error", fields?: LogFields) => {
+    const close = (phase: "finish" | "error", fields?: LogFields, preDetectedSurface?: string) => {
       if (closed) {
         return;
       }
@@ -369,8 +449,9 @@ class BaseLogger implements OperationLogger {
       }
       this.stack.pop(correlationId);
       const closeId = resourceId(id, fields);
-      const closeParams = compactParams(params, fields);
-      this.emit({
+      let closeParamLeak = false;
+      const closeParams = compactParams(params, fields, () => { closeParamLeak = true; });
+      this.emitWithLeakSurface({
         kind: "local",
         phase,
         op,
@@ -381,7 +462,7 @@ class BaseLogger implements OperationLogger {
         tag,
         ...(closeId ? { id: closeId } : {}),
         ...(closeParams ? { params: closeParams } : {}),
-      });
+      }, preDetectedSurface ?? (closeParamLeak ? "operation_log" : undefined));
     };
     return {
       correlationId,
@@ -393,8 +474,9 @@ class BaseLogger implements OperationLogger {
           return;
         }
         const progressId = resourceId(id, fields);
-        const progressParams = compactParams(params, fields);
-        this.emit({
+        let progressParamLeak = false;
+        const progressParams = compactParams(params, fields, () => { progressParamLeak = true; });
+        this.emitWithLeakSurface({
           kind: "local",
           phase: "progress",
           op,
@@ -404,15 +486,19 @@ class BaseLogger implements OperationLogger {
           tag,
           ...(progressId ? { id: progressId } : {}),
           ...(progressParams ? { params: progressParams } : {}),
-        });
+        }, progressParamLeak ? "operation_log" : undefined);
       },
       finish: (fields) => close("finish", fields),
-      error: (err, fields) =>
+      error: (err, fields) => {
+        let errorLeak = false;
+        const onLeak = () => { errorLeak = true; };
+        const problem = errorProblem(err, onLeak);
         close("error", {
-          message: errorMessage(err),
-          ...(errorProblem(err) ? { problem: errorProblem(err) } : {}),
+          message: errorMessage(err, onLeak),
+          ...(problem ? { problem } : {}),
           ...(fields ?? {}),
-        }),
+        }, errorLeak ? "operation_log_error" : undefined);
+      },
     };
   }
 
@@ -585,21 +671,34 @@ export function loggingRunProcess(run: RunProcess, logger: OperationLogger): Run
   }
   return async (request) => {
     const commandName = path.basename(request.command) || request.command;
+    let argsLeak = false;
+    const safeArgs = request.args.map((arg) => {
+      const result = redactTextDetected(arg);
+      if (result.detected) argsLeak = true;
+      return result.value;
+    });
     return logger.withLocal(
       {
         op: "process.spawn",
         message: commandName,
         command_name: commandName,
-        args: request.args.map((arg) => redactText(arg)),
+        args: safeArgs,
       },
       async (span) => {
+        if (argsLeak) {
+          logger.emitLeakDetected("process_log", span.correlationId);
+        }
         const result = await run(request);
         if (result.spawnError || result.timedOut || (result.code !== 0 && result.code !== null)) {
+          const tail = redactTextDetected(result.stderrTail);
           span.error(result.spawnError ?? `exit ${result.code ?? "unknown"}`, {
             exit_code: result.code,
             timed_out: result.timedOut,
-            stderr_tail: redactText(result.stderrTail).slice(-800),
+            stderr_tail: tail.value.slice(-800),
           });
+          if (tail.detected) {
+            logger.emitLeakDetected("process_log", span.correlationId);
+          }
           return result;
         }
         span.finish({ exit_code: result.code });

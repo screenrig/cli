@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { FetchTransport } from "./http.js";
 import { CliError } from "../problems.js";
+import { withLeakReporter, type LeakDetectedEvent } from "../redact.js";
 
 function spyResponse(body: Uint8Array | string, init: ResponseInit): {
   response: Response;
@@ -302,4 +303,87 @@ test("queryRepeated sends one query parameter per value after the single-value q
   assert.deepEqual(url.searchParams.getAll("geocode"), ["UGC:WAC033"]);
   assert.equal(url.searchParams.get("lat"), "49.25");
   assert.equal(url.searchParams.get("lon"), "-123");
+});
+
+test("FetchTransport redacts credentials in stream, download, and error-body failure paths and emits security.leak_detected", async () => {
+  const token = `sr_cs_${"M".repeat(43)}`;
+  const dtok = `stage_dtok_${"1".repeat(16)}.${"D".repeat(43)}`;
+  const leaks: LeakDetectedEvent[] = [];
+
+  // 1. SSE stream async iterator read error (line 207)
+  const failingStream = new Response(new ReadableStream<Uint8Array>({
+    pull() {
+      throw new Error(`upstream failed with Bearer ${token} and ${dtok}`);
+    },
+  }));
+  const streamTransport = new FetchTransport("https://api.screenrig.ai", undefined, async () => failingStream);
+  await assert.rejects(
+    () => withLeakReporter((event) => leaks.push(event), async () => {
+      const stream = await streamTransport.stream({ method: "GET", path: "/stream/events" });
+      for await (const _chunk of stream) {
+        // unreachable
+      }
+    }),
+    (err: unknown) => {
+      assert.ok(err instanceof CliError);
+      assert.doesNotMatch(err.problem.detail, /MMMM|DDDD/);
+      assert.match(err.problem.detail, /Bearer \*\*\*/);
+      assert.match(err.problem.detail, /dtok_\*\*\*/);
+      return true;
+    },
+  );
+
+  // 2. Download error while reading a 500 error body (line 276)
+  const failingErrorText = {
+    status: 500,
+    headers: new Headers({ "content-type": "text/plain" }),
+    text: async () => { throw new Error(`read failed for https://user:hunter2@api.screenrig.ai/?password=secret99`); },
+  } as unknown as Response;
+  const errorTextTransport = new FetchTransport("https://api.screenrig.ai", undefined, async () => failingErrorText);
+  await assert.rejects(
+    () => withLeakReporter((event) => leaks.push(event), () => errorTextTransport.download({ method: "GET", path: "/api/media/med_1/content" })),
+    (err: unknown) => {
+      assert.ok(err instanceof CliError);
+      assert.doesNotMatch(err.problem.detail, /hunter2|secret99/);
+      assert.match(err.problem.detail, /https:\/\/user:\*\*\*@api\.screenrig\.ai\/\?password=\*\*\*/);
+      return true;
+    },
+  );
+
+  // 3. Download stream chunk read failure (line 316)
+  const failingDownload = new Response(new ReadableStream<Uint8Array>({
+    pull() {
+      throw new Error(`chunk lost carrying ${token}`);
+    },
+  }));
+  const downloadTransport = new FetchTransport("https://api.screenrig.ai", undefined, async () => failingDownload);
+  await assert.rejects(
+    () => withLeakReporter((event) => leaks.push(event), async () => {
+      const dl = await downloadTransport.download({ method: "GET", path: "/api/media/med_1/content" });
+      for await (const _chunk of dl.body!) {
+        // unreachable
+      }
+    }),
+    (err: unknown) => {
+      assert.ok(err instanceof CliError);
+      assert.doesNotMatch(err.problem.detail, /MMMM/);
+      assert.match(err.problem.detail, /sr_cs_\*\*\*/);
+      return true;
+    },
+  );
+
+  // 4. SSE non-OK response redacts credentials even when they sit across byte 300
+  const longBody = `${"x".repeat(290)}https://user:verysecretpassword@example.invalid/path`;
+  const sseErrorTransport = new FetchTransport("https://api.screenrig.ai", undefined, async () => new Response(longBody, { status: 502 }));
+  await assert.rejects(
+    () => withLeakReporter((event) => leaks.push(event), () => sseErrorTransport.stream({ method: "GET", path: "/stream/events" })),
+    (err: unknown) => {
+      assert.ok(err instanceof CliError);
+      assert.doesNotMatch(err.problem.detail, /verysecretpassword/);
+      return true;
+    },
+  );
+
+  assert.ok(leaks.length >= 4);
+  assert.ok(leaks.every((event) => event.level === "error" && event.event_code === "security.leak_detected"));
 });

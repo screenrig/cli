@@ -38,6 +38,9 @@ export interface LogEvent {
   request?: unknown;
   response?: unknown;
   problem?: { code?: string; detail?: string; message?: string };
+  level?: "info" | "warn" | "error";
+  event_code?: string;
+  surface?: string;
   [key: string]: unknown;
 }
 
@@ -94,6 +97,7 @@ export interface OperationLogger {
   readonly command: string[];
   setCommand(command: string[]): void;
   emit(event: Omit<LogEvent, "v" | "ts" | "event_id" | "run_id" | "command"> & Partial<Pick<LogEvent, "command">>): void;
+  emitLeakDetected(surface: string, correlationId?: string): void;
   startHttp(init: StartHttpInit): HttpSpan;
   startLocal(init: StartLocalInit): LocalSpan;
   withLocal<T>(init: StartLocalInit, fn: (span: LocalSpan) => Promise<T>): Promise<T>;

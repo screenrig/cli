@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ApiClient } from "./client.js";
+import { ApiClient, privateBodies } from "./client.js";
 import { ExitCode } from "./exit-codes.js";
+import { createMemoryLogger } from "./log/logger.js";
 import { CliError, networkError, timeoutError, withDefaultHint } from "./problems.js";
 import { FakeTransport } from "./transport/fake.js";
 
@@ -263,4 +264,50 @@ test("--request-id is limited to what the API accepts", () => {
   for (const bad of [`req_${"a".repeat(65)}`, `req_${"a".repeat(15)}`, "req_has.a.dot.aaaaaaaaaaa", "abc_aaaaaaaaaaaaaaaaaaaa"]) {
     assert.throws(() => new ApiClient({ transport: new FakeTransport(), requestId: bad }), (error: unknown) => error instanceof CliError && error.problem.code === "usage_error", bad);
   }
+});
+
+test("privateBodies withholds service-clients, scim-tokens, and other secret-issuing routes from operation logs", async () => {
+  for (const [method, route] of [
+    ["POST", "/api/service-clients"],
+    ["POST", "/api/service-clients/scl_1/secrets"],
+    ["GET", "/api/projects/prj_1/service-clients"],
+    ["POST", "/api/scim-tokens"],
+    ["DELETE", "/api/scim-tokens/tok_1"],
+    ["POST", "/api/organizations/org_1/scim/tokens"],
+    ["POST", "/api/bi-connections"],
+    ["POST", "/api/enrollments"],
+    ["POST", "/api/screens/provision"],
+    ["POST", "/api/media/uploads"],
+    ["POST", "/api/applications/uploads"],
+  ] as const) {
+    assert.equal(privateBodies(method, route), true, `${method} ${route}`);
+  }
+  assert.equal(privateBodies("GET", "/api/screens"), false);
+
+  const clientSecret = `sr_cs_${"S".repeat(43)}`;
+  const scimToken = `srscim_${"T".repeat(43)}`;
+  const { logger, events } = createMemoryLogger({ command: ["service-client", "create"] });
+  const transport = new FakeTransport()
+    .on("POST", "/api/service-clients", () => ({
+      status: 201,
+      headers: { "content-type": "application/json" },
+      body: { id: "scl_1", secret: clientSecret, note: "service-client-marker" },
+    }))
+    .on("POST", "/api/scim-tokens", () => ({
+      status: 201,
+      headers: { "content-type": "application/json" },
+      body: { id: "sct_1", token: scimToken, note: "scim-token-marker" },
+    }))
+    .on("POST", "/api/organizations/org_1/scim/tokens", () => ({
+      status: 201,
+      headers: { "content-type": "application/json" },
+      body: { id: "sct_2", token: scimToken, note: "org-scim-marker" },
+    }));
+  const client = new ApiClient({ transport, logger });
+  await client.call({ method: "POST", path: "/api/service-clients", body: { name: "ci-marker", key: { kty: "OKP", d: "jwk-priv-marker" } } });
+  await client.call({ method: "POST", path: "/api/scim-tokens", body: { label: "scim-req-marker" } });
+  await client.call({ method: "POST", path: "/api/organizations/org_1/scim/tokens", body: { label: "org-scim-req-marker" } });
+
+  const serialized = JSON.stringify(events);
+  assert.doesNotMatch(serialized, /sr_cs_S|srscim_T|service-client-marker|scim-token-marker|org-scim-marker|ci-marker|jwk-priv-marker|scim-req-marker|org-scim-req-marker/);
 });

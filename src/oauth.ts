@@ -1,7 +1,7 @@
 import { createHash, createPrivateKey, createPublicKey, randomBytes, sign, type KeyObject } from "node:crypto";
 import { ExitCode, OAUTH_PROBLEMS } from "./exit-codes.js";
 import { CliError, makeProblem, parseRetryAfter, withRetryAfter } from "./problems.js";
-import { redactText } from "./redact.js";
+import { redactText, redactTextForSurface } from "./redact.js";
 import type { Transport, TransportResponse } from "./transport/types.js";
 
 /** The first-party CLI and the plugin's bundled CLI: a public client. */
@@ -95,9 +95,10 @@ export function loopbackOrigin(url: URL): boolean {
 
 function oauthProblem(error: string, status: number, description: string | undefined, retryAfter?: string): CliError {
   const row = OAUTH_PROBLEMS[error];
-  const detail = description ? `${description} (${error})` : `The authorization server answered ${error}.`;
+  const rawDetail = description ? `${description} (${error})` : `The authorization server answered ${error}.`;
+  const detail = redactTextForSurface(rawDetail, "oauth_error");
   if (!row) {
-    return new CliError(makeProblem(error.replace(/[^a-z0-9_]/gi, "_") || "oauth_error", "Authorization failed", status, detail));
+    return new CliError(makeProblem(redactText(error).replace(/[^a-z0-9_]/gi, "_") || "oauth_error", "Authorization failed", status, detail));
   }
   const problem = withRetryAfter(makeProblem(row.code, row.title, status, detail, row.next ? { next: row.next } : undefined),
     parseRetryAfter(retryAfter, Date.now()));
@@ -106,7 +107,7 @@ function oauthProblem(error: string, status: number, description: string | undef
 
 /** The server offers no agent OAuth (no discovery document, or one this CLI must not use). */
 export function oauthUnavailable(detail: string, status = 404): CliError {
-  return new CliError(makeProblem("oauth_unavailable", "Sign-in unavailable", status, detail), ExitCode.Unexpected);
+  return new CliError(makeProblem("oauth_unavailable", "Sign-in unavailable", status, redactTextForSurface(detail, "oauth_error")), ExitCode.Unexpected);
 }
 
 /** An RFC 6749 §5.2 error body, or undefined for an answer that is not one. */
@@ -125,7 +126,7 @@ function jsonObject(response: TransportResponse): Record<string, unknown> | unde
 }
 
 function unexpected(status: number, detail: string): CliError {
-  return new CliError(makeProblem("unexpected_response", "Unexpected response", status, redactText(detail)), status >= 500 ? ExitCode.Server : ExitCode.Unexpected);
+  return new CliError(makeProblem("unexpected_response", "Unexpected response", status, redactTextForSurface(detail, "oauth_error")), status >= 500 ? ExitCode.Server : ExitCode.Unexpected);
 }
 
 /** The refusal an answer that is not a success carries: an RFC 6749 error by code, else by status. */
@@ -134,7 +135,7 @@ function refusal(response: TransportResponse, what: string): CliError {
   const retryAfter = response.headers["retry-after"];
   if (body) {
     if (body.error === "authorization_pending" || body.error === "slow_down") {
-      return new CliError(makeProblem(body.error, body.error, response.status, body.error_description ?? body.error));
+      return new CliError(makeProblem(body.error, body.error, response.status, redactTextForSurface(body.error_description ?? body.error, "oauth_error")));
     }
     return oauthProblem(body.error, response.status, body.error_description, retryAfter);
   }
@@ -207,7 +208,7 @@ export class OAuthClient {
     });
     if (response.status >= 300 && response.status < 400) {
       throw new CliError(makeProblem("credential_redirect_refused", "Redirect refused", response.status,
-        `The authorization server answered ${target.pathname} with a redirect (HTTP ${response.status}). Nothing was sent onward.`), ExitCode.Unexpected);
+        redactTextForSurface(`The authorization server answered ${target.pathname} with a redirect (HTTP ${response.status}). Nothing was sent onward.`, "oauth_error")), ExitCode.Unexpected);
     }
     return response;
   }
@@ -384,7 +385,7 @@ export function isServiceClientId(value: string | undefined): value is string {
 }
 
 function credentialsError(detail: string): CliError {
-  return new CliError(makeProblem("config_error", "Service client configuration", 400, detail, {
+  return new CliError(makeProblem("config_error", "Service client configuration", 400, redactTextForSurface(detail, "oauth_error"), {
     next: { command: "screenrig service-client --help", reason: "Shows how a service client is created and which variables a run sets." },
   }), ExitCode.Config);
 }

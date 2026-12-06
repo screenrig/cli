@@ -12,6 +12,7 @@ import { type CliRuntime } from "./runtime.js";
 import { OAuthClient } from "./oauth.js";
 import { OAuthSession } from "./oauth-session.js";
 import { CliError, networkError } from "./problems.js";
+import { withLeakReporter, type LeakDetectedEvent } from "./redact.js";
 import { testTemp } from "./test-temp.js";
 import { FakeTransport } from "./transport/fake.js";
 import { FetchTransport } from "./transport/http.js";
@@ -1150,4 +1151,44 @@ test("login and agent enroll send the plugin helper's install source", async () 
     assert.equal(result.code, 0, result.stdout);
     assert.deepEqual(bodies, [source]);
   } finally { await enroll.done(); }
+});
+
+test("oauthProblem redacts credentials in error_description and unknown error codes and reports security.leak_detected", async () => {
+  const clientSecret = `sr_cs_${"R".repeat(43)}`;
+  const authCode = `srac_${"C".repeat(43)}`;
+  const basic = Buffer.from("scl_demo:secret-credential-99").toString("base64");
+  const transport = withDiscovery(new FakeTransport()).on("POST", "/oauth/token", () =>
+    json(400, {
+      error: "invalid_grant",
+      error_description: `rejected ${authCode} with Basic ${basic} and client_secret=${clientSecret}`,
+    }),
+  );
+  const oauth = new OAuthClient(API, transport);
+  const leaks: LeakDetectedEvent[] = [];
+  await assert.rejects(
+    () => withLeakReporter((event) => leaks.push(event), () => oauth.refresh("srr_1." + "X".repeat(43), { requestId: "req_leak_oauth" })),
+    (error: unknown) => {
+      assert.ok(error instanceof CliError);
+      assert.doesNotMatch(error.problem.detail, /RRRR|CCCC|secret-credential-99/);
+      assert.match(error.problem.detail, /srac_\*\*\*/);
+      assert.match(error.problem.detail, /Basic \*\*\*/);
+      assert.match(error.problem.detail, /client_secret=sr_cs_\*\*\*/);
+      return true;
+    },
+  );
+  assert.deepEqual(leaks, [{ level: "error", event_code: "security.leak_detected", surface: "oauth_error" }]);
+
+  // An unknown error code carrying a secret is redacted in both code and detail.
+  const unknownTransport = withDiscovery(new FakeTransport()).on("POST", "/oauth/token", () =>
+    json(400, { error: `err_${clientSecret}`, error_description: `failed ${clientSecret}` }),
+  );
+  const unknownOauth = new OAuthClient(API, unknownTransport);
+  await assert.rejects(
+    () => unknownOauth.refresh("srr_1." + "X".repeat(43), { requestId: "req_leak_unknown" }),
+    (error: unknown) => {
+      assert.ok(error instanceof CliError);
+      assert.doesNotMatch(`${error.problem.code} ${error.problem.detail}`, /RRRR/);
+      return true;
+    },
+  );
 });

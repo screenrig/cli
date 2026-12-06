@@ -1,6 +1,6 @@
 import { ExitCode } from "../exit-codes.js";
 import { CliError, makeProblem, networkError, normalizeProblem, parseRetryAfter, timeoutError, withRetryAfter } from "../problems.js";
-import { redactText } from "../redact.js";
+import { redactTextForSurface } from "../redact.js";
 import { USER_AGENT } from "../user-agent.js";
 import type {
   Transport,
@@ -16,13 +16,13 @@ import type {
  * (ECONNREFUSED, ENOTFOUND, a TLS error) is what tells the caller what to fix.
  */
 function fetchFailure(err: unknown, fallback: string): string {
-  if (!(err instanceof Error)) return fallback;
+  if (!(err instanceof Error)) return redactTextForSurface(fallback, "transport_error");
   const cause = (err as Error & { cause?: unknown }).cause;
   const code = cause && typeof cause === "object" ? (cause as { code?: unknown }).code : undefined;
   const causeMessage = cause instanceof Error ? cause.message : undefined;
   const detail = [typeof code === "string" ? code : undefined, causeMessage && causeMessage !== code ? causeMessage : undefined]
     .filter(Boolean).join(": ");
-  return redactText(detail && !err.message.includes(detail) ? `${err.message} (${detail})` : err.message || fallback);
+  return redactTextForSurface(detail && !err.message.includes(detail) ? `${err.message} (${detail})` : err.message || fallback, "transport_error");
 }
 
 function headerMap(headers: Headers): Record<string, string> {
@@ -68,7 +68,7 @@ function carriesCredential(req: TransportRequest, headers: Record<string, string
 
 function redirectRefused(req: TransportRequest, status: number): CliError {
   return new CliError(makeProblem("credential_redirect_refused", "Redirect refused", status,
-    `The API answered ${req.method} ${req.path} with a redirect (HTTP ${status}). The CLI never follows a redirect with a credential, so nothing was sent onward.`, {
+    redactTextForSurface(`The API answered ${req.method} ${req.path} with a redirect (HTTP ${status}). The CLI never follows a redirect with a credential, so nothing was sent onward.`, "transport_error"), {
       request_id: req.headers?.["x-request-id"],
       hint: "Check the API origin with screenrig doctor. A proxy in front of the API may be redirecting requests.",
     }), ExitCode.Unexpected);
@@ -183,7 +183,7 @@ export class FetchTransport implements Transport {
       const problem = normalizeProblem(body, {
         status: response.status,
         request_id: response.headers.get("x-request-id") ?? req.headers?.["x-request-id"],
-        bodyText: text.slice(0, 300),
+        bodyText: text,
       });
       throw new CliError(withRetryAfter(problem, parseRetryAfter(response.headers.get("retry-after") ?? undefined, Date.now())));
     }
@@ -204,7 +204,7 @@ export class FetchTransport implements Transport {
           if ((err as Error).name === "AbortError") {
             throw err;
           }
-          throw networkError(err instanceof Error ? err.message : "SSE stream failed", requestId);
+          throw networkError(fetchFailure(err, "SSE stream failed"), requestId);
         } finally {
           try { await reader.cancel(); } catch { /* Preserve the original stream error. */ }
           reader.releaseLock();
@@ -273,7 +273,7 @@ export class FetchTransport implements Transport {
         if (signal.aborted || (err as Error).name === "AbortError") {
           throw timeoutError(`${what} timed out`, req.headers?.["x-request-id"]);
         }
-        throw networkError(err instanceof Error ? err.message : `${what} failed`, req.headers?.["x-request-id"]);
+        throw networkError(fetchFailure(err, `${what} failed`), req.headers?.["x-request-id"]);
       } finally {
         clearTimers();
       }
@@ -313,7 +313,7 @@ export class FetchTransport implements Transport {
           }
         } catch (err) {
           if (signal.aborted || (err as Error).name === "AbortError") throw timeoutError(`${what} timed out`, requestId);
-          throw networkError(err instanceof Error ? err.message : `${what} stream failed`, requestId);
+          throw networkError(fetchFailure(err, `${what} stream failed`), requestId);
         } finally {
           await cancel();
         }

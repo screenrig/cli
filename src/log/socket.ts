@@ -1,6 +1,6 @@
 import net from "node:net";
 import { configError } from "../problems.js";
-import { redactText } from "../redact.js";
+import { redactTextForSurface } from "../redact.js";
 import type { LogSink } from "./types.js";
 
 const MAX_PENDING_LOG_BYTES = 1024 * 1024;
@@ -99,7 +99,7 @@ export async function connectUnixLogSocket(socketPath: string): Promise<LogSink>
           : "";
       reject(
         configError(
-          `Cannot connect to log_socket ${socketPath}: ${redactText(err.message)}.${hint}`,
+          `Cannot connect to log_socket ${socketPath}: ${redactTextForSurface(err.message, "log_socket_error")}.${hint}`,
         ),
       );
     };

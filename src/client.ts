@@ -38,15 +38,19 @@ import type { OperationLogger } from "./log/types.js";
  * source request the addresses and credentials it reads with, a screen link
  * answer the URL that opens its screen, a media sync
  * account the client secret of the customer's own Entra app, a media sync
- * create the sharing link of the folder it reads, and a connection the client
- * secret or service account key of the customer's own application and, once
- * made, the one-time consent link of a person's consent. A screen network
- * change may supply the Wi-Fi password for the new connection, and a screen's
- * settings menu PIN write the PIN itself.
+ * create the sharing link of the folder it reads, and a connection or BI
+ * connection the client secret, service account key, password, TOTP seed,
+ * cookies or consent link. A service client answer can carry its client secret
+ * (`sr_cs_`), a SCIM token answer its bearer token (`srscim_`), an enrollment
+ * or provisioning answer its initial tokens or `#provision=` link, an upload
+ * declaration its signed `upload_url`, a screen network change a Wi-Fi
+ * password, and a screen's settings menu PIN write the PIN itself.
  */
-function privateBodies(method: string, path: string): boolean {
+export function privateBodies(method: string, path: string): boolean {
   path = path.replace(/^\/api\/projects\/[^/]+\//, "/api/");
-  return (method === "POST" && path === "/api/invitations") || /^\/api\/(?:webhooks|notifications|fleet-links|triggers|sources|connections|media-sync-accounts|media-syncs)(?:\/|$)/.test(path)
+  return (method === "POST" && (path === "/api/invitations" || path === "/api/enrollments" || path === "/api/screens/provision" || path === "/api/media/uploads" || path === "/api/applications/uploads" || /^\/api\/applications\/[^/]+\/uploads$/.test(path)))
+    || /^\/api\/(?:webhooks|notifications|fleet-links|triggers|sources|connections|bi-connections|media-sync-accounts|media-syncs|service-clients|scim-tokens)(?:\/|$)/.test(path)
+    || /^\/api\/organizations\/[^/]+\/(?:scim\/tokens|notifications|admin-invitations|member-invitations)(?:\/|$)/.test(path)
     || /^\/api\/(?:applications|cards)\/[^/]+\/kv-webhooks(?:\/|$)/.test(path)
     || /^\/api\/screens\/[^/]+\/(?:link|network|menu-pin)$/.test(path);
 }
@@ -265,7 +269,10 @@ export class ApiClient {
     const headers = this.headers(idempotent === true, req.headers, pending?.key ?? idempotencyKey);
     const extraType = req.headers?.["content-type"];
     const hideBodies = privateBodies(req.method, req.path);
-    const summary = hideBodies ? requestSummary(undefined, extraType ?? (req.body === undefined ? undefined : "application/json")) : requestSummary(req.body, extraType);
+    let requestLeak = false;
+    const summary = hideBodies
+      ? requestSummary(undefined, extraType ?? (req.body === undefined ? undefined : "application/json"))
+      : requestSummary(req.body, extraType, () => { requestLeak = true; });
     const keys = queryKeys(req.query);
     const span = this.logger.startHttp({
       op: `${req.method} ${req.path}`,
@@ -278,6 +285,9 @@ export class ApiClient {
       byte_length: summary.byte_length,
       request: summary.request,
     });
+    if (requestLeak) {
+      this.logger.emitLeakDetected("http_request_log", span.correlationId);
+    }
     let response: TransportResponse;
     let renewed = false;
     let sentHeaders = headers;
@@ -320,14 +330,18 @@ export class ApiClient {
       });
       const problem = renewed && invalidTokenChallenge(response) ? sessionEnded(normalized) : withAccessGuidance(normalized);
       const wrapped = new CliError(withLocalGuidance(problem, response.headers));
+      let errorResponseLeak = false;
       span.error(wrapped, {
         status: response.status,
         request_id: requestId,
         problem: { code: wrapped.problem.code, detail: wrapped.problem.detail, message: wrapped.problem.title },
         ...(hideBodies
           ? { content_type: response.headers["content-type"] }
-          : responseSummary(req.binary ? undefined : response.body, req.binary === true, response.headers["content-type"])),
+          : responseSummary(req.binary ? undefined : response.body, req.binary === true, response.headers["content-type"], () => { errorResponseLeak = true; })),
       });
+      if (errorResponseLeak) {
+        this.logger.emitLeakDetected("http_response_log", span.correlationId);
+      }
       throw wrapped;
     }
     if (expectsJsonBody(req, response.status) && (response.body === undefined || typeof response.body === "string")) {
@@ -347,13 +361,17 @@ export class ApiClient {
       span.error(err, { status: response.status, request_id: requestId, content_type: response.headers["content-type"] });
       throw err;
     }
+    let responseLeak = false;
     span.response(response.status, {
       request_id: requestId,
       // Never put these bodies in generic logging fields, even before redaction.
       ...(hideBodies
         ? { content_type: response.headers["content-type"] }
-        : responseSummary(response.body, req.binary === true, response.headers["content-type"])),
+        : responseSummary(response.body, req.binary === true, response.headers["content-type"], () => { responseLeak = true; })),
     });
+    if (responseLeak) {
+      this.logger.emitLeakDetected("http_response_log", span.correlationId);
+    }
     return response;
   }
 

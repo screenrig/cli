@@ -1,6 +1,6 @@
 import { ExitCode, exitCodeForStatus } from "./exit-codes.js";
 import type { NormalizedProblem, ProblemNext, Warning } from "./envelope.js";
-import { redactText, redactValue } from "./redact.js";
+import { redactTextForSurface, redactValueForSurface } from "./redact.js";
 
 const PROBLEM_BASE = "https://screenrig.ai/problems";
 
@@ -210,7 +210,7 @@ const BODY_SNIPPET_CHARS = 300;
 
 /** A short, single-line, redacted excerpt of a response body. */
 export function bodySnippet(text: string | undefined): string | undefined {
-  const flat = text === undefined ? "" : redactText(text).replace(/\s+/g, " ").trim();
+  const flat = text === undefined ? "" : redactTextForSurface(text, "problem_body").replace(/\s+/g, " ").trim();
   if (!flat) {
     return undefined;
   }
@@ -257,7 +257,7 @@ export function normalizeProblem(
   input: unknown,
   fallback: { status?: number; request_id?: string; bodyText?: string } = {},
 ): NormalizedProblem {
-  const redacted = flattenProblemDocument(asRecord(redactValue(input)));
+  const redacted = flattenProblemDocument(asRecord(redactValueForSurface(input, "problem")));
   const rec = isProblemDocument(redacted) ? redacted : undefined;
   const status = asNumber(rec?.status) ?? fallback.status ?? 500;
   const code =

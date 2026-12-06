@@ -1,38 +1,151 @@
-const TOKEN_RE = /\bsr_live_[A-Za-z0-9_-]+_[A-Za-z0-9_-]+\b/g;
-const AGENT_CONNECTION_TOKEN_RE = /\bsac_[A-Za-z0-9_-]{43}\b/g;
-const BEARER_RE = /Bearer\s+\S+/gi;
-/** Customer webhook signing secrets (whsec_ + 43 URL-safe characters). */
-const WEBHOOK_SECRET_RE = /\bwhsec_[A-Za-z0-9_-]{8,}/g;
-/** Fleet link secrets (srfl_ + 43 URL-safe characters), carried in a Player URL's #fleet= fragment. */
-const FLEET_LINK_SECRET_RE = /\bsrfl_[A-Za-z0-9_-]{8,}/g;
-/** Screen link secrets (srsl_ + 43 URL-safe characters), carried in a Player URL's #screen= fragment. */
-const SCREEN_LINK_SECRET_RE = /\bsrsl_[A-Za-z0-9_-]{8,}/g;
-/** CAP trigger passwords (srtg_ + 43 URL-safe characters). */
-const TRIGGER_PASSWORD_RE = /\bsrtg_[A-Za-z0-9_-]{8,}/g;
-/** Incoming K/V webhook secrets (srkw_ + 43 URL-safe characters). */
-const KV_WEBHOOK_SECRET_RE = /\bsrkw_[A-Za-z0-9_-]{8,}/g;
-const AGENT_CONNECTION_AUTH_RE = /ScreenRig-Agent-Connect\s+\S+/gi;
-/** Single-use AgentID claim codes redeemed at enrollment. */
-const AGENTID_CLAIM_RE = /\bagid_[A-Za-z0-9_-]{8,}\b/g;
-/** Enrollment client credentials (cli_) and browser-provisioning exchange tokens (xchg_): prefix plus 43 URL-safe characters. */
-const CLIENT_CREDENTIAL_RE = /\b(cli|xchg)_[A-Za-z0-9_-]{43}\b/g;
-/** Signed-URL signatures in a query string; the rest of the URL stays legible. */
-const URL_SIGNATURE_RE = /([?&](?:X-Amz-Signature|X-Goog-Signature|signature)=)[^&#\s"'<>]+/gi;
-/** A password embedded in a URL's userinfo (scheme://user:password@host). */
-const URL_USERINFO_PASSWORD_RE = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@"'<>]*):[^\s/@"'<>]+@/gi;
-/** Session JWTs (access and refresh tokens): a base64url JSON header, payload and signature. */
-const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}/g;
+import { AsyncLocalStorage } from "node:async_hooks";
+
+/** PEM private key blocks (PKCS#8, RSA, EC, OpenSSH, ML-DSA-87, PGP), complete or truncated. */
+const PEM_PRIVATE_KEY_RE =
+  /-----BEGIN [A-Z0-9 -]*PRIVATE KEY(?:\s+BLOCK)?-----(?:[\s\S]*?-----END [A-Z0-9 -]*PRIVATE KEY(?:\s+BLOCK)?-----|(?:(?:\\r?\\n|\r?\n)[A-Za-z0-9+/= \t:.,-]+|\s+[A-Za-z0-9+/=]{16,})*)/gi;
+
+/** Password embedded in a URL's userinfo (scheme://user:password@host or ://user:password@host). */
+const URL_USERINFO_PASSWORD_RE = /(:\/\/[^\s/:@"'<>]*):(?!\*\*\*@)[^\s/@"'<>]+@/g;
+
 /**
  * Single-use tokens ScreenRig delivers in a URL fragment. The whole URL is the
  * credential, so a link that reaches an error detail, an event, or a message
  * must lose its fragment rather than be echoed back.
  */
-const URL_FRAGMENT_TOKEN_RE = /#(token|link|provision|fleet|screen)=[A-Za-z0-9_-]{8,}/gi;
+const URL_FRAGMENT_TOKEN_RE = /#(token|link|provision|fleet|screen)=(?!\*\*\*(?=[\s"'<>&#;,)}\]]|$))[^\s"'<>&#]+/gi;
+
+/** Signed-URL signatures in a query string; the rest of the URL stays legible. */
+const URL_SIGNATURE_RE = /([?&](?:X-Amz-Signature|X-Goog-Signature|signature|sig)=)(?!\*\*\*(?=[\s"'<>&#;,)}\]]|$))[^&#\s"'<>]+/gi;
+
+/** Explicit Authorization header carrying any scheme (Bearer, Basic, ScreenRig-*). */
+const AUTH_HEADER_RE =
+  /\b(Authorization\s*[:=]\s*(?:(?:Bearer|Basic|ScreenRig-Agent-Connect|ScreenRig-Session|ScreenRig-Pairing|ScreenRig-Device|ScreenRig-Browser)\s+)?)(?!\*\*\*(?=[\s"'`,;)}\]]|$))(?:"[^"]*"|'[^']*'|[^\s"'`,;)}\]]+)/gi;
+
+/** ScreenRig custom HTTP authorization schemes. */
+const SCREENRIG_AUTH_SCHEME_RE =
+  /\b(ScreenRig-(?:Agent-Connect|Session|Pairing|Device|Browser))\s+(?!\*\*\*(?=[\s"'`,;)}\]]|$))[^\s"'`,;)}\]]+/gi;
+
+/** HTTP Bearer authorization scheme. */
+const BEARER_RE = /\b(Bearer)\s+(?!\*\*\*(?=[\s"'`,;)}\]]|$))[^\s"'`,;)}\]]+/gi;
+
+/** HTTP Basic authorization scheme carrying a Base64 credential (not prose words or user:prefix text). */
+const BASIC_RE =
+  /\b([Bb][Aa][Ss][Ii][Cc])\s+(?!\*\*\*(?=[\s"'`,;)}\]]|$))(?!(?:[A-Z]?[a-z]+|[A-Z]+)(?![A-Za-z0-9+/=]))(?:[A-Za-z0-9+/]{12,}={0,2}|[A-Za-z0-9+/]{8,}={1,2})(?![A-Za-z0-9+/=:_.-])/g;
+
+/** Retired sr_live_ project/identity tokens. */
+const TOKEN_RE = /(?<![A-Za-z0-9])sr_live_[A-Za-z0-9_-]+/g;
+
+/** Native Player session tokens (srs_ + base64url or dotted JWT). */
+const NATIVE_SESSION_RE = /\bsrs_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/g;
+
+/** OAuth sealed refresh envelopes (srr_<version>.<sealed>). */
+const REFRESH_ENVELOPE_RE = /\bsrr_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?/g;
+
+/** Browser device cookie tokens (dtok_<id>.<secret>, optionally environment-prefixed). */
+const DEVICE_COOKIE_RE = /(?:\b(?:stage|qa|development)_)?dtok_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?/g;
+
+/** Customer webhook signing secrets (whsec_ in any Base64 or Base64url alphabet). */
+const WEBHOOK_SECRET_RE = /(?<![A-Za-z0-9])whsec_[A-Za-z0-9+/=_-]+/g;
+
+/** Enrollment client credentials (cli_) and browser-provisioning exchange tokens (xchg_): length-bounded so ordinary identifiers stay intact. */
+const CLIENT_CREDENTIAL_RE = /\b(cli|xchg)_[A-Za-z0-9_-]{43,}/g;
+
+/**
+ * Unmistakable screenRIG issued prefixes (safe to match across underscore boundaries):
+ * authorization codes (srac_), device codes (srdc_), dashboard email tokens (srde_),
+ * invitations (srin_), live-view frame tokens (srlv_), signup bindings (srsu_),
+ * fleet links (srfl_), screen links (srsl_), trigger credentials (srtg_),
+ * K/V webhook secrets (srkw_), service client secrets (sr_cs_), SCIM tokens (srscim_),
+ * dashboard link tokens (sr_dash_), AgentID claims (agid_), runtime tickets (rtkt_).
+ */
+const ISSUED_PREFIX_RE =
+  /(?<![A-Za-z0-9])(srac|srdc|srde|srin|srlv|srsu|srfl|srsl|srtg|srkw|sr_cs|srscim|sr_dash|agid|rtkt)_[A-Za-z0-9_-]+/g;
+
+/** Short 3-letter word-bounded screenRIG prefixes: agent connect (sac_), native device (srd_), native pairing (srp_). */
+const SHORT_ISSUED_PREFIX_RE = /\b(sac|srd|srp)_[A-Za-z0-9_-]+/g;
+
+/**
+ * Fixed base64url header prefixes of all 7 screenRIG signed JWT types
+ * (EdDSA and ES384 for at+jwt, rt+jwt, capture+jwt; HS384 for at+jwt).
+ * Matched case-insensitively so truncated or lowercased JWTs are caught too.
+ */
+const SCREENRIG_JWT_HEADER_PREFIXES = [
+  "eyJhbGciOiJFZERTQSIsInR5cCI6ImF0K2p3dCIs",
+  "eyJhbGciOiJFZERTQSIsInR5cCI6InJ0K2p3dCIs",
+  "eyJhbGciOiJFZERTQSIsInR5cCI6ImNhcHR1cmUrand0",
+  "eyJhbGciOiJFUzM4NCIsInR5cCI6ImF0K2p3dCIs",
+  "eyJhbGciOiJFUzM4NCIsInR5cCI6InJ0K2p3dCIs",
+  "eyJhbGciOiJFUzM4NCIsInR5cCI6ImNhcHR1cmUrand0",
+  "eyJhbGciOiJIUzM4NCIsInR5cCI6ImF0K2p3dCIs",
+] as const;
+
+const SCREENRIG_JWT_PREFIX_RE = new RegExp(
+  `(?:${SCREENRIG_JWT_HEADER_PREFIXES.join("|")})(?:[A-Za-z0-9_-]|\\.(?=[A-Za-z0-9_-]))*`,
+  "gi",
+);
+
+/** Compact 3-segment JWS/JWTs (eyJ... or eyI...), including after an underscore boundary. */
+const JWT_RE = /(?<![A-Za-z0-9])ey[JI][A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{8,}/g;
+
+/** Form-encoded and query-string secret fields; already-redacted placeholders stay intact. */
+const FORM_SECRET_RE =
+  /(?<![A-Za-z0-9_])(password|passphrase|client_secret|refresh_token|access_token|id_token|code_verifier|device_code|client_assertion|api_key|apikey|private_key|totp_secret|signing_secret|webhook_secret|secret|token)=(?!\*\*\*(?=[\s"'<>&#;,)}\]]|$)|[a-z_]+_\*\*\*(?=[\s"'<>&#;,)}\]]|$))([^\s"'<>&#;,)}\]]+)/gi;
+
+/** JSON-serialized JWK detection and private/symmetric member patterns. */
+const JSON_JWK_KTY_RE = /"kty"\s*:/i;
+const JSON_JWK_PRIVATE_MEMBER_RE = /("(?:priv|d|k|p|q|dp|dq|qi)"\s*:\s*")(?!\*\*\*")[^"\\]+(")/gi;
+const JSON_JWK_OTH_RE = /("oth"\s*:\s*)\[[^\]]*\]/gi;
+const JSON_PRIV_MEMBER_RE = /("priv"\s*:\s*")(?!\*\*\*")[^"\\]+(")/gi;
+const JSON_DK_KEY_MEMBER_RE = /("(?:d|k)"\s*:\s*")(?!\*\*\*")[A-Za-z0-9_-]{22,}(")/g;
+
+const DATA_IMAGE_RE = /data:image\//i;
+
+const JWK_PRIVATE_FIELDS = new Set(["priv", "d", "k", "p", "q", "dp", "dq", "qi", "oth"]);
 
 const SENSITIVE_KEY_RE =
-  /(authorization|access_token|token|password|secret|private[_-]?(?:key|jwk)|ciphertext|nonce|cookie|object_key|signed_url|completion_nonce|upload_url|image_bytes|pixels|agentid_claim|claim_code|idempotency|beta_key|device_code|assertion)/i;
-const SENSITIVE_VALUE_RE =
-  /(sr_live_|sac_|whsec_|srfl_|srsl_|srtg_|srkw_|agid_|(?:cli|xchg)_[A-Za-z0-9_-]{43}|Bearer\s|ScreenRig-Agent-Connect\s|data:image\/|#(token|link|provision|fleet|screen)=|[?&](X-Amz-Signature|X-Goog-Signature|signature)=|\beyJ[A-Za-z0-9_-]{8,}\.eyJ)/i;
+  /(?:^priv$|authorization|access_token|token|password|passphrase|secret|private[_-]?(?:key|jwk)|ciphertext|nonce|cookie|object_key|signed_url|completion_nonce|upload_url|image_bytes|pixels|agentid_claim|claim_code|idempotency|beta_key|device_code|code_verifier|assertion|api[_-]?key)/i;
+
+const ALREADY_REDACTED_RE = /^(?:\*{3}|[a-z_]+_\*{3}|\(redacted\)|<redacted>|\[redacted[^\]]*\])$/i;
+
+export interface RedactResult<T> {
+  value: T;
+  detected: boolean;
+}
+
+export interface LeakDetectedEvent {
+  level: "error";
+  event_code: "security.leak_detected";
+  surface: string;
+}
+
+export type LeakReporter = (event: LeakDetectedEvent) => void;
+
+const leakReporterStore = new AsyncLocalStorage<LeakReporter>();
+let reportingLeak = false;
+
+/** Run `fn` with a scoped audit reporter invoked whenever an audited surface catches a credential. */
+export function withLeakReporter<T>(reporter: LeakReporter, fn: () => T): T {
+  return leakReporterStore.run(reporter, fn);
+}
+
+/** Emit a non-recursive security.leak_detected audit event without echoing any secret. */
+export function reportLeakDetected(surface: string, reporter?: LeakReporter): void {
+  if (reportingLeak) return;
+  const sink = reporter ?? leakReporterStore.getStore();
+  if (!sink) return;
+  reportingLeak = true;
+  try {
+    sink({
+      level: "error",
+      event_code: "security.leak_detected",
+      surface,
+    });
+  } catch {
+    // Audit reporting must never break the command or expose the original input.
+  } finally {
+    reportingLeak = false;
+  }
+}
 
 /**
  * Lookup segment of a credential, for internal correlation only. A redacted
@@ -52,72 +165,187 @@ export function isSensitiveKey(key: string): boolean {
 }
 
 export function isSensitiveValue(value: string): boolean {
-  return SENSITIVE_VALUE_RE.test(value);
+  return redactTextDetected(value).detected || DATA_IMAGE_RE.test(value);
+}
+
+export function redactTextDetected(value: string): RedactResult<string> {
+  let out = value
+    .replace(PEM_PRIVATE_KEY_RE, "private_key_***")
+    .replace(URL_USERINFO_PASSWORD_RE, "$1:***@")
+    .replace(URL_FRAGMENT_TOKEN_RE, (_match, name: string) => `#${name.toLowerCase()}=***`)
+    .replace(URL_SIGNATURE_RE, "$1***")
+    .replace(AUTH_HEADER_RE, "$1***")
+    .replace(SCREENRIG_AUTH_SCHEME_RE, "$1 ***")
+    .replace(BEARER_RE, "$1 ***")
+    .replace(BASIC_RE, "$1 ***")
+    .replace(TOKEN_RE, REDACTED_TOKEN)
+    .replace(NATIVE_SESSION_RE, "srs_***")
+    .replace(REFRESH_ENVELOPE_RE, "srr_***")
+    .replace(DEVICE_COOKIE_RE, "dtok_***")
+    .replace(WEBHOOK_SECRET_RE, "whsec_***")
+    .replace(CLIENT_CREDENTIAL_RE, "$1_***")
+    .replace(ISSUED_PREFIX_RE, "$1_***")
+    .replace(SHORT_ISSUED_PREFIX_RE, "$1_***")
+    .replace(SCREENRIG_JWT_PREFIX_RE, "jwt_***")
+    .replace(JWT_RE, "jwt_***")
+    .replace(FORM_SECRET_RE, "$1=***");
+
+  if (JSON_JWK_KTY_RE.test(out)) {
+    out = out
+      .replace(JSON_JWK_PRIVATE_MEMBER_RE, "$1***$2")
+      .replace(JSON_JWK_OTH_RE, '$1"***"');
+  }
+  out = out
+    .replace(JSON_PRIV_MEMBER_RE, "$1***$2")
+    .replace(JSON_DK_KEY_MEMBER_RE, "$1***$2");
+
+  return { value: out, detected: out !== value };
 }
 
 export function redactText(value: string): string {
-  return value
-    .replace(JWT_RE, "jwt_***")
-    .replace(TOKEN_RE, REDACTED_TOKEN)
-    .replace(AGENT_CONNECTION_TOKEN_RE, "sac_***")
-    .replace(AGENT_CONNECTION_AUTH_RE, "ScreenRig-Agent-Connect ***")
-    .replace(BEARER_RE, "Bearer ***")
-    .replace(AGENTID_CLAIM_RE, "agid_***")
-    .replace(CLIENT_CREDENTIAL_RE, "$1_***")
-    .replace(WEBHOOK_SECRET_RE, "whsec_***")
-    .replace(URL_FRAGMENT_TOKEN_RE, (_match, name: string) => `#${name.toLowerCase()}=***`)
-    .replace(FLEET_LINK_SECRET_RE, "srfl_***")
-    .replace(SCREEN_LINK_SECRET_RE, "srsl_***")
-    .replace(TRIGGER_PASSWORD_RE, "srtg_***")
-    .replace(KV_WEBHOOK_SECRET_RE, "srkw_***")
-    .replace(URL_SIGNATURE_RE, "$1***")
-    .replace(URL_USERINFO_PASSWORD_RE, "$1:***@");
+  return redactTextDetected(value).value;
+}
+
+/** Redact free text and report an audit event if credential material was caught. */
+export function redactTextForSurface(value: string, surface: string, reporter?: LeakReporter): string {
+  const result = redactTextDetected(value);
+  if (result.detected) {
+    reportLeakDetected(surface, reporter);
+  }
+  return result.value;
 }
 
 function redactSensitive(nested: unknown): unknown {
-  if (typeof nested === "string" && tokenLookupId(nested)) {
+  if (typeof nested === "string" && (tokenLookupId(nested) || nested === REDACTED_TOKEN)) {
     return REDACTED_TOKEN;
   }
   return "***";
 }
 
-export function redactValue(value: unknown): unknown {
+function isMetadataSummaryObject(value: Record<string, unknown>): boolean {
+  const entries = Object.entries(value);
+  return (
+    entries.length > 0 &&
+    entries.every(
+      ([k, v]) =>
+        (k === "set" && typeof v === "boolean") ||
+        (k === "hint" && typeof v === "string" && !isSensitiveValue(v)),
+    )
+  );
+}
+
+function hasLiveSecretMaterial(value: unknown): boolean {
+  if (value === undefined || value === null || value === "") return false;
   if (typeof value === "string") {
-    return redactText(value);
+    return !ALREADY_REDACTED_RE.test(value.trim());
+  }
+  if (typeof value === "boolean" || typeof value === "number") return false;
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === "object") {
+    const rec = value as Record<string, unknown>;
+    return !isMetadataSummaryObject(rec) && Object.keys(rec).length > 0;
+  }
+  return false;
+}
+
+function isJwkObject(value: Record<string, unknown>): boolean {
+  return Object.prototype.hasOwnProperty.call(value, "kty");
+}
+
+function isJwkPrivateField(isJwk: boolean, key: string): boolean {
+  return isJwk && JWK_PRIVATE_FIELDS.has(key.toLowerCase());
+}
+
+export function redactValueDetected(value: unknown): RedactResult<unknown> {
+  if (typeof value === "string") {
+    return redactTextDetected(value);
   }
   if (Array.isArray(value)) {
-    return value.map(redactValue);
+    let detected = false;
+    const out = value.map((item) => {
+      const result = redactValueDetected(item);
+      if (result.detected) detected = true;
+      return result.value;
+    });
+    return { value: out, detected };
   }
   if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const isJwk = isJwkObject(record);
     const out: Record<string, unknown> = {};
-    for (const [key, nested] of Object.entries(value)) {
-      if (isSensitiveKey(key)) {
+    let detected = false;
+    for (const [key, nested] of Object.entries(record)) {
+      if (isSensitiveKey(key) || isJwkPrivateField(isJwk, key)) {
+        if (hasLiveSecretMaterial(nested)) detected = true;
         out[key] = redactSensitive(nested);
         continue;
       }
-      out[key] = redactValue(nested);
+      const result = redactValueDetected(nested);
+      if (result.detected) detected = true;
+      out[key] = result.value;
     }
-    return out;
+    return { value: out, detected };
   }
-  return value;
+  return { value, detected: false };
+}
+
+export function redactValue(value: unknown): unknown {
+  return redactValueDetected(value).value;
+}
+
+/** Redact a structured value and report an audit event if credential material was caught. */
+export function redactValueForSurface(value: unknown, surface: string, reporter?: LeakReporter): unknown {
+  const result = redactValueDetected(value);
+  if (result.detected) {
+    reportLeakDetected(surface, reporter);
+  }
+  return result.value;
+}
+
+export function redactEventDetected(value: unknown): RedactResult<unknown> {
+  if (typeof value === "string") {
+    return redactTextDetected(value);
+  }
+  if (Array.isArray(value)) {
+    let detected = false;
+    const out = value.map((item) => {
+      const result = redactEventDetected(item);
+      if (result.detected) detected = true;
+      return result.value;
+    });
+    return { value: out, detected };
+  }
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const isJwk = isJwkObject(record);
+    const out: Record<string, unknown> = {};
+    let detected = false;
+    for (const [key, nested] of Object.entries(record)) {
+      if (isSensitiveKey(key) || isJwkPrivateField(isJwk, key)) {
+        if (hasLiveSecretMaterial(nested)) detected = true;
+        continue;
+      }
+      if (typeof nested === "string" && isSensitiveValue(nested)) {
+        detected = true;
+        continue;
+      }
+      const result = redactEventDetected(nested);
+      if (result.detected) detected = true;
+      out[key] = result.value;
+    }
+    return { value: out, detected };
+  }
+  return { value, detected: false };
 }
 
 /** Omit sensitive keys and credential-shaped values; redact remaining strings. */
-export function redactEvent(value: unknown): unknown {
-  if (typeof value === "string") {
-    return redactText(value);
+export function redactEvent(
+  value: unknown,
+  options?: { surface?: string; onLeak?: LeakReporter },
+): unknown {
+  const result = redactEventDetected(value);
+  if (result.detected) {
+    reportLeakDetected(options?.surface ?? "event", options?.onLeak);
   }
-  if (Array.isArray(value)) {
-    return value.map(redactEvent);
-  }
-  if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [key, nested] of Object.entries(value)) {
-      if (isSensitiveKey(key)) continue;
-      if (typeof nested === "string" && isSensitiveValue(nested)) continue;
-      out[key] = redactEvent(nested);
-    }
-    return out;
-  }
-  return value;
+  return result.value;
 }

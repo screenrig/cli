@@ -4,7 +4,7 @@ import { errorEnvelope, type Warning } from "./envelope.js";
 import { ExitCode } from "./exit-codes.js";
 import { LOG_SINK_DEGRADED_CODE, logSinkDegradedWarning } from "./log/logger.js";
 import { CliError, makeProblem, renderProblem, withDefaultHint } from "./problems.js";
-import { redactText } from "./redact.js";
+import { redactTextForSurface, withLeakReporter, type LeakReporter } from "./redact.js";
 import type { CliRuntime } from "./runtime.js";
 import { processRuntime } from "./runtime.js";
 
@@ -46,77 +46,90 @@ function confirmedWrite(stream: NodeJS.WritableStream, text: string): Promise<vo
 }
 
 export async function run(runtime: CliRuntime = processRuntime()): Promise<number> {
-  clearResultContext(runtime);
-  // Only switches before the end-of-options marker select presentation.
-  const end = runtime.argv.indexOf("--");
-  const options = end < 0 ? runtime.argv : runtime.argv.slice(0, end);
-  const explicitJson = options.includes("--json");
-  const json = explicitJson || !options.includes("--human");
-  try {
-    const dispatched = await executeCommand(runtime.argv, runtime);
-    runtime.logger?.endRun();
-    const result = applyLogSinkToSuccess(dispatched, runtime.logger?.droppedLines() ?? 0);
-    if (result.output === "stream") {
-      return result.exitCode;
+  const reportLeak: LeakReporter = (event) => {
+    if (runtime.logger?.enabled) {
+      runtime.logger.emitLeakDetected(event.surface);
+      return;
     }
-    const text = json && (result.output !== "help" || explicitJson)
-      ? `${JSON.stringify(result.envelope)}\n`
-      : result.human ? `${result.human}\n` : "";
-    if (result.afterOutput) {
-      // The answer carries something only a replay can return (a webhook
-      // signing secret). Keep the saved write key unless stdout accepted it.
-      try {
-        await confirmedWrite(runtime.stdout, text);
-      } catch {
-        try {
-          runtime.stderr.write("error: the answer could not be written to stdout. The saved write key is kept; rerun the identical command within 24 hours to receive the same answer again.\n");
-        } catch {
-          // stderr may be gone too; the exit code still reports the failure.
-        }
-        return ExitCode.Unexpected;
-      }
-      try {
-        await result.afterOutput();
-      } catch {
-        // A lingering key is safe: a rerun replays the same answer. See recovery list.
-      }
-      return result.exitCode;
+    try {
+      runtime.stderr.write(`${JSON.stringify({ ...event, message: "credential material redacted before emission" })}\n`);
+    } catch {
+      // stderr may be unavailable; never fail the command or corrupt stdout.
     }
-    if (text) runtime.stdout.write(text);
-    return result.exitCode;
-  } catch (err) {
-    runtime.logger?.endRun(err);
-    const problem = withDefaultHint(
-      err instanceof CliError
-        ? err.problem
-        : makeProblem(
-            "unexpected_error",
-            "Unexpected error",
-            500,
-            redactText(err instanceof Error ? err.message : "unknown error"),
-          ),
-    );
-    const exitCode = err instanceof CliError ? err.exitCode : ExitCode.Unexpected;
-    const warnings = appendLogSinkWarning(err instanceof CliError ? err.warnings : [], runtime.logger?.droppedLines() ?? 0);
-    if (json) {
-      runtime.stdout.write(`${JSON.stringify({ ...errorEnvelope(problem, { warnings }), ...(resultContext(runtime) ? { context: resultContext(runtime) } : {}) })}\n`);
-    } else {
-      if (formatResultContext(runtime)) runtime.stderr.write(`${formatResultContext(runtime)}\n`);
-      runtime.stderr.write(`${renderProblem(problem)}\n`);
-      for (const warning of warnings) {
-        runtime.stderr.write(`warning: ${warning.message}\n`);
-      }
-    }
-    return exitCode;
-  } finally {
+  };
+  return withLeakReporter(reportLeak, async () => {
     clearResultContext(runtime);
-    const logger = runtime.logger;
-    if (logger) {
-      try {
-        await logger.close();
-      } catch {
-        // Socket close is best-effort after the command envelope is written.
+    // Only switches before the end-of-options marker select presentation.
+    const end = runtime.argv.indexOf("--");
+    const options = end < 0 ? runtime.argv : runtime.argv.slice(0, end);
+    const explicitJson = options.includes("--json");
+    const json = explicitJson || !options.includes("--human");
+    try {
+      const dispatched = await executeCommand(runtime.argv, runtime);
+      runtime.logger?.endRun();
+      const result = applyLogSinkToSuccess(dispatched, runtime.logger?.droppedLines() ?? 0);
+      if (result.output === "stream") {
+        return result.exitCode;
+      }
+      const text = json && (result.output !== "help" || explicitJson)
+        ? `${JSON.stringify(result.envelope)}\n`
+        : result.human ? `${result.human}\n` : "";
+      if (result.afterOutput) {
+        // The answer carries something only a replay can return (a webhook
+        // signing secret). Keep the saved write key unless stdout accepted it.
+        try {
+          await confirmedWrite(runtime.stdout, text);
+        } catch {
+          try {
+            runtime.stderr.write("error: the answer could not be written to stdout. The saved write key is kept; rerun the identical command within 24 hours to receive the same answer again.\n");
+          } catch {
+            // stderr may be gone too; the exit code still reports the failure.
+          }
+          return ExitCode.Unexpected;
+        }
+        try {
+          await result.afterOutput();
+        } catch {
+          // A lingering key is safe: a rerun replays the same answer. See recovery list.
+        }
+        return result.exitCode;
+      }
+      if (text) runtime.stdout.write(text);
+      return result.exitCode;
+    } catch (err) {
+      runtime.logger?.endRun(err);
+      const problem = withDefaultHint(
+        err instanceof CliError
+          ? err.problem
+          : makeProblem(
+              "unexpected_error",
+              "Unexpected error",
+              500,
+              redactTextForSurface(err instanceof Error ? err.message : "unknown error", "unexpected_error"),
+            ),
+      );
+      const exitCode = err instanceof CliError ? err.exitCode : ExitCode.Unexpected;
+      const warnings = appendLogSinkWarning(err instanceof CliError ? err.warnings : [], runtime.logger?.droppedLines() ?? 0);
+      if (json) {
+        runtime.stdout.write(`${JSON.stringify({ ...errorEnvelope(problem, { warnings }), ...(resultContext(runtime) ? { context: resultContext(runtime) } : {}) })}\n`);
+      } else {
+        if (formatResultContext(runtime)) runtime.stderr.write(`${formatResultContext(runtime)}\n`);
+        runtime.stderr.write(`${renderProblem(problem)}\n`);
+        for (const warning of warnings) {
+          runtime.stderr.write(`warning: ${warning.message}\n`);
+        }
+      }
+      return exitCode;
+    } finally {
+      clearResultContext(runtime);
+      const logger = runtime.logger;
+      if (logger) {
+        try {
+          await logger.close();
+        } catch {
+          // Socket close is best-effort after the command envelope is written.
+        }
       }
     }
-  }
+  });
 }

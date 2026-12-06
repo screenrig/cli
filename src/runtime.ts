@@ -6,7 +6,7 @@ import { processSettings, type HostSettings } from "./host-settings.js";
 import type { Transport } from "./transport/types.js";
 import type { ConfigFs } from "./config.js";
 import type { OperationLogger } from "./log/types.js";
-import { redactText } from "./redact.js";
+import { redactTextForSurface } from "./redact.js";
 import { USER_AGENT } from "./user-agent.js";
 import { openExternalUrl, type OpenUrl } from "./open-url.js";
 
@@ -250,7 +250,7 @@ export function storageError(text: string): Pick<SignedRawPutResponse, "errorCod
     .replace(/\s+/g, " ").trim();
   const code = field("Code");
   const message = field("Message");
-  const cleaned = message === undefined ? "" : redactText(message).replace(/\bhttps?:\/\/\S+/gi, "[url]").replace(/\.$/, "");
+  const cleaned = message === undefined ? "" : redactTextForSurface(message, "storage_error").replace(/\bhttps?:\/\/\S+/gi, "[url]").replace(/\.$/, "");
   return {
     ...(code && /^[A-Za-z][A-Za-z0-9.]{0,63}$/.test(code) ? { errorCode: code } : {}),
     ...(cleaned ? { errorMessage: cleaned.length > 300 ? `${cleaned.slice(0, 300)}…` : cleaned } : {}),

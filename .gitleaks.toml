@@ -35,3 +35,214 @@ commits = ["613f9fd66708832e482e3bb5f8dd07fe771beb82"]
 paths = ['''^src/notifications\.test\.ts$''']
 regexTarget = "secret"
 regexes = ['''^R0123456789abcdefghijklmnopqrstu$''']
+
+# Synthetic placeholder token in the test-only mock transport; the commits are in history.
+[[allowlists]]
+description = "fake transport synthetic sr_live_ placeholder"
+condition = "AND"
+targetRules = ["screenrig-sr-live"]
+commits = [
+  "54cf3dad8dba7cf013f67d16fea77ab30636adcd",
+  "be93e8feffa68cb0887057a9a617b96899dece45",
+]
+paths = ['''^src/transport/fake\.ts$''']
+regexTarget = "secret"
+regexes = ['''^sr_live_tokidA+_A+$''']
+
+# screenRIG credential rules (19 issued prefixes, 6 opaque shapes, and 7 JWT header prefixes)
+
+[[rules]]
+id = "screenrig-agid"
+description = "A screenRIG credential with the prefix agid_"
+regex = '''\bagid_[A-Za-z0-9_-]{43}'''
+keywords = ["agid_"]
+
+[[rules]]
+id = "screenrig-cli"
+description = "A screenRIG credential with the prefix cli_"
+regex = '''\bcli_[A-Za-z0-9_-]{43}'''
+keywords = ["cli_"]
+
+[[rules]]
+id = "screenrig-dtok"
+description = "A screenRIG credential with the prefix dtok_"
+regex = '''dtok_[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{43}'''
+keywords = ["dtok_"]
+
+[[rules]]
+id = "screenrig-rtkt"
+description = "A screenRIG credential with the prefix rtkt_"
+regex = '''\brtkt_[A-Za-z0-9_-]{16,}'''
+keywords = ["rtkt_"]
+
+[[rules]]
+id = "screenrig-sac"
+description = "A screenRIG credential with the prefix sac_"
+regex = '''\bsac_[A-Za-z0-9_-]{43}'''
+keywords = ["sac_"]
+
+[[rules]]
+id = "screenrig-sr-cs"
+description = "A screenRIG credential with the prefix sr_cs_"
+regex = '''\bsr_cs_[A-Za-z0-9_-]{43}'''
+keywords = ["sr_cs_"]
+
+[[rules]]
+id = "screenrig-sr-dash"
+description = "A screenRIG credential with the prefix sr_dash_"
+regex = '''\bsr_dash_[A-Za-z0-9_-]{43}'''
+keywords = ["sr_dash_"]
+
+[[rules]]
+id = "screenrig-sr-live"
+description = "A screenRIG credential with the prefix sr_live_"
+regex = '''\bsr_live_[A-Za-z0-9_-]{16,}'''
+keywords = ["sr_live_"]
+
+[[rules]]
+id = "screenrig-srac"
+description = "A screenRIG credential with the prefix srac_"
+regex = '''\bsrac_[A-Za-z0-9_-]{43}'''
+keywords = ["srac_"]
+
+[[rules]]
+id = "screenrig-srd"
+description = "A screenRIG credential with the prefix srd_"
+regex = '''\bsrd_[A-Za-z0-9_-]{22}_[A-Za-z0-9_-]{43}'''
+keywords = ["srd_"]
+
+[[rules]]
+id = "screenrig-srdc"
+description = "A screenRIG credential with the prefix srdc_"
+regex = '''\bsrdc_[A-Za-z0-9_-]{43}'''
+keywords = ["srdc_"]
+
+[[rules]]
+id = "screenrig-srde"
+description = "A screenRIG credential with the prefix srde_"
+regex = '''\bsrde_[A-Za-z0-9_-]{43}'''
+keywords = ["srde_"]
+
+[[rules]]
+id = "screenrig-srfl"
+description = "A screenRIG credential with the prefix srfl_"
+regex = '''\bsrfl_[A-Za-z0-9_-]{43}'''
+keywords = ["srfl_"]
+
+[[rules]]
+id = "screenrig-srin"
+description = "A screenRIG credential with the prefix srin_"
+regex = '''\bsrin_[A-Za-z0-9_-]{43}'''
+keywords = ["srin_"]
+
+[[rules]]
+id = "screenrig-srkw"
+description = "A screenRIG credential with the prefix srkw_"
+regex = '''\bsrkw_[A-Za-z0-9_-]{43}'''
+keywords = ["srkw_"]
+
+[[rules]]
+id = "screenrig-srlv"
+description = "A screenRIG credential with the prefix srlv_"
+regex = '''\bsrlv_[A-Za-z0-9_-]{43}'''
+keywords = ["srlv_"]
+
+[[rules]]
+id = "screenrig-srp"
+description = "A screenRIG credential with the prefix srp_"
+regex = '''\bsrp_[A-Za-z0-9_-]{43}'''
+keywords = ["srp_"]
+
+[[rules]]
+id = "screenrig-srr"
+description = "A screenRIG credential with the prefix srr_"
+regex = '''\bsrr_[A-Za-z0-9_.-]{43,}'''
+keywords = ["srr_"]
+
+[[rules]]
+id = "screenrig-srs"
+description = "A screenRIG credential with the prefix srs_"
+regex = '''\bsrs_[A-Za-z0-9_-]{16,}'''
+keywords = ["srs_"]
+
+[[rules]]
+id = "screenrig-srscim"
+description = "A screenRIG credential with the prefix srscim_"
+regex = '''\bsrscim_[A-Za-z0-9_-]{43}'''
+keywords = ["srscim_"]
+
+[[rules]]
+id = "screenrig-srsl"
+description = "A screenRIG credential with the prefix srsl_"
+regex = '''\bsrsl_[A-Za-z0-9_-]{43}'''
+keywords = ["srsl_"]
+
+[[rules]]
+id = "screenrig-srsu"
+description = "A screenRIG credential with the prefix srsu_"
+regex = '''\bsrsu_[A-Za-z0-9_-]{43}'''
+keywords = ["srsu_"]
+
+[[rules]]
+id = "screenrig-srtg"
+description = "A screenRIG credential with the prefix srtg_"
+regex = '''\bsrtg_[A-Za-z0-9_-]{43}'''
+keywords = ["srtg_"]
+
+[[rules]]
+id = "screenrig-whsec"
+description = "A screenRIG credential with the prefix whsec_"
+regex = '''\bwhsec_[A-Za-z0-9+/=_-]{32,}'''
+keywords = ["whsec_"]
+
+[[rules]]
+id = "screenrig-xchg"
+description = "A screenRIG credential with the prefix xchg_"
+regex = '''\bxchg_[A-Za-z0-9_-]{43}'''
+keywords = ["xchg_"]
+
+[[rules]]
+id = "screenrig-jwt"
+description = "A screenRIG signed session or capture JWT"
+regex = '''(?i)(?:eyJhbGciOiJFZERTQSIsInR5cCI6ImF0K2p3dCIs|eyJhbGciOiJFZERTQSIsInR5cCI6InJ0K2p3dCIs|eyJhbGciOiJFZERTQSIsInR5cCI6ImNhcHR1cmUrand0|eyJhbGciOiJFUzM4NCIsInR5cCI6ImF0K2p3dCIs|eyJhbGciOiJFUzM4NCIsInR5cCI6InJ0K2p3dCIs|eyJhbGciOiJFUzM4NCIsInR5cCI6ImNhcHR1cmUrand0|eyJhbGciOiJIUzM4NCIsInR5cCI6ImF0K2p3dCIs)[A-Za-z0-9_.-]{8,}'''
+keywords = [
+  "eyjhbgcioijfzertqsisinr5cci6imf0k2p3dcis",
+  "eyjhbgcioijfzertqsisinr5cci6inj0k2p3dcis",
+  "eyjhbgcioijfzertqsisinr5cci6imnhchr1cmurand0",
+  "eyjhbgcioijfuzm4ncisinr5cci6imf0k2p3dcis",
+  "eyjhbgcioijfuzm4ncisinr5cci6inj0k2p3dcis",
+  "eyjhbgcioijfuzm4ncisinr5cci6imnhchr1cmurand0",
+  "eyjhbgcioijiuzm4ncisinr5cci6imf0k2p3dcis",
+]
+
+[[allowlists]]
+description = "Test fixtures hold synthetic credentials of the catalogued shapes; production source is scanned"
+targetRules = [
+  "screenrig-agid",
+  "screenrig-cli",
+  "screenrig-dtok",
+  "screenrig-rtkt",
+  "screenrig-sac",
+  "screenrig-sr-cs",
+  "screenrig-sr-dash",
+  "screenrig-sr-live",
+  "screenrig-srac",
+  "screenrig-srd",
+  "screenrig-srdc",
+  "screenrig-srde",
+  "screenrig-srfl",
+  "screenrig-srin",
+  "screenrig-srkw",
+  "screenrig-srlv",
+  "screenrig-srp",
+  "screenrig-srr",
+  "screenrig-srs",
+  "screenrig-srscim",
+  "screenrig-srsl",
+  "screenrig-srsu",
+  "screenrig-srtg",
+  "screenrig-whsec",
+  "screenrig-xchg",
+  "screenrig-jwt",
+]
+paths = ['''^src/.*\.test\.ts$''']

@@ -528,3 +528,62 @@ test("preserveLogSocket copies the field onto a sparse rewrite", () => {
   assert.equal(next.log_socket, "/tmp/screenrig.sock");
   assert.equal(next.token, undefined);
 });
+
+test("detected credential leaks emit structured error-level security.leak_detected audit events without echoing secrets", async () => {
+  const secret = `srac_${"L".repeat(43)}`;
+  const { logger, events } = createMemoryLogger({ command: ["support", "submit"] });
+  logger.emit({
+    kind: "local",
+    phase: "start",
+    op: "support.send",
+    correlation_id: "22222222-2222-4222-8222-222222222222",
+    message: `carrying ${secret}`,
+  });
+  assert.equal(events.length, 2);
+  assert.equal(events[0]?.op, "support.send");
+  assert.equal(events[0]?.message, "carrying srac_***");
+  assert.equal(events[1]?.v, 1);
+  assert.equal(events[1]?.level, "error");
+  assert.equal(events[1]?.event_code, "security.leak_detected");
+  assert.equal(events[1]?.op, "security.leak_detected");
+  assert.equal(events[1]?.tag, "security_leak_detected");
+  assert.equal(events[1]?.phase, "error");
+  assert.equal(events[1]?.surface, "operation_log");
+  assert.equal(events[1]?.correlation_id, "22222222-2222-4222-8222-222222222222");
+  assert.doesNotMatch(JSON.stringify(events), /LLLL/);
+
+  // Without log_socket, a credential attempting to leak in an API error emits a structured error line to stderr while keeping JSON stdout clean.
+  const home = await testTemp("log-leak-stderr-");
+  const fsLike = realFs(home);
+  await writeConfigAtomic(
+    path.join(home, "screenrig", "config.json"),
+    { api_url: "https://api.screenrig.ai", token: "eyJhbGciOiJub25lIn0.eyJ0ZXN0Ijp0cnVlfQ.signature_tokidAAAAAAAAAAAAAAAA_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" },
+    fsLike,
+  );
+  const transport = new FakeTransport()
+    .on("GET", "/api/project", () => ({
+      status: 200,
+      headers: { "content-type": "application/json" },
+      body: { id: "prj_AAAAAAAAAAAAAAAAAAAAAAAA", name: "Screens", organization_id: "org_AAAAAAAAAAAAAAAAAAAAAAAA", organization_name: "Example" },
+    }))
+    .on("GET", "/api/screens", () => ({
+      status: 500,
+      headers: { "content-type": "application/problem+json" },
+      body: { status: 500, code: "internal_error", title: "Internal error", detail: `leaked ${secret}` },
+    }));
+  try {
+    const result = await withRuntime(["--json", "screen", "list"], transport, { fs: fsLike });
+    assert.notEqual(result.code, 0);
+    // stdout must remain a single valid JSON envelope with no secret.
+    const envelope = JSON.parse(result.stdout) as { ok: false; error: { detail: string } };
+    assert.equal(envelope.ok, false);
+    assert.match(envelope.error.detail, /srac_\*\*\*/);
+    assert.doesNotMatch(result.stdout, /LLLL/);
+    // stderr carries the structured audit error event without echoing the secret.
+    const stderrLines = result.stderr.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+    assert.ok(stderrLines.some((entry) => entry.level === "error" && entry.event_code === "security.leak_detected" && entry.surface === "problem"));
+    assert.doesNotMatch(result.stderr, /LLLL/);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
