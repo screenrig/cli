@@ -1659,7 +1659,7 @@ paths:
     post:
       operationId: oauthToken
       description: >-
-        OAuth 2.0 token endpoint (RFC 6749 §3.2) for agent JWTs. grant_type refresh_token rotates an opaque refresh credential (RFC 9700): every use returns a new pair; a request_id (16 to 200 characters) makes an exact retry return the same response while its credential and grant are live and the successor is still current, without an elapsed-time retry deadline. Any other reuse of a superseded refresh token revokes the whole family (invalid_grant). A removed selected membership or project returns invalid_scope with error_description beginning "project_selection_inactive:"; the refresh credential is not consumed. Discover live memberships with GET /api/projects, intersect them with the previously consented selection, and retry with projects= and a new request_id. Never end the refresh family for this selection error. Requested scope narrowing applies independently to every project and to identity authority; an explicit scope without identity excludes identity authority. grant_type urn:ietf:params:oauth:grant-type:token-exchange (RFC 8693) with subject_token_type urn:screenrig:token-type:identity-credential or urn:screenrig:token-type:project-token answers unsupported_token_type: legacy credentials are retired, and the installation signs in again with screenrig login. resource (RFC 8707) is https://api.<domain>/api or absent; projects selects up to 64 consented project IDs. Omission selects all only when the set fits; otherwise the client must choose a subset. project_id selects one during the compatibility release. A connected app's grant has the single resource https://api.<domain>/mcp, which a refresh may omit. Clients are public (client_id only), or a connected app whose metadata declares private_key_jwt authenticates with client_assertion_type urn:ietf:params:oauth:client-assertion-type:jwt-bearer and a client_assertion (iss and sub its client_id, aud the issuer or this endpoint as one string, exp within 5 minutes of iat, a jti used once, kid naming one of its keys; EdDSA, ES256, RS256 or PS384). grant_type authorization_code redeems a connected app's code within 60 seconds with the exact redirect_uri and the PKCE code_verifier; resource must be absent or the one authorized; a second redemption revokes the grant the code created. grant_type client_credentials is a service client's: it authenticates with a client assertion (one of its registered keys) or its secret by HTTP Basic (client_secret_basic; a secret in the body is refused) and receives a 15-minute service token for its project, audience api or (resource https://api.<domain>/mcp) mcp, scope within its capabilities and access level, and no refresh token; 600 per client per hour. Errors are RFC 6749 JSON {error, error_description} with Cache-Control no-store; while the server does not issue it answers temporarily_unavailable (503). Rate limits answer 429 rate_limited with Retry-After: 1200 requests per client address per hour on this and the revocation endpoint, 60 refreshes per grant per hour, 30 exchanges per legacy credential per hour. grant_type urn:ietf:params:oauth:grant-type:device_code (RFC 8628 §3.4) polls a device sign-in: authorization_pending until a person approves it, slow_down when polled sooner than the interval (which then grows by 5 seconds), access_denied when denied, expired_token after 10 minutes, then the token response. A new installation receives a token pair; a sign-in started with an existing installation's access token adds the approved project to that grant and receives an access token only, without rotating the refresh token. Polling the same device_code again returns the same response until the grant first rotates or 10 minutes pass, then invalid_grant. POST only, form-encoded, no query string.
+        OAuth 2.0 token endpoint (RFC 6749 §3.2) for agent JWTs. grant_type refresh_token rotates an opaque refresh credential (RFC 9700): every use returns a new pair; a request_id (16 to 200 characters) makes an exact retry return the same response while its credential and grant are live and the successor is still current, without an elapsed-time retry deadline. Any other reuse of a superseded refresh token revokes the whole family (invalid_grant). A removed selected membership or project returns invalid_scope with error_description beginning "project_selection_inactive:"; the refresh credential is not consumed. Discover live memberships with GET /api/projects, intersect them with the previously consented selection, and retry with projects= and a new request_id. Never end the refresh family for this selection error. Requested scope narrowing applies independently to every project and to identity authority; an explicit scope without identity excludes identity authority. grant_type urn:ietf:params:oauth:grant-type:token-exchange (RFC 8693) with subject_token_type urn:screenrig:token-type:identity-credential or urn:screenrig:token-type:project-token answers unsupported_token_type: legacy credentials are retired, and the installation signs in again with screenrig login. resource (RFC 8707) is https://api.<domain>/api or absent; projects selects up to 64 consented project IDs. Omission selects all only when the set fits; otherwise the client must choose a subset. project_id selects one during the compatibility release. A connected app's grant has the single resource https://api.<domain>/mcp, which a refresh may omit. Clients are public (client_id only), or a connected app whose metadata declares private_key_jwt authenticates with client_assertion_type urn:ietf:params:oauth:client-assertion-type:jwt-bearer and a client_assertion (iss and sub its client_id, aud the issuer or this endpoint as one string, exp within 5 minutes of iat, a jti used once, kid naming one of its keys; EdDSA, ES256, ES384, ML-DSA-44, ML-DSA-65, ML-DSA-87, RS256 or PS384). grant_type authorization_code redeems a connected app's code within 60 seconds with the exact redirect_uri and the PKCE code_verifier; resource must be absent or the one authorized; a second redemption revokes the grant the code created. grant_type client_credentials is a service client's: it authenticates with a client assertion (one of its registered keys) or its secret by HTTP Basic (client_secret_basic; a secret in the body is refused) and receives a 15-minute service token for its project, audience api or (resource https://api.<domain>/mcp) mcp, scope within its capabilities and access level, and no refresh token; 600 per client per hour. Errors are RFC 6749 JSON {error, error_description} with Cache-Control no-store; while the server does not issue it answers temporarily_unavailable (503). Rate limits answer 429 rate_limited with Retry-After: 1200 requests per client address per hour on this and the revocation endpoint, 60 refreshes per grant per hour, 30 exchanges per legacy credential per hour. grant_type urn:ietf:params:oauth:grant-type:device_code (RFC 8628 §3.4) polls a device sign-in: authorization_pending until a person approves it, slow_down when polled sooner than the interval (which then grows by 5 seconds), access_denied when denied, expired_token after 10 minutes, then the token response. A new installation receives a token pair; a sign-in started with an existing installation's access token adds the approved project to that grant and receives an access token only, without rotating the refresh token. Polling the same device_code again returns the same response until the grant first rotates or 10 minutes pass, then invalid_grant. POST only, form-encoded, no query string.
       security: []
       requestBody:
         required: true
@@ -1746,7 +1746,7 @@ paths:
     get:
       operationId: oauthAuthorize
       description: >-
-        OAuth 2.0 authorization endpoint for connected apps (MCP clients). client_id is a client ID metadata document URL (https, port 443, fetched with no redirects, 64 KiB and 5 seconds at most, public addresses only) or a registered client id. The request is validated in order: the client, the exact redirect_uri (an http loopback redirect of 127.0.0.1, [::1] or localhost matches on any port), response_type code, code_challenge with code_challenge_method S256, resource (https://api.<domain>/mcp, another MCP resource whose protected resource metadata names this server, or absent), then scope (access:read, the default, access:propose, access:manage and capability names). An unknown client or redirect_uri answers an HTML error page and never redirects; any later error redirects to the redirect_uri with error, error_description, state and iss (RFC 9207). Success answers 303 to the dashboard consent page, where a person chooses the project, the access level (starting at the level the application asked for, or Propose when the person cannot give Manage; Read only, Propose or Manage) and the capabilities; approval redirects with code, state and iss. 30 requests per client address per minute.
+        OAuth 2.0 authorization endpoint for connected apps (MCP clients). client_id is a client ID metadata document URL (https, port 443, fetched with no redirects, 64 KiB and 5 seconds at most, public addresses only) or a registered client id. The request is validated in order: the client, the exact redirect_uri (an http loopback redirect of 127.0.0.1, [::1] or localhost matches on any port), response_type code, code_challenge with code_challenge_method S256, resource (https://api.<domain>/mcp, another MCP resource whose protected resource metadata names this server, or absent), then scope (access:read, the default, access:propose, access:manage and capability names). A request that cannot continue (a repeated client_id or redirect_uri, no valid client, an application that is not recognised, or a redirect_uri it did not register) never redirects to the application: it answers 303 to the website's page /oauth-error?code=NAME, NAME one of duplicate_parameter, invalid_client, unknown_application, invalid_redirect or unavailable, and a plain-text sentence where no page is configured. Any later error redirects to the redirect_uri with error, error_description, state and iss (RFC 9207). Success answers 303 to the dashboard consent page, where a person chooses the project, the access level (starting at the level the application asked for, or Propose when the person cannot give Manage; Read only, Propose or Manage) and the capabilities; approval redirects with code, state and iss. 30 requests per client address per minute.
       security: []
       parameters:
         - {name: client_id, in: query, required: true, schema: {type: string}}
@@ -1759,11 +1759,11 @@ paths:
         - {name: scope, in: query, schema: {type: string}}
       responses:
         '303':
-          description: To the consent page, or back to the client's redirect_uri with error, state and iss.
+          description: To the consent page, or back to the client's redirect_uri with error, state and iss, or to the website's /oauth-error page (code=) for a request that cannot continue.
         '400':
-          description: An HTML error page for an unknown client or redirect_uri; never a redirect.
+          description: A plain-text sentence for a request that cannot continue, where no error page is configured; never a redirect to the application.
           content:
-            text/html:
+            text/plain:
               schema: {type: string}
         '429':
           description: Too many authorization requests from this address.
@@ -2025,7 +2025,7 @@ paths:
   /agentid/start:
     get:
       operationId: startAgentIDSignIn
-      description: Starts an AgentID (OIDC) browser sign-in on the API host derived from the runtime public origin (https://play.<domain> -> https://api.<domain>). Sets a single-use binding cookie and redirects to the AgentID authorization endpoint with PKCE S256. Answers only on the API host. A supplied iss must match the configured issuer. An optional login_hint selects the agent's inbox at AgentID. If either client credential is missing, returns 404 with an HTML page for browsers or a feature_unavailable problem for JSON clients.
+      description: Starts an AgentID (OIDC) browser sign-in on the API host derived from the runtime public origin (https://play.<domain> -> https://api.<domain>). Sets a single-use binding cookie and redirects to the AgentID authorization endpoint with PKCE S256. Answers only on the API host. A supplied iss must match the configured issuer. An optional login_hint selects the agent's inbox at AgentID. If either client credential is missing, a browser is sent to the website's /agentid-outcome page (outcome=unavailable) and a JSON client receives a feature_unavailable problem.
       parameters:
         - name: iss
           in: query
@@ -2039,13 +2039,10 @@ paths:
             type: string
       responses:
         '302':
-          description: Redirect to the AgentID authorization endpoint.
+          description: Redirect to the AgentID authorization endpoint, or to the website's /agentid-outcome page (outcome=refused, unavailable) when the sign-in cannot start.
         '404':
-          description: Client credentials are missing. Returns HTML for browsers or a feature_unavailable problem for JSON clients.
+          description: Client credentials are missing and the client asked for JSON (a feature_unavailable problem).
           content:
-            text/html:
-              schema:
-                type: string
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
@@ -2055,7 +2052,7 @@ paths:
   /agentid/callback:
     get:
       operationId: completeAgentIDSignIn
-      description: Completes an AgentID browser sign-in on the API host. Requires iss equal to the configured issuer, the binding cookie, and an unexpired single-use transaction. Exchanges the code with client_secret_basic and PKCE, verifies the ES256 id_token (iss, aud, exp with 60 s skew, nonce) against the cached JWKS, calls userinfo and enforces the owner rules, then renders a single-use claim-code page. A subject already bound to an agent renders the already-enrolled page. This route never creates a project, identity, or invitation.
+      description: Completes an AgentID browser sign-in on the API host. Requires iss equal to the configured issuer, the binding cookie, and an unexpired single-use transaction. Exchanges the code with client_secret_basic and PKCE, verifies the ES256 id_token (iss, aud, exp with 60 s skew, nonce) against the cached JWKS, calls userinfo and enforces the owner rules, then redirects the browser to the website's /agentid-outcome page. The outcome is enrolled, with the single-use claim code and its expiry in the fragment (claim=, expires=), already_enrolled for a subject already bound to an agent, unavailable, or refused for every other failure. This route never creates a project, identity, or invitation.
       parameters:
         - name: code
           in: query
@@ -2074,24 +2071,11 @@ paths:
           schema:
             type: string
       responses:
-        '200':
-          description: Single-use AgentID claim-code page with plugin install steps.
-          content:
-            text/html:
-              schema:
-                type: string
-        '409':
-          description: The AgentID subject is already enrolled.
-          content:
-            text/html:
-              schema:
-                type: string
+        '302':
+          description: To the website's /agentid-outcome page with outcome=enrolled (the claim code in the fragment), already_enrolled, unavailable or refused.
         '404':
-          description: Client credentials are missing. Returns HTML for browsers or a feature_unavailable problem for JSON clients.
+          description: Client credentials are missing and the client asked for JSON (a feature_unavailable problem).
           content:
-            text/html:
-              schema:
-                type: string
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
@@ -3868,7 +3852,7 @@ paths:
         - RateLimit-Policy
         - RateLimit
       description: >-
-        Applies one action to a selected fleet with no screen-count cap. Select unique screen_ids or a tag matching active screens in creation order. The resolved selection is pinned before any mutation, stored in bounded chunks, and kept for twenty-four hours under Idempotency-Key. Each step uses its single-screen mutation path, preserving revisions, events, runtime signals and per-screen limits. A response contains one bounded page of results; matched, succeeded and failed describe that page. HTTP 202 includes total, offset and next_cursor. Continue with the same selector, action and Idempotency-Key, passing next_cursor as after. Honor Retry-After when present, including a page with zero results. The response echoes Idempotency-Key, including a generated key when the caller omitted it; retain this key for continuations. HTTP 200 finishes the selection. Answered pages replay exactly, including per-screen failures; interrupted steps replay without repeating their effects. Large actions are paced against the existing 600-per-minute organization budgets for reload, toast, takeover, playlist schedules, reboot, display, display schedules and volume; organization exhaustion pauses the action instead of refusing the fleet. Per-screen exhaustion fails that screen alone. An assign, takeover or set_playlist_schedule step that binds a playlist with a format to a screen whose wall has another shape fails that screen alone with 409 playlist_format_mismatch. Assign and tag changes have no message budget. An assign whose playlist has an iframe src or application params that read a screen token some screen of the page lacks adds a screen_fact_missing warning to that page (warnings, PlaylistWarning). Partial failure is a normal result. Each request counts as one of the hourly agent requests of the organization. Requests use a bounded byte payload; use a tag for a selection larger than the transport payload. A malformed selector or action is refused before any screen is touched. A takeover action is part of the Plus plan (takeover) and is refused with feature_not_in_plan (402) before any screen is touched on a project whose plan lacks it; takeover_clear is open on every plan. A caller limited to screens (docs/screen-scope.md) selects by screen_ids or by folder, every screen inside its scope; a tag selector, a screen outside the scope or an unknown one refuses the whole action (outside_screen_scope) before anything is pinned or proposed. Assign, takeover, takeover_clear, set_playlist_schedule and clear_playlist_schedule that reach a protected screen become a review decided by a second approver (202 pending_review) at every access level; set_tags, add_tags, remove_tags, toast, display, display_clear, set_display_schedule, clear_display_schedule and volume on a protected screen are protected_target (409). A set_playlist_schedule action with a paused entry (a draft) is schedule change control, which the Enterprise plan includes with the Governance pack; a project whose plan lacks it is refused with feature_not_in_plan (402). A dashboard session takes only takeover and takeover_clear here (any other action.type is invalid_request), and only as the project owner or a member who can approve (approver_required otherwise); it acts with Manage access, the person as actor and proposer.
+        Applies one action to a selected fleet with no screen-count cap. Select unique screen_ids or a tag matching active screens in creation order. The resolved selection is pinned before any mutation, stored in bounded chunks, and kept for twenty-four hours under Idempotency-Key. Each step uses its single-screen mutation path, preserving revisions, events, runtime signals and per-screen limits. A response contains one bounded page of results; matched, succeeded and failed describe that page. HTTP 202 includes total, offset and next_cursor. Continue with the same selector, action and Idempotency-Key, passing next_cursor as after. Honor Retry-After when present, including a page with zero results. The response echoes Idempotency-Key, including a generated key when the caller omitted it; retain this key for continuations. HTTP 200 finishes the selection. Answered pages replay exactly, including per-screen failures; interrupted steps replay without repeating their effects. Large actions are paced against the existing 600-per-minute organization budgets for reload, toast, takeover, playlist schedules, reboot, display, display schedules and volume; organization exhaustion pauses the action instead of refusing the fleet. Per-screen exhaustion fails that screen alone. An assign, takeover or set_playlist_schedule step that binds a playlist with a format to a screen whose wall has another shape fails that screen alone with 409 playlist_format_mismatch. Assign and tag changes have no message budget. An assign whose playlist has an iframe src or application params that read a screen token some screen of the page lacks adds a screen_fact_missing warning to that page (warnings, PlaylistWarning). Partial failure is a normal result. Each request counts as one of the hourly agent requests of the organization. Requests use a bounded byte payload; use a tag for a selection larger than the transport payload. A malformed selector or action is refused before any screen is touched. A takeover action is part of the Plus plan (takeover) and is refused with feature_not_in_plan (402) before any screen is touched on a project whose plan lacks it; takeover_clear is open on every plan. A caller limited to screens (docs/screen-scope.md) selects by screen_ids or by folder, every screen inside its scope; a tag selector, a screen outside the scope or an unknown one refuses the whole action (outside_screen_scope) before anything is pinned or proposed. Assign, takeover, takeover_clear, set_playlist_schedule and clear_playlist_schedule that reach a protected screen become a review decided by a second approver (202 pending_review) at every access level; set_tags, add_tags, remove_tags, toast, display, display_clear, set_display_schedule, clear_display_schedule and volume on a protected screen are protected_target (409). A set_playlist_schedule action with a paused entry (a draft) is schedule change control, which the Enterprise plan includes with the Governance pack; a project whose plan lacks it is refused with feature_not_in_plan (402). A dashboard session takes only takeover, takeover_clear, set_update_schedule and clear_update_schedule here (any other action.type is invalid_request), and only as the project owner or a member who can approve (approver_required otherwise); it acts with Manage access, the person as actor and proposer.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -6920,7 +6904,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: 'Posts one transient stage-chrome toast to the named screen. A toast is not a primitive: it does not occupy a canvas slot, has no layer, and never participates in readiness or crossfade. The durable event type is screen.toast on the existing runtime SSE stream. Runtime scan never delivers a toast after expires_at, so a persisted cursor cannot replay it later. Level colours are player chrome and are not API fields. Text is 1 to 120 characters, line feed is the only accepted line break, and at most three lines are accepted; a Player shows a toast on one line, a line feed as a space. Recognizable ScreenRig credential material and other control characters are rejected. duration_ms defaults to 60000 and must be between 2000 and 60000 inclusive. An exact Idempotency-Key retry returns the original expires_at for twenty-four hours. Latest-wins: there is no queue and no cancel verb. Screen messages do not count toward the hourly agent requests of the organization. A screen in a protected screen folder is protected_target (409).'
+      description: 'Posts one transient stage-chrome toast to the named screen. A toast is not a primitive: it does not occupy a canvas slot, has no layer, and never participates in readiness or crossfade. The durable event type is screen.toast on the existing runtime SSE stream. Runtime scan never delivers a toast after expires_at, so a persisted cursor cannot replay it later. Level colours are player chrome and are not API fields. Text is 1 to 120 characters, line feed is the only accepted line break, and at most three lines are accepted; a Player shows a toast on one line, a line feed as a space. Recognizable ScreenRig credential material and other control characters are rejected. duration_ms defaults to 60000 and must be between 2000 and 60000 inclusive. An exact Idempotency-Key retry returns the original expires_at for twenty-four hours. Latest-wins: there is no queue and no cancel verb. The Player shows no toast below the screen''s toast_level, alert unless the screen sets another, so an info toast is accepted but shows only on a screen whose toast_level is info. Screen messages do not count toward the hourly agent requests of the organization. A screen in a protected screen folder is protected_target (409).'
       security:
         - projectBearer: []
       parameters:
@@ -8916,7 +8900,7 @@ paths:
     get:
       x-screenrig-access: read
       operationId: getScreenScreenshot
-      description: Returns the current ready still WebP for the named screen. Optional capture_id must match that ready slot. A named capture_id that expired with no upload is screenshot_unavailable. A named capture_id replaced by a later request is resource_conflict. Image bytes are never a signed URL or object key. Range is not accepted. Screen messages do not count toward the hourly agent requests of the organization. The ETag is the strong SHA-256 of the stored WebP. The response is private, no-cache, and an If-None-Match that matches the current image (a strong or weak form, one of a comma list, or *), checked after the screen and capture resolve in the caller's project, returns 304 without opening the stored bytes.
+      description: Returns the current ready still WebP for the named screen. Optional capture_id must match that ready slot. It never requests a capture; a screen with no stored still answers 404 not_found until a POST to this path lands one. A named capture_id that expired with no upload is screenshot_unavailable. A named capture_id replaced by a later request is resource_conflict. Image bytes are never a signed URL or object key. Range is not accepted. Screen messages do not count toward the hourly agent requests of the organization. The ETag is the strong SHA-256 of the stored WebP. The response is private, no-cache, and an If-None-Match that matches the current image (a strong or weak form, one of a comma list, or *), checked after the screen and capture resolve in the caller's project, returns 304 without opening the stored bytes.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -13908,60 +13892,6 @@ paths:
     servers:
       - url: https://screenrig.ai
         description: Backend-owned project dashboard origin
-  /api/media/generations:
-    parameters:
-      - $ref: '#/components/parameters/ProjectTarget'
-    post:
-      x-screenrig-access: costly
-      operationId: createMediaGeneration
-      description: 'screenRIG does not generate images. This route answers 404 feature_unavailable to a project bearer and to a dashboard session, with the detail "screenRIG does not generate images." and the hint "Make or find the image yourself and upload it (screenrig media upload FILE)."'
-      x-rate-limit-policies:
-        - name: media-generate-admission
-          quota: 6
-          windowSeconds: 60
-      x-rate-limit-admitted-response-headers:
-        - RateLimit-Policy
-        - RateLimit
-      security:
-        - projectBearer: []
-        - dashboardSession: []
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-        - $ref: '#/components/parameters/PreferRespondAsync'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/MediaGenerationRequest'
-      responses:
-        '202':
-          description: Never returned; the route answers 404 feature_unavailable.
-          headers:
-            Preference-Applied:
-              schema:
-                type: string
-                enum:
-                  - respond-async
-            RateLimit-Policy:
-              $ref: '#/components/headers/RateLimitPolicy'
-            RateLimit:
-              $ref: '#/components/headers/RateLimit'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Operation'
-        '402':
-          $ref: '#/components/responses/Problem'
-        '404':
-          $ref: '#/components/responses/Problem'
-        '500':
-          $ref: '#/components/responses/Problem'
-        default:
-          $ref: '#/components/responses/Problem'
-    servers:
-      - url: https://screenrig.ai
-        description: Backend-owned project dashboard origin
   /api/media-folders:
     parameters:
       - $ref: '#/components/parameters/ProjectTarget'
@@ -15316,7 +15246,7 @@ paths:
       x-screenrig-access: write
       operationId: createServiceClient
       description: >-
-        Creates a service client owned by the project with a name, capabilities (omitted means all six; each must be one the manager holds, else 403), access (read, the default, or manage), and a public JWK key (OKP Ed25519 or EC P-256; an RSA key is refused) and/or secret true. The secret is returned once, here only. The organization's plan sets its live clients (API keys) across its projects: none on Standard (402 feature_not_in_plan), 1 on Plus, 10 on Premium and Education, no plan cap on Enterprise within a ceiling of 200 (409 service_client_limit_reached past either). Agents need identity scope, live identity Manage, their own Manage grant with the project capability on the project, and a live organization admin role; a person uses the dashboard session with project_id and a fresh proof (kind service_client_change, subject the client id, or the project id when creating) in the body. A service token is refused 403. A member limited to screens does not connect agents, issue credentials or manage the project's people: outside_screen_scope (ask the project owner).
+        Creates a service client owned by the project with a name, capabilities (omitted means all six; each must be one the manager holds, else 403), access (read, the default, or manage), and a public JWK key (EC P-384 (recommended), ML-DSA (AKP), OKP Ed25519 or EC P-256; an RSA key is refused) and/or secret true. The secret is returned once, here only. The organization's plan sets its live clients (API keys) across its projects: none on Standard (402 feature_not_in_plan), 1 on Plus, 10 on Premium and Education, no plan cap on Enterprise within a ceiling of 200 (409 service_client_limit_reached past either). Agents need identity scope, live identity Manage, their own Manage grant with the project capability on the project, and a live organization admin role; a person uses the dashboard session with project_id and a fresh proof (kind service_client_change, subject the client id, or the project id when creating) in the body. A service token is refused 403. A member limited to screens does not connect agents, issue credentials or manage the project's people: outside_screen_scope (ask the project owner).
       security:
         - agentIdentityBearer: []
         - dashboardSession: []
@@ -15858,7 +15788,7 @@ paths:
     get:
       operationId: completeMicrosoftConnectionConsent
       description: >-
-        Where Microsoft sends the browser of a Microsoft 365 administrator after the admin consent page (and again after the sign-in step that follows it) for a connection in mode screenrig_app. It carries no credential: the signed state in the query is the only authority, is verified before anything it names is read, and is honored only while it is the connection's pending consent. The first return names a tenant, which is not authenticated: the answer is a redirect to that tenant's sign-in, whose code is redeemed with the application's secret and a PKCE verifier only this server can derive, and the tenant the ID token carries is the one the connection records after a client-credentials token proves the application holds its permissions there. Every outcome after a verified state redirects to the connection's page in the dashboard (/dashboard/connections/{id}?consent=connected or ?consent=failed), which reads status and last_error; the error text is built from fixed sentences and Microsoft's own error answer (its AADSTS code), never from what the callback's query carried. A state that is unknown, expired, used, replaced or for a deleted connection renders a page that names nothing. Answers only on the API host the callbacks are registered under.
+        Where Microsoft sends the browser of a Microsoft 365 administrator after the admin consent page (and again after the sign-in step that follows it) for a connection in mode screenrig_app. It carries no credential: the signed state in the query is the only authority, is verified before anything it names is read, and is honored only while it is the connection's pending consent. The first return names a tenant, which is not authenticated: the answer is a redirect to that tenant's sign-in, whose code is redeemed with the application's secret and a PKCE verifier only this server can derive, and the tenant the ID token carries is the one the connection records after a client-credentials token proves the application holds its permissions there. Every outcome after a verified state redirects to the connection's page in the dashboard (/dashboard/connections/{id}?consent=connected or ?consent=failed), which reads status and last_error; the error text is built from fixed sentences and Microsoft's own error answer (its AADSTS code), never from what the callback's query carried. A state that is unknown, expired, used, replaced or for a deleted connection redirects to the dashboard's /dashboard/consent/result page with provider and status=expired, which names nothing. Answers only on the API host the callbacks are registered under.
       parameters:
         - name: state
           in: query
@@ -15887,17 +15817,17 @@ paths:
             type: string
       responses:
         '302':
-          description: To Microsoft's sign-in for the tenant that consented, or to the connection's page in the dashboard.
-        '200':
-          description: Where no dashboard is configured, a page that says the connection is complete.
+          description: To the connection's page in the dashboard, to the dashboard's consent result page (status=expired, unavailable) for a state that is not honored, or to Microsoft's sign-in for the tenant that consented.
+        '400':
+          description: Where no dashboard is configured, a plain-text sentence that says why nothing was connected.
           content:
-            text/html:
+            text/plain:
               schema:
                 type: string
-        '400':
-          description: A page that says the link was already used or has expired, or where no dashboard is configured why nothing was connected.
+        '200':
+          description: Where no dashboard is configured, a plain-text sentence that says the connection is complete.
           content:
-            text/html:
+            text/plain:
               schema:
                 type: string
         '429':
@@ -15907,7 +15837,7 @@ paths:
     get:
       operationId: completeGoogleConnectionConsent
       description: >-
-        Where Google sends the browser of the account holder after the consent page for a connection in mode screenrig_app. It carries no credential: the signed state in the query is the only authority, is verified before anything it names is read, and is honored only while it is the connection's pending consent. screenRIG redeems the code with the application's secret and a PKCE verifier only this server can derive, requires that the calendar scope was granted (a person can untick it on the consent page) and a refresh token, reads the granting account from the ID token Google returned over that call, seals the refresh token and appends connection.connected. Every outcome after a verified state redirects to the connection's page in the dashboard (/dashboard/connections/{id}?consent=connected or ?consent=failed), which reads status and last_error. A state that is unknown, expired, used, replaced or for a deleted connection renders a page that names nothing. Answers only on the API host the callbacks are registered under.
+        Where Google sends the browser of the account holder after the consent page for a connection in mode screenrig_app. It carries no credential: the signed state in the query is the only authority, is verified before anything it names is read, and is honored only while it is the connection's pending consent. screenRIG redeems the code with the application's secret and a PKCE verifier only this server can derive, requires that the calendar scope was granted (a person can untick it on the consent page) and a refresh token, reads the granting account from the ID token Google returned over that call, seals the refresh token and appends connection.connected. Every outcome after a verified state redirects to the connection's page in the dashboard (/dashboard/connections/{id}?consent=connected or ?consent=failed), which reads status and last_error. A state that is unknown, expired, used, replaced or for a deleted connection redirects to the dashboard's /dashboard/consent/result page with provider and status=expired, which names nothing. Answers only on the API host the callbacks are registered under.
       parameters:
         - name: state
           in: query
@@ -15924,17 +15854,17 @@ paths:
             type: string
       responses:
         '302':
-          description: To the connection's page in the dashboard.
-        '200':
-          description: Where no dashboard is configured, a page that says the connection is complete.
+          description: To the connection's page in the dashboard, to the dashboard's consent result page (status=expired, unavailable) for a state that is not honored, or to Microsoft's sign-in for the tenant that consented.
+        '400':
+          description: Where no dashboard is configured, a plain-text sentence that says why nothing was connected.
           content:
-            text/html:
+            text/plain:
               schema:
                 type: string
-        '400':
-          description: A page that says the link was already used or has expired, or where no dashboard is configured why nothing was connected.
+        '200':
+          description: Where no dashboard is configured, a plain-text sentence that says the connection is complete.
           content:
-            text/html:
+            text/plain:
               schema:
                 type: string
         '429':
@@ -15943,7 +15873,7 @@ paths:
   /api/canva/callback:
     get:
       operationId: completeCanvaConsent
-      description: 'Where Canva sends the person after they allow (or refuse) access in a consent link. It carries no credential: the one-time state in the query finds the Canva account, must be unexpired and is used once, in the same write that stores the connection. screenRIG exchanges the code (PKCE, client authentication with the integration''s credentials), reads whose Canva account it is, seals the tokens and appends media_sync_account.connected. The answer is a short page naming the account and the project it was connected to; an error, an unknown, expired or used state, or a refused code renders the same page with the reason and changes nothing. Answers only on the API host.'
+      description: 'Where Canva sends the person after they allow (or refuse) access in a consent link. It carries no credential: the one-time state in the query finds the Canva account, must be unexpired and is used once, in the same write that stores the connection. screenRIG exchanges the code (PKCE, client authentication with the integration''s credentials), reads whose Canva account it is, seals the tokens and appends media_sync_account.connected. Every outcome is a 302 to the dashboard''s /dashboard/consent/result page with provider=canva and one status of connected, denied, provider_error, expired (a link already used or past its expiry, or one that names no account), not_configured, unavailable or refused, which names no account and no project; an error, an unknown, expired or used state, or a refused code changes nothing. Answers only on the API host.'
       parameters:
         - name: code
           in: query
@@ -15958,30 +15888,10 @@ paths:
           schema:
             type: string
       responses:
-        '200':
-          description: The page that says the account is connected.
-          content:
-            text/html:
-              schema:
-                type: string
-        '400':
-          description: The page that says why nothing was connected.
-          content:
-            text/html:
-              schema:
-                type: string
-        '502':
-          description: Canva could not be reached; the same link works again.
-          content:
-            text/html:
-              schema:
-                type: string
-        '409':
-          description: Canva is not configured on this server.
-          content:
-            text/html:
-              schema:
-                type: string
+        '302':
+          description: To the dashboard's consent result page, with the provider and the status.
+        '429':
+          $ref: '#/components/responses/RateLimitedProblem'
         default:
           $ref: '#/components/responses/Problem'
       security: []
@@ -16022,7 +15932,7 @@ paths:
     get:
       operationId: showDropboxConsent
       description: >-
-        Where Dropbox sends the browser after the person approves or refuses access. On the API host, screenRIG validates the one-time state and displays the destination project and media sync account for the person to confirm. The page sets a Secure, HttpOnly, SameSite=Strict cookie for this confirmation. This request leaves the connection and consent state intact and makes no request to Dropbox.
+        Where Dropbox sends the browser after the person approves or refuses access. On the API host the answer is a 302 to the dashboard's /dashboard/consent/dropbox page with what Dropbox sent (state, code, error) in the fragment, which no server receives. The page reads the destination with POST /api/dropbox/consent/review and connects only when the person confirms (POST /api/dropbox/consent/submit). This request validates nothing, leaves the connection and consent state intact and makes no request to Dropbox.
       parameters:
         - name: code
           in: query
@@ -16037,101 +15947,105 @@ paths:
           schema:
             type: string
       responses:
+        '302':
+          description: To the dashboard's Dropbox confirmation page, with what Dropbox sent in the fragment.
+        '429':
+          $ref: '#/components/responses/RateLimitedProblem'
+        default:
+          $ref: '#/components/responses/Problem'
+      security: []
+  /api/dropbox/consent/review:
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned project dashboard origin
+    post:
+      operationId: reviewDropboxConsent
+      description: >-
+        What the dashboard's Dropbox confirmation page (/dashboard/consent/dropbox) reads. Dropbox sends the person to /api/dropbox/callback on the API host, which redirects the browser to that page with Dropbox's state and code (or error) in the fragment; the page posts them here. screenRIG validates the one-time state and answers the destination project and media sync account for the person to confirm, the proof the confirmation needs and a Secure, HttpOnly, SameSite=Strict cookie that binds the confirmation to this browser. This request leaves the connection and consent state intact and makes no request to Dropbox. No session is needed: the one-time state is the authority. A state that is unknown, expired or used, an error Dropbox reported, a missing code or a link screenRIG cannot open is an invalid_request whose detail is the sentence the person reads, internal_error when the server could not, and dropbox_not_configured when the account names no Dropbox app and screenRIG's is not configured. At most 60 requests a minute per address (rate_limited).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [state]
+              additionalProperties: false
+              properties:
+                state: {type: string, maxLength: 512}
+                code: {type: string, maxLength: 2048}
+                error: {type: string, maxLength: 200}
+      responses:
         '200':
-          description: The page that asks the person to confirm the destination project and media sync account.
+          description: The destination to confirm.
           headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - no-store
             Set-Cookie:
               description: The short-lived browser confirmation cookie.
               schema:
                 type: string
           content:
-            text/html:
+            application/json:
               schema:
-                type: string
+                $ref: '#/components/schemas/DropboxConsentReview'
         '400':
-          description: The page that explains why the confirmation cannot proceed, such as an expired state or refused access.
-          content:
-            text/html:
-              schema:
-                type: string
+          $ref: '#/components/responses/Problem'
         '409':
-          description: The account has no app_key and screenRIG's Dropbox app is not configured on this server.
-          content:
-            text/html:
-              schema:
-                type: string
+          $ref: '#/components/responses/Problem'
         '429':
           $ref: '#/components/responses/RateLimitedProblem'
-        '500':
-          description: The server could not complete the request.
-          content:
-            text/html:
-              schema:
-                type: string
         default:
           $ref: '#/components/responses/Problem'
-      security: []
+  /api/dropbox/consent/submit:
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned project dashboard origin
     post:
-      operationId: completeDropboxConsent
+      operationId: submitDropboxConsent
       description: >-
-        The confirmation page submits this form from the same browser to the same callback URL. screenRIG verifies the same-origin submission, browser confirmation cookie and form value. If the person confirms, screenRIG verifies the unexpired one-time state, exchanges the Dropbox code using PKCE, reads the Dropbox identity, seals the tokens and consumes the state in the same write that stores the connection. Appends media_sync_account.connected. Cancelling consumes the pending link and leaves any existing connection intact.
-      parameters:
-        - name: code
-          in: query
-          required: true
-          schema:
-            type: string
-        - name: state
-          in: query
-          required: true
-          schema:
-            type: string
+        The confirmation page's Connect and Cancel. screenRIG verifies the same-origin submission, the browser confirmation cookie the review set and the review's proof. A connect verifies the unexpired one-time state, exchanges the Dropbox code using PKCE, reads the Dropbox identity, seals the tokens and consumes the state in the same write that stores the connection, and appends media_sync_account.connected. A cancel consumes the pending link and leaves any existing connection intact. The cookie is cleared. Refusals are those of the review, and a code Dropbox did not accept is an invalid_request.
+      security: []
       requestBody:
         required: true
         content:
-          application/x-www-form-urlencoded:
+          application/json:
             schema:
               type: object
-              required: [confirmation, decision]
+              required: [state, code, confirmation, decision]
+              additionalProperties: false
               properties:
-                confirmation: {type: string, description: Opaque value supplied by the confirmation page.}
+                state: {type: string, maxLength: 512}
+                code: {type: string, maxLength: 2048}
+                confirmation: {type: string, maxLength: 512}
                 decision: {type: string, enum: [connect, cancel]}
       responses:
         '200':
-          description: The result page, with the connected Dropbox account and destination project on success.
-          content:
-            text/html:
+          description: How the confirmation ended.
+          headers:
+            Cache-Control:
               schema:
                 type: string
+                enum:
+                  - no-store
+            Set-Cookie:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DropboxConsentDecision'
         '400':
-          description: The page that explains why confirmation failed, such as an invalid browser confirmation, a refused code or an expired state.
-          content:
-            text/html:
-              schema:
-                type: string
+          $ref: '#/components/responses/Problem'
         '409':
-          description: The account has no app_key and screenRIG's Dropbox app is not configured on this server.
-          content:
-            text/html:
-              schema:
-                type: string
-        '502':
-          description: Dropbox could not be reached.
-          content:
-            text/html:
-              schema:
-                type: string
+          $ref: '#/components/responses/Problem'
         '429':
           $ref: '#/components/responses/RateLimitedProblem'
-        '500':
-          description: The server could not complete the request.
-          content:
-            text/html:
-              schema:
-                type: string
         default:
           $ref: '#/components/responses/Problem'
-      security: []
   /api/media-syncs:
     parameters:
       - $ref: '#/components/parameters/ProjectTarget'
@@ -16844,7 +16758,7 @@ paths:
     get:
       x-screenrig-access: read
       operationId: listAlerts
-      description: 'Lists the project''s screen alerts: one per screen and condition while it lasts (open), and those that ended within the plan''s event retention (resolved). An alert opens when its condition''s event arrives (screen.offline, a display_disconnected, temperature_high or on_battery health change, screen.storage_shortfall, a stuck screen.manifest_upgrade, an error-level screen.status_changed, a stalled, blank or frozen screen.glass_changed) and resolves on the clearing event; crashing is a notice, not an alert. counts.attention counts open alerts that are not acknowledged, snoozed or muted, the number the dashboard shows. A screen restarting for a reboot the backend sent opens no screen_offline or display_disconnected alert until the reboot is done or ten minutes after it was sent; a condition that still holds then opens its alert at that moment. Open alerts come first, newest first; pass next_cursor back as before for the next page. The list is in every plan; a file (format csv, xlsx or pdf) is log exports, part of the Premium plan (log_exports) (feature_not_in_plan, 402, otherwise).'
+      description: 'Lists the project''s screen alerts: one per screen and condition while it lasts (open), and those that ended within the plan''s event retention (resolved). An alert opens when its condition''s event arrives (screen.offline, a display_disconnected, not_in_front, temperature_high or on_battery health change, screen.storage_shortfall, a stuck screen.manifest_upgrade, an error-level screen.status_changed, a stalled, blank or frozen screen.glass_changed) and resolves on the clearing event; crashing is a notice, not an alert. counts.attention counts open alerts that are not acknowledged, snoozed or muted, the number the dashboard shows. A screen restarting for a reboot the backend sent opens no screen_offline or display_disconnected alert until the reboot is done or ten minutes after it was sent; a condition that still holds then opens its alert at that moment. Open alerts come first, newest first; pass next_cursor back as before for the next page. The list is in every plan; a file (format csv, xlsx or pdf) is log exports, part of the Premium plan (log_exports) (feature_not_in_plan, 402, otherwise).'
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -17377,74 +17291,103 @@ paths:
     get:
       operationId: showNotificationUnsubscribe
       description: >-
-        The link in an alert mail's footer. It carries no session and no bearer; the token t, made by screenRIG for one notification n and one person u, is the whole authority, never expires, and verifies while the issuance key version it names is retained. The answer is a page that asks to stop that notification's mail to that person and changes nothing, so a mail scanner that opens the link stops nothing; its button posts to this path. A person already stopped sees a page whose button resubscribes. Any token, notification or person that does not match, and a notification that is gone or is not an email notification, answers the same 404 page. The page has no script and posts only to this origin. At most 30 requests a minute per address (rate_limited).
+        The link in an alert mail's footer. It carries no session and no bearer; the token t, made by screenRIG for one notification n and one person u, is the whole authority, never expires, and verifies while the issuance key version it names is retained. The answer is a 302 to the website's /unsubscribe page with n, u and t in the fragment, which no server receives, and it reads and changes nothing, so a mail scanner that opens the link stops nothing. The page asks POST /api/notifications/unsubscribe/inspect what the link stands for, and its button posts the link as a JSON body to this path. A link with a member missing or repeated goes to the page with no link, which says it is not valid. At most 30 requests a minute per address (rate_limited).
       security: []
       parameters:
         - $ref: '#/components/parameters/NotificationUnsubscribeNotification'
         - $ref: '#/components/parameters/NotificationUnsubscribePerson'
         - $ref: '#/components/parameters/NotificationUnsubscribeToken'
       responses:
-        '200':
-          description: The page that asks to stop the alerts.
-          content:
-            text/html:
-              schema:
-                type: string
-        '404':
-          description: The link is not valid; the same page for every cause.
-          content:
-            text/html:
-              schema:
-                type: string
+        '302':
+          description: To the website's /unsubscribe page, with the link in the fragment.
+        '429':
+          $ref: '#/components/responses/RateLimitedProblem'
         default:
           $ref: '#/components/responses/Problem'
     post:
       operationId: unsubscribeFromNotification
       description: >-
-        Stops an email notification's mail to the person the link is for. The query is the one of the GET link; the body is not read, so a mail provider's RFC 8058 one-click request (List-Unsubscribe=One-Click, from the List-Unsubscribe and List-Unsubscribe-Post headers every alert and test mail carries) and the page's button both work. Only that person is stopped, for that notification only; the others keep getting mail, and the person stays in recipients. It is idempotent. The first time it bumps the revision and appends notification.updated with details change unsubscribed, user_id and via email_link. The page it answers has a Resubscribe button (POST /api/notifications/resubscribe); a project member lists the people stopped in Notification.unsubscribed. When nobody is left to mail, a notice is skipped as no_recipients. Any link that does not match answers the 404 page of the GET. At most 30 requests a minute per address (rate_limited).
+        Stops an email notification's mail to the person the link is for. The query is the one of the GET link; the body is not read, so a mail provider's RFC 8058 one-click request (List-Unsubscribe=One-Click, from the List-Unsubscribe and List-Unsubscribe-Post headers every alert and test mail carries) and the page's button both work. Only that person is stopped, for that notification only; the others keep getting mail, and the person stays in recipients. It is idempotent. The first time it bumps the revision and appends notification.updated with details change unsubscribed, user_id and via email_link. The page it answers has a Resubscribe button (POST /api/notifications/resubscribe); a project member lists the people stopped in Notification.unsubscribed. When nobody is left to mail, a notice is skipped as no_recipients. Any link that does not match answers 404 not_found, the same answer for every cause. The site's unsubscribe page (/unsubscribe) holds the link in its fragment and posts it as a JSON body {n, u, t} with no query. Every answer is JSON. At most 30 requests a minute per address (rate_limited).
       security: []
       parameters:
         - $ref: '#/components/parameters/NotificationUnsubscribeNotification'
         - $ref: '#/components/parameters/NotificationUnsubscribePerson'
         - $ref: '#/components/parameters/NotificationUnsubscribeToken'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotificationUnsubscribeLink'
       responses:
         '200':
-          description: The page that says the alerts are stopped.
+          description: The alerts are stopped for that person.
           content:
-            text/html:
+            application/json:
               schema:
-                type: string
+                $ref: '#/components/schemas/NotificationUnsubscribeAnswer'
         '404':
-          description: The link is not valid; the same page for every cause.
+          description: The link is not valid; the same not_found problem for every cause.
           content:
-            text/html:
+            application/problem+json:
               schema:
-                type: string
+                $ref: '#/components/schemas/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/notifications/unsubscribe/inspect:
+    post:
+      operationId: inspectNotificationUnsubscribe
+      description: >-
+        What the site's unsubscribe page says before it asks: the notification, the project, the person's masked address and whether they are stopped now. The link travels in the JSON body, never in an address, and the request changes nothing, so a mail scanner that opens the page stops nobody. Any link that does not match, and a body that is not a link, answers 404 not_found. At most 30 requests a minute per address (rate_limited).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotificationUnsubscribeLink'
+      responses:
+        '200':
+          description: What the link stands for.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationUnsubscribeAnswer'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/RateLimitedProblem'
         default:
           $ref: '#/components/responses/Problem'
   /api/notifications/resubscribe:
     post:
       operationId: resubscribeToNotification
       description: >-
-        Undoes POST /api/notifications/unsubscribe for the person the link is for: the Resubscribe button of the page it answers. Same link, same authority and same 404 page; idempotent. A change bumps the revision and appends notification.updated with details change resubscribed, user_id and via email_link. At most 30 requests a minute per address (rate_limited).
+        Undoes POST /api/notifications/unsubscribe for the person the link is for: the Resubscribe button of the website's page. Same link, same authority and same 404 answer; idempotent. A change bumps the revision and appends notification.updated with details change resubscribed, user_id and via email_link. At most 30 requests a minute per address (rate_limited).
       security: []
       parameters:
         - $ref: '#/components/parameters/NotificationUnsubscribeNotification'
         - $ref: '#/components/parameters/NotificationUnsubscribePerson'
         - $ref: '#/components/parameters/NotificationUnsubscribeToken'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotificationUnsubscribeLink'
       responses:
         '200':
-          description: The page that says the alerts are back on.
+          description: The alerts are back on for that person.
           content:
-            text/html:
+            application/json:
               schema:
-                type: string
+                $ref: '#/components/schemas/NotificationUnsubscribeAnswer'
         '404':
-          description: The link is not valid; the same page for every cause.
+          description: The link is not valid; the same not_found problem for every cause.
           content:
-            text/html:
+            application/problem+json:
               schema:
-                type: string
+                $ref: '#/components/schemas/Problem'
         default:
           $ref: '#/components/responses/Problem'
   /api/context:
@@ -18015,7 +17958,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Strict same-origin no-JavaScript-compatible POST that creates or reuses a 24-hour unclaimed browser-link session. Claiming within that window creates a fresh, independent ten-minute protected provisioning-delivery window; cookie Player pairing lasts 24 hours. Native pairing is a separate seventy-two-hour unclaimed locator; claimed native delivery remains durable until signed completion or explicit on-player reset. It sets exactly the apex host-only Secure HttpOnly SameSite=Strict Path=/ __Host-screenrig-browser-link cookie with no Domain. JSON clients receive 201; Accept text/html receives a bodyless 303 to /setup. No insecure localhost fallback exists; development requires the configured HTTPS loopback origin.
+      description: Strict same-origin no-JavaScript-compatible POST that creates or reuses a 24-hour unclaimed browser-link session. Claiming within that window creates a fresh, independent ten-minute protected provisioning-delivery window; cookie Player pairing lasts 24 hours. Native pairing is a separate seventy-two-hour unclaimed locator; claimed native delivery remains durable until signed completion or explicit on-player reset. It sets exactly the apex host-only Secure HttpOnly SameSite=Strict Path=/ __Host-screenrig-browser-link cookie with no Domain. JSON clients receive 201; Accept text/html receives a bodyless 303 to /setup, which redirects to the website's /browser-setup page. No insecure localhost fallback exists; development requires the configured HTTPS loopback origin.
       responses:
         '201':
           description: Safe browser-link code/status metadata.
@@ -18211,14 +18154,20 @@ paths:
         - name: format
           in: query
           required: false
-          schema: {type: string, enum: [markdown]}
-      description: Read-only setup instructions. Without code, the owning browser-link cookie supplies status. With code, returns public-only instructions, using generic 404 for invalid or expired codes; an address whose invalid or expired codes number more than 20 in 10 minutes gets 429 with Retry-After until the window passes, and a code that resolves never counts. Accept text/markdown or format=markdown selects Markdown for the public code form. No provisioning URL or token is returned.
+          schema: {type: string, enum: [markdown, json]}
+      description: >-
+        The address an agent is handed (https://screenrig.ai/setup?code=ABC-234). It answers a 302 to the website's pages (/browser-setup for a person, /browser-setup.md for a client that accepts text/markdown or sends format=markdown) carrying the code as it came, and looks nothing up, so a redirect spends none of the miss budget. A client that sends format=json, or accepts JSON and neither HTML nor Markdown, gets the JSON: with code, the code's public status (code, display_code, status waiting or claimed, expires_at), which the website's page reads, with handoff_code_invalid for an invalid or expired code and rate_limited for an address whose invalid or expired codes number more than 20 in 10 minutes (429 with Retry-After until the window passes; a code that resolves never counts); without code, the status of the setup the owning browser-link cookie holds, as GET /screen/browser-links answers it. No provisioning URL or token is returned.
       security:
         - browserLinkCookie: []
         - {}
       responses:
+        '302':
+          description: To the website's browser setup page or its Markdown twin, with the code.
+          headers:
+            Location: {required: true, schema: {type: string}}
+            Vary: {schema: {type: string, enum: [Accept]}}
         '200':
-          description: Safe noindex setup HTML.
+          description: The JSON status of a code, or of this browser's setup.
           headers:
             Cache-Control:
               schema:
@@ -18236,24 +18185,23 @@ paths:
                 enum:
                   - noindex, nofollow
           content:
-            text/html:
+            application/json:
               schema:
-                type: string
+                type: object
+                required: [code, display_code, status, expires_at]
+                properties:
+                  code: {type: string}
+                  display_code: {type: string}
+                  status: {type: string, enum: [waiting, claimed]}
+                  expires_at: {type: string, format: date-time}
         '401':
+          $ref: '#/components/responses/Problem'
+        '404':
           $ref: '#/components/responses/Problem'
         '410':
           $ref: '#/components/responses/Problem'
         '429':
-          description: Too many invalid or expired setup codes from this address. Noindex HTML, or Markdown by the same selection as 200.
-          headers:
-            Retry-After: {required: true, schema: {type: integer, minimum: 1}}
-          content:
-            text/html:
-              schema:
-                type: string
-            text/markdown:
-              schema:
-                type: string
+          $ref: '#/components/responses/RateLimitedProblem'
         default:
           $ref: '#/components/responses/Problem'
   /screen/native/pairing-sessions:
@@ -21053,7 +21001,7 @@ paths:
     post:
       operationId: receiveDashboardSSOOIDCCallback
       description: >-
-        The OIDC redirect URI of one connection. The identity provider posts here from another site (response_mode form_post), so no dashboard cookie arrives. The route signs nobody in: it answers a page that posts the same members and the connection id to /api/sso/finish from the dashboard origin, where the transaction cookie arrives. An answer finishes only a sign-in this connection started; any other ends at /dashboard/#sso_error=bad_state. When the provider's discovery document sets authorization_response_iss_parameter_supported, an answer without iss (RFC 9207) ends at /dashboard/#sso_error=verification_failed. The page runs one inline script protected by a nonce and carries a noscript button; its Content-Security-Policy is strict, Cache-Control is no-store and Referrer-Policy is no-referrer. An id no connection holds is not_found.
+        The OIDC redirect URI of one connection. The identity provider posts here from another site (response_mode form_post), so no dashboard cookie arrives. The route signs nobody in: it keeps the answer on the sign-in it answers under a one-time code and redirects to the dashboard's finish page, whose JSON post to /api/sso/finish carries the code from the dashboard origin, where the transaction cookie arrives. An answer finishes only a sign-in this connection started; any other ends at /dashboard/#sso_error=bad_state. When the provider's discovery document sets authorization_response_iss_parameter_supported, an answer without iss (RFC 9207) ends at /dashboard/#sso_error=verification_failed. Cache-Control is no-store and Referrer-Policy is no-referrer. An id no connection holds is not_found.
       security: []
       requestBody:
         required: true
@@ -21069,9 +21017,14 @@ paths:
                 error_description: {type: string, maxLength: 2048}
                 iss: {type: string, maxLength: 2048}
       responses:
-        '200':
-          description: The page that posts the provider's answer to /api/sso/finish.
+        '303':
+          description: >-
+            To /dashboard/sso/finish#code=CODE, the one-time code of the answer kept on the sign-in it answers (no more than that sign-in's own ten minutes), or to /dashboard/#sso_error=CODE (bad_state, expired) when the state names no live sign-in, which also expires the transaction cookie. No session is set.
           headers:
+            Location:
+              required: true
+              schema:
+                type: string
             Cache-Control:
               schema:
                 type: string
@@ -21082,13 +21035,6 @@ paths:
                 type: string
                 enum:
                   - no-referrer
-            Content-Security-Policy:
-              schema:
-                type: string
-          content:
-            text/html:
-              schema:
-                type: string
         '400':
           $ref: '#/components/responses/Problem'
         '404':
@@ -21151,9 +21097,14 @@ paths:
                 SAMLResponse: {type: string, maxLength: 1048576}
                 RelayState: {type: string, maxLength: 512}
       responses:
-        '200':
-          description: The page that posts the provider's answer to /api/sso/finish.
+        '303':
+          description: >-
+            To /dashboard/sso/finish#code=CODE, the one-time code of the answer kept on the sign-in it answers (no more than that sign-in's own ten minutes), or to /dashboard/#sso_error=CODE (bad_state, expired) when the state names no live sign-in, which also expires the transaction cookie. No session is set.
           headers:
+            Location:
+              required: true
+              schema:
+                type: string
             Cache-Control:
               schema:
                 type: string
@@ -21164,13 +21115,6 @@ paths:
                 type: string
                 enum:
                   - no-referrer
-            Content-Security-Policy:
-              schema:
-                type: string
-          content:
-            text/html:
-              schema:
-                type: string
         '400':
           $ref: '#/components/responses/Problem'
         '404':
@@ -21202,7 +21146,32 @@ paths:
                 error_description: {type: string, maxLength: 2048}
                 iss: {type: string, maxLength: 2048}
                 SAMLResponse: {type: string, maxLength: 1048576}
+          application/json:
+            schema:
+              type: object
+              description: >-
+                The dashboard's finish page (/dashboard/sso/finish) posts the one-time code the provider's callback gave it in the fragment of its redirect. The code names the answer the callback held on the sign-in it answered, and the finish takes both once, with this browser's __Host-screenrig-sso cookie. Everything else of the form's description holds; the answer is JSON in place of the 303.
+              required: [finish_code]
+              additionalProperties: false
+              properties:
+                finish_code: {type: string, maxLength: 256}
       responses:
+        '200':
+          description: >-
+            The JSON request's answer, with the same cookies the 303 sets: where the page navigates, which is return_to or /dashboard/, or /dashboard/#sso_error=<code> when the sign-in did not complete.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - no-store
+            Set-Cookie:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SSOFinishAnswer'
         '303':
           description: To return_to or /dashboard/ with the session cookie set, or to /dashboard/#sso_error=<code> when the sign-in did not complete.
           headers:
@@ -23298,14 +23267,34 @@ paths:
           $ref: '#/components/responses/Problem'
     delete:
       operationId: dashboardOrganizationsRemoveMember
-      description: A designated admin removes a home member from the organization. In one transaction the person's home organization is cleared and their memberships in all of the organization's live projects end, each as removing them from that project would (outstanding email invitations to it are revoked and their sessions stop resolving it); memberships in other organizations' projects are untouched, and no other organization changes. The change is recorded in the organization audit. A person an identity provider manages (single sign-on or SCIM) is managed_member; a designated admin is organization_admin_member (remove the admin seat first with PUT /api/organizations/{org_id}/admins); a person who owns any live project of the organization is member_owns_projects and the detail lists the project names (transfer those projects first, nothing is removed); a person who is not a home member of the organization, including one already removed, is not_found. People only; agents and bearer credentials have no admin route.
+      description: A designated admin removes a home member from the organization. In one transaction the person's home organization is cleared and their hand-granted memberships in its live projects end. Outstanding email invitations to those projects are revoked and their sessions stop resolving them. The person keeps their account, SCIM-granted memberships and memberships in other organizations' projects. The change is recorded in the organization audit. A person an identity provider manages (single sign-on or SCIM) is managed_member; a designated admin is organization_admin_member (remove the admin seat first with PUT /api/organizations/{org_id}/admins); a person who owns any live project of the organization is member_owns_projects and the detail lists the project names (transfer those projects first, nothing is removed); a person who is not a home member of the organization, including one already removed, is not_found. Requires fresh proof of kind organization_member_change for the member's user id. People only; agents and bearer credentials have no admin route.
       security:
         - dashboardSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DashboardProofRequest'
       responses:
         '204':
           description: The person is no longer a member of the organization.
+          headers:
+            RateLimit-Policy:
+              $ref: '#/components/headers/RateLimitPolicy'
+            RateLimit:
+              $ref: '#/components/headers/RateLimit'
+        '429':
+          $ref: '#/components/responses/RateLimitedProblem'
         default:
           $ref: '#/components/responses/Problem'
+      x-rate-limit-policies:
+        - name: organization-member-change
+          quota: 60
+          windowSeconds: 3600
+      x-rate-limit-admitted-response-headers:
+        - RateLimit-Policy
+        - RateLimit
   /api/organizations/{org_id}/members/{user_id}/removal:
     servers:
       - url: https://screenrig.ai
@@ -28375,60 +28364,6 @@ paths:
                 $ref: '#/components/schemas/MediaTagList'
         default:
           $ref: '#/components/responses/Problem'
-  /api/projects/{project_id}/media/generations:
-    parameters:
-      - name: project_id
-        in: path
-        required: true
-        schema:
-          type: string
-    post:
-      x-screenrig-access: costly
-      operationId: createMediaGenerationInProject
-      description: 'screenRIG does not generate images. This route answers 404 feature_unavailable to a project bearer and to a dashboard session, with the detail "screenRIG does not generate images." and the hint "Make or find the image yourself and upload it (screenrig media upload FILE)."'
-      x-rate-limit-policies:
-        - name: media-generate-admission
-          quota: 6
-          windowSeconds: 60
-      x-rate-limit-admitted-response-headers:
-        - RateLimit-Policy
-        - RateLimit
-      security:
-        - projectBearer: []
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-        - $ref: '#/components/parameters/PreferRespondAsync'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/MediaGenerationRequest'
-      responses:
-        '202':
-          description: Never returned; the route answers 404 feature_unavailable.
-          headers:
-            Preference-Applied:
-              schema:
-                type: string
-                enum:
-                  - respond-async
-            RateLimit-Policy:
-              $ref: '#/components/headers/RateLimitPolicy'
-            RateLimit:
-              $ref: '#/components/headers/RateLimit'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Operation'
-        '402':
-          $ref: '#/components/responses/Problem'
-        '404':
-          $ref: '#/components/responses/Problem'
-        '500':
-          $ref: '#/components/responses/Problem'
-        default:
-          $ref: '#/components/responses/Problem'
   /api/projects/{project_id}/media-folders:
     parameters:
       - name: project_id
@@ -28759,7 +28694,7 @@ paths:
       x-screenrig-access: write
       operationId: createServiceClientInProject
       description: >-
-        Creates a service client owned by the project with a name, capabilities (omitted means all six; each must be one the manager holds, else 403), access (read, the default, or manage), and a public JWK key (OKP Ed25519 or EC P-256; an RSA key is refused) and/or secret true. The secret is returned once, here only. The organization's plan sets its live clients (API keys) across its projects: none on Standard (402 feature_not_in_plan), 1 on Plus, 10 on Premium and Education, no plan cap on Enterprise within a ceiling of 200 (409 service_client_limit_reached past either). Agents need identity scope, live identity Manage, their own Manage grant with the project capability on the project, and a live organization admin role; a person uses the dashboard session with project_id and a fresh proof (kind service_client_change, subject the client id, or the project id when creating) in the body. A service token is refused 403. A member limited to screens does not connect agents, issue credentials or manage the project's people: outside_screen_scope (ask the project owner).
+        Creates a service client owned by the project with a name, capabilities (omitted means all six; each must be one the manager holds, else 403), access (read, the default, or manage), and a public JWK key (EC P-384 (recommended), ML-DSA (AKP), OKP Ed25519 or EC P-256; an RSA key is refused) and/or secret true. The secret is returned once, here only. The organization's plan sets its live clients (API keys) across its projects: none on Standard (402 feature_not_in_plan), 1 on Plus, 10 on Premium and Education, no plan cap on Enterprise within a ceiling of 200 (409 service_client_limit_reached past either). Agents need identity scope, live identity Manage, their own Manage grant with the project capability on the project, and a live organization admin role; a person uses the dashboard session with project_id and a fresh proof (kind service_client_change, subject the client id, or the project id when creating) in the body. A service token is refused 403. A member limited to screens does not connect agents, issue credentials or manage the project's people: outside_screen_scope (ask the project owner).
       security:
         - agentIdentityBearer: []
       requestBody:
@@ -29110,7 +29045,7 @@ paths:
     get:
       x-screenrig-access: read
       operationId: listAlertsInProject
-      description: 'Lists the project''s screen alerts: one per screen and condition while it lasts (open), and those that ended within the plan''s event retention (resolved). An alert opens when its condition''s event arrives (screen.offline, a display_disconnected, temperature_high or on_battery health change, screen.storage_shortfall, a stuck screen.manifest_upgrade, an error-level screen.status_changed, a stalled, blank or frozen screen.glass_changed) and resolves on the clearing event; crashing is a notice, not an alert. counts.attention counts open alerts that are not acknowledged, snoozed or muted, the number the dashboard shows. A screen restarting for a reboot the backend sent opens no screen_offline or display_disconnected alert until the reboot is done or ten minutes after it was sent; a condition that still holds then opens its alert at that moment. Open alerts come first, newest first; pass next_cursor back as before for the next page. The list is in every plan; a file (format csv, xlsx or pdf) is log exports, part of the Premium plan (log_exports) (feature_not_in_plan, 402, otherwise).'
+      description: 'Lists the project''s screen alerts: one per screen and condition while it lasts (open), and those that ended within the plan''s event retention (resolved). An alert opens when its condition''s event arrives (screen.offline, a display_disconnected, not_in_front, temperature_high or on_battery health change, screen.storage_shortfall, a stuck screen.manifest_upgrade, an error-level screen.status_changed, a stalled, blank or frozen screen.glass_changed) and resolves on the clearing event; crashing is a notice, not an alert. counts.attention counts open alerts that are not acknowledged, snoozed or muted, the number the dashboard shows. A screen restarting for a reboot the backend sent opens no screen_offline or display_disconnected alert until the reboot is done or ten minutes after it was sent; a condition that still holds then opens its alert at that moment. Open alerts come first, newest first; pass next_cursor back as before for the next page. The list is in every plan; a file (format csv, xlsx or pdf) is log exports, part of the Premium plan (log_exports) (feature_not_in_plan, 402, otherwise).'
       security:
         - projectBearer: []
       parameters:
@@ -32694,6 +32629,29 @@ components:
         return_to: {type: string, minLength: 1, maxLength: 512, pattern: "^/dashboard/", description: "A path under /dashboard/ the sign-in lands on. Absent lands on /dashboard/; any other value is invalid_request."}
         invitation_token: {type: string, pattern: "^(srin_)?[A-Za-z0-9_-]{43}$", writeOnly: true, description: "An invitation the sign-in accepts for the person once they are signed in."}
         prompt: {type: string, enum: [none, login], description: "none asks the provider for a silent sign-in and passes no login hint, so email only selects the domain; login makes it authenticate the person again."}
+    SSOFinishAnswer:
+      type: object
+      additionalProperties: false
+      required: [location]
+      properties:
+        location: {type: string, description: "Where the finish page navigates: return_to, /dashboard/, or /dashboard/#sso_error=<code>."}
+    DropboxConsentReview:
+      type: object
+      additionalProperties: false
+      required: [account_name, project_name, project_id, confirmation]
+      properties:
+        account_name: {type: string}
+        project_name: {type: string}
+        project_id: {type: string}
+        confirmation: {type: string, description: Opaque proof the submit sends back.}
+    DropboxConsentDecision:
+      type: object
+      additionalProperties: false
+      required: [result, account_name, project_name]
+      properties:
+        result: {type: string, enum: [connected, canceled]}
+        account_name: {type: string}
+        project_name: {type: string}
     SSOStart:
       type: object
       additionalProperties: false
@@ -35128,7 +35086,7 @@ components:
       required: [kid, alg, thumbprint, jwk, added_at]
       properties:
         kid: {type: string}
-        alg: {type: string, enum: [EdDSA, ES256, RS256]}
+        alg: {type: string, enum: [EdDSA, ES256, ES384, ML-DSA-44, ML-DSA-65, ML-DSA-87, RS256]}
         thumbprint: {type: string, description: "RFC 7638 SHA-256 thumbprint, base64url."}
         jwk: {type: object, additionalProperties: true, description: "The public JWK."}
         added_at: {type: string, format: date-time}
@@ -35190,7 +35148,7 @@ components:
         name: {type: string, minLength: 1, maxLength: 80}
         capabilities: {type: array, items: {$ref: "#/components/schemas/AgentCapability"}, minItems: 1, uniqueItems: true}
         access: {type: string, enum: [read, propose, manage], description: "Manage needs a person who can approve reviews (403 approver_required)."}
-        key: {type: object, additionalProperties: true, description: "A public JWK: OKP Ed25519 or EC P-256. An RSA key is refused."}
+        key: {type: object, additionalProperties: true, description: "A public JWK: EC P-384 (recommended), ML-DSA (AKP), OKP Ed25519 or EC P-256. An RSA key is refused."}
         secret: {type: boolean, description: "Generate a secret (creation only)."}
         upload_scope: {$ref: "#/components/schemas/UploadScope", description: "Creation makes an uploader client: capabilities default to, and must be a subset of, content and playlists, and access defaults to propose. A later change replaces the scope of a client that has one, and applies to its next request; a client without a scope cannot get one, and a scope cannot be removed (invalid_request: create a new client)."}
     OAuthError:
@@ -37124,7 +37082,7 @@ components:
         arrangement: {type: string, enum: [row, column, grid], default: row}
         columns: {type: integer, minimum: 2, maximum: 6, description: "Outputs per row of a grid. Required for arrangement grid and not allowed otherwise; the outputs divide into at least 2 rows. Echoed for a grid only."}
         rotation: {type: integer, enum: [0, 90, 180, 270], default: 0, description: "Clockwise degrees applied to every output; 90 and 270 mean portrait panels."}
-    ScreenPatch: {type: object, additionalProperties: false, minProperties: 1, properties: {name: {type: string, minLength: 1, maxLength: 120}, playlist_id: {anyOf: [{type: string, minLength: 1}, {type: "null"}], description: "The screen default: a playlist id assigns it; null clears it; omission preserves it. Takeovers, campaigns, schedules and inherited folder defaults retain precedence. Without effective content the paired Player shows its idle display."}, timezone: {anyOf: [{type: string, minLength: 1, maxLength: 64}, {type: "null"}], description: "The screen's time zone override, an IANA identifier such as America/Los_Angeles; null clears it, so the screen follows its device's zone again. Every screen has an effective_timezone: this override, else the zone the Player reports from its operating system, else UTC. Every civil rule of the screen (page visibility and ad slots, playlist schedules, campaigns, display and reboot schedules, the manifest timezone and {screen.timezone}) is read in it. A change that moves the effective zone remints the manifest revision."}, wall: {anyOf: [{$ref: "#/components/schemas/ScreenWallWrite"}, {type: "null"}], description: "The screen's video wall; null clears it. Setting one needs a Player that declared the display.wall host capability, else 409 wall_unsupported. Changing it remints the manifest revision."}, tags: {$ref: "#/components/schemas/ScreenTags"}, fields: {anyOf: [{type: object, propertyNames: {pattern: "^[a-z0-9_]{1,32}$"}, additionalProperties: {anyOf: [{type: string, minLength: 1, maxLength: 200}, {type: "null"}]}}, {type: "null"}], description: "Merges into the screen's own values, such as a store number or a region: a string sets a field, null removes it, and a null fields clears every field. Names are 1 to 32 lower case letters, digits or underscores; values 1 to 200 characters after trimming; a screen carries at most 32 fields. Changing the fields remints the manifest revision of a screen that shows a playlist. Card placements read them through {screen.field.NAME} tokens."}, location: {anyOf: [{$ref: "#/components/schemas/ScreenLocation"}, {type: "null"}], description: "Where the screen is; null clears it. Changing it remints the manifest revision of a screen that shows a playlist. Card placements read it through the {screen.location} token."}, log_level: {anyOf: [{type: string, enum: [debug, info, warn, error]}, {type: "null"}], description: "The lowest log level the screen's Player generates: it writes no log line below it, and error lines are always generated; null clears it (the Player's default). Changing it remints the manifest revision, which carries it as verbosity.logLevel."}, toast_level: {anyOf: [{type: string, enum: [info, alert, error]}, {type: "null"}], description: "The lowest toast level the screen's Player shows: it shows no toast below it, and error toasts are always shown; null clears it (every toast shows). Changing it remints the manifest revision, which carries it as verbosity.toastLevel."}, display: {anyOf: [{$ref: "#/components/schemas/ScreenDisplayPatch"}, {type: "null"}], description: "The display's settings (display.idle, display.brightness, display.output, display.cec). A member you send replaces it, null clears it, a member you leave out stays; a null display clears all four. display.output other than auto needs a Player that declared display_output.mode and display.cec with take_input true one that declared display_power.cec_active_source, else 409 display_output_unsupported or display_cec_unsupported. Changing any remints the manifest revision of a screen that shows a playlist, and the manifest carries them in the root display member. On a protected screen it is protected_target."}, kiosk: {anyOf: [{$ref: "#/components/schemas/ScreenKioskPatch"}, {type: "null"}], description: "The kiosk lock (kiosk.lock). lock true pins the Player to the screen; false or null releases it. Changing it remints the manifest revision of a screen that shows a playlist, and the manifest carries it as the root member kiosk."}}}
+    ScreenPatch: {type: object, additionalProperties: false, minProperties: 1, properties: {name: {type: string, minLength: 1, maxLength: 120}, playlist_id: {anyOf: [{type: string, minLength: 1}, {type: "null"}], description: "The screen default: a playlist id assigns it; null clears it; omission preserves it. Takeovers, campaigns, schedules and inherited folder defaults retain precedence. Without effective content the paired Player shows its idle display."}, timezone: {anyOf: [{type: string, minLength: 1, maxLength: 64}, {type: "null"}], description: "The screen's time zone override, an IANA identifier such as America/Los_Angeles; null clears it, so the screen follows its device's zone again. Every screen has an effective_timezone: this override, else the zone the Player reports from its operating system, else UTC. Every civil rule of the screen (page visibility and ad slots, playlist schedules, campaigns, display and reboot schedules, the manifest timezone and {screen.timezone}) is read in it. A change that moves the effective zone remints the manifest revision."}, wall: {anyOf: [{$ref: "#/components/schemas/ScreenWallWrite"}, {type: "null"}], description: "The screen's video wall; null clears it. Setting one needs a Player that declared the display.wall host capability, else 409 wall_unsupported. Changing it remints the manifest revision."}, tags: {$ref: "#/components/schemas/ScreenTags"}, fields: {anyOf: [{type: object, propertyNames: {pattern: "^[a-z0-9_]{1,32}$"}, additionalProperties: {anyOf: [{type: string, minLength: 1, maxLength: 200}, {type: "null"}]}}, {type: "null"}], description: "Merges into the screen's own values, such as a store number or a region: a string sets a field, null removes it, and a null fields clears every field. Names are 1 to 32 lower case letters, digits or underscores; values 1 to 200 characters after trimming; a screen carries at most 32 fields. Changing the fields remints the manifest revision of a screen that shows a playlist. Card placements read them through {screen.field.NAME} tokens."}, location: {anyOf: [{$ref: "#/components/schemas/ScreenLocation"}, {type: "null"}], description: "Where the screen is; null clears it. Changing it remints the manifest revision of a screen that shows a playlist. Card placements read it through the {screen.location} token."}, log_level: {anyOf: [{type: string, enum: [debug, info, warn, error]}, {type: "null"}], description: "The lowest log level the screen's Player generates: it writes no log line below it, and error lines are always generated; null clears it (debug, the default). Changing it remints the manifest revision, which carries it as verbosity.logLevel."}, toast_level: {anyOf: [{type: string, enum: [info, alert, error]}, {type: "null"}], description: "The lowest toast level the screen's Player shows: it shows no toast below it, and error toasts are always shown; null clears it (alert, the default; info shows every toast). Changing it remints the manifest revision, which carries it as verbosity.toastLevel."}, display: {anyOf: [{$ref: "#/components/schemas/ScreenDisplayPatch"}, {type: "null"}], description: "The display's settings (display.idle, display.brightness, display.output, display.cec). A member you send replaces it, null clears it, a member you leave out stays; a null display clears all four. display.output other than auto needs a Player that declared display_output.mode and display.cec with take_input true one that declared display_power.cec_active_source, else 409 display_output_unsupported or display_cec_unsupported. Changing any remints the manifest revision of a screen that shows a playlist, and the manifest carries them in the root display member. On a protected screen it is protected_target."}, kiosk: {anyOf: [{$ref: "#/components/schemas/ScreenKioskPatch"}, {type: "null"}], description: "The kiosk lock (kiosk.lock). lock true pins the Player to the screen; false or null releases it. Changing it remints the manifest revision of a screen that shows a playlist, and the manifest carries it as the root member kiosk."}}}
     ScreenDisplayIdle:
       type: object
       additionalProperties: false
@@ -37304,8 +37262,8 @@ components:
       description: >-
         A change of a screen's log level and toast level (patchScreenVerbosity). The body names at least one of the two members and no other.
       properties:
-        log_level: {anyOf: [{type: string, enum: [debug, info, warn, error]}, {type: "null"}], description: "The lowest log level the screen's Player generates; error lines are always generated. null clears it (the Player's default). Changing it remints the manifest revision."}
-        toast_level: {anyOf: [{type: string, enum: [info, alert, error]}, {type: "null"}], description: "The lowest toast level the screen's Player shows; error toasts are always shown. null clears it (every toast shows). Changing it remints the manifest revision."}
+        log_level: {anyOf: [{type: string, enum: [debug, info, warn, error]}, {type: "null"}], description: "The lowest log level the screen's Player generates; error lines are always generated. null clears it (debug, the default). Changing it remints the manifest revision."}
+        toast_level: {anyOf: [{type: string, enum: [info, alert, error]}, {type: "null"}], description: "The lowest toast level the screen's Player shows; error toasts are always shown. null clears it (alert, the default; info shows every toast). Changing it remints the manifest revision."}
     ScreenDeviceSettingsPatch:
       type: object
       additionalProperties: false
@@ -38055,8 +38013,8 @@ components:
         fields: {type: object, maxProperties: 32, propertyNames: {pattern: "^[a-z0-9_]{1,32}$"}, additionalProperties: {type: string, minLength: 1, maxLength: 200}, description: "The project's own values for this screen, such as a store number or a region. Absent when none are set. Set by ScreenPatch; changing them remints the manifest revision of a screen that shows a playlist. Card placements read them through {screen.field.NAME} tokens. Never authorization."}
         location: {$ref: "#/components/schemas/ScreenLocation", description: "Where the screen is. Absent when unset. Set by ScreenPatch; changing it remints the manifest revision of a screen that shows a playlist. Card placements read it through the {screen.location} token. Never authorization."}
         position: {$ref: "#/components/schemas/ScreenPosition", description: "Where a person placed the screen on the project's custom map. Absent when unplaced. Set by patchScreenPosition; it changes no manifest."}
-        log_level: {type: string, enum: [debug, info, warn, error], description: "The lowest log level the screen's Player generates; error lines are always generated. Absent when unset. Set by ScreenPatch; changing it remints the manifest revision."}
-        toast_level: {type: string, enum: [info, alert, error], description: "The lowest toast level the screen's Player shows; error toasts are always shown. Absent when unset. Set by ScreenPatch; changing it remints the manifest revision."}
+        log_level: {type: string, enum: [debug, info, warn, error], description: "The lowest log level the screen's Player generates; error lines are always generated. Absent when unset, and the Player then generates every level. Set by ScreenPatch; changing it remints the manifest revision."}
+        toast_level: {type: string, enum: [info, alert, error], description: "The lowest toast level the screen's Player shows; error toasts are always shown. Absent when unset, and the Player then shows alert and error toasts. Set by ScreenPatch; changing it remints the manifest revision."}
         overlay_strips: {type: array, maxItems: 2, items: {type: object, additionalProperties: false, required: [trigger_id, edge], properties: {trigger_id: {type: string}, edge: {type: string, enum: [top, bottom]}}}, description: "The bars overlay triggers hold on the screen, at most one per edge: the trigger and the edge. Absent when none. An overlay trigger sets and removes them; a change remints the manifest revision of a screen that shows a playlist. Never authorization."}
         fleet_link_id: {type: string, description: "The fleet link that created this screen. Read-only; it stays after the link is deleted."}
         link: {$ref: "#/components/schemas/ScreenLinkSummary"}
@@ -39906,36 +39864,6 @@ components:
     RuntimeKVEntry: {type: object, additionalProperties: true, required: [application_id, key, value_base64, content_type, bytes, sha256, revision], properties: {application_id: {type: string}, key: {type: string}, value_base64: {type: string, contentEncoding: base64}, content_type: {type: string}, bytes: {type: integer}, sha256: {type: string, pattern: "^[a-f0-9]{64}$"}, revision: {type: integer}}}
     RuntimeKVSummary: {type: object, additionalProperties: true, required: [application_id, key, content_type, bytes, sha256, revision], properties: {application_id: {type: string}, key: {type: string}, content_type: {type: string}, bytes: {type: integer}, sha256: {type: string, pattern: "^[a-f0-9]{64}$"}, revision: {type: integer}, created_at: {type: string}, updated_at: {type: string}}}
     RuntimeKVList: {type: object, additionalProperties: true, required: [items], properties: {items: {type: array, maxItems: 200, items: {$ref: "#/components/schemas/RuntimeKVSummary"}}}}
-    MediaGenerationRequest:
-      type: object
-      additionalProperties: false
-      required: [prompt]
-      description: >-
-        Requests one still image. The prompt is customer bytes and is never returned, logged, or published on project SSE. aspect_ratio defaults to 16:9. quality is low, medium, or high and defaults to medium. tag is stored on the ready media object like an upload tag. Optional references are inline base64 or a project media_id; HTTP URLs are rejected. The summed size of all references of one request, inline and media_id alike, must not exceed 25165824 bytes (24 MiB); a request over the bound is refused. The route that takes it answers 404 feature_unavailable: screenRIG does not generate images.
-      properties:
-        context: {type: string, maxLength: 8192, description: "Optional: the generated media item's context, written with it when the generation finishes (at most 8 KiB). An uploader sends none."}
-        prompt: {type: string, minLength: 1, maxLength: 4000}
-        aspect_ratio: {type: string, enum: ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"], default: "16:9"}
-        quality: {type: string, enum: [low, medium, high], default: medium}
-        tag: {type: string, pattern: "^[A-Za-z0-9]{1,32}$"}
-        references: {type: array, maxItems: 16, items: {$ref: "#/components/schemas/MediaGenerationReference"}}
-    MediaGenerationReference:
-      type: object
-      additionalProperties: false
-      description: Exactly one of media_id or b64. HTTP URLs are rejected.
-      properties:
-        media_id: {type: string}
-        b64: {type: string}
-    MediaGenerationUsage:
-      type: object
-      additionalProperties: false
-      required: [quality, credits, usd]
-      description: >-
-        The usage in the result of a stored media.generate Operation. screenRIG does not generate images, so no new Operation carries it.
-      properties:
-        quality: {type: string, enum: [low, medium, high]}
-        credits: {type: integer, minimum: 1}
-        usd: {type: string}
     MediaUploadDeclaration: {type: object, additionalProperties: false, required: [filename, content_type, bytes, sha256], description: "Declares one upload. The bytes maximum is a plan-independent transport ceiling, not an achievable size. An image content type is bounded further at 20971520 bytes, 20 MiB, and a larger image declaration is rejected with invalid_request before any byte is transferred. That image bound is a byte-only gate: declaration never decodes the image to enforce it, and it applies to animated GIF and animated WebP exactly as it applies to a still. The default plan has no product storage cap. A custom storage ceiling, when present, is checked first and a declaration it cannot hold is rejected with quota_exceeded before any byte is transferred. Declare and commit are refused with 413 quota_exceeded when the bytes its payer stores, with this upload, pass the payer's plan storage (1 GB on Standard, 100 GB on Plus, 1,000 GB on Education and Premium, 10,000 GB on Enterprise, Staff and Promo); stored content is never touched, and bandwidth and storage are never charged. An audio/mpeg (MP3) declaration is bounded at 178257920 bytes, 170 MiB, and a larger one is rejected the same way; read media_audio_bytes to preflight it. A video/mp4 or video/webm declaration is bounded by the project's plan, 500000000 bytes, 500 MB, on Standard and 1000000000 bytes, 1 GB, on every other plan, and a larger one is rejected the same way, naming the limit that applies; read media_video_bytes from GET /api/project/capabilities or GET /api/media-folders/{id}?include=upload_limits to preflight it. A plan change affects only later declarations: stored videos keep playing. Read media_image_bytes from the capabilities document to preflight the image bound, and project_content_bytes there, or content_limit_bytes on the project, to know any custom storage ceiling. An optional tag is stored on the ready media object and is not redeclared at commit. An optional source_filename records the caller's original file name when the client transcoded the bytes before upload; the ready object's filename is then derived from it so distinct sources never collide (photo.png uploaded as photo.webp is stored as photo.png.webp, photo.jpg as photo.jpg.webp, and a source photo.webp stays photo.webp).", properties: {context: {type: string, maxLength: 8192, description: "The new object's context: markdown saying what it is for, where it is used and how it stays current (at most 8 KiB). An MCP tool call without one is context_required; another agent's create without one is answered with a context_missing warning. An uploader's context is left out, answered with a context_not_stored warning."}, filename: {type: string, minLength: 1, maxLength: 255, description: "Name of the bytes being uploaded, as they will be sent: a bare file name of at most 255 UTF-8 bytes, without a directory, backslash or control characters."}, source_filename: {type: string, minLength: 1, maxLength: 255, description: "Caller's original file name before any client-side transcode. Bare file name only, at most 255 UTF-8 bytes. Stored verbatim on the ready media as source_filename and used to derive filename."}, content_type: {type: string, enum: [image/png, image/jpeg, image/webp, image/gif, video/mp4, video/webm, audio/mpeg]}, bytes: {type: integer, minimum: 1, maximum: 1073741824}, sha256: {type: string, pattern: "^[a-f0-9]{64}$"}, tag: {type: string, pattern: "^[A-Za-z0-9]{1,32}$"}, folder_id: {type: string, description: "The media folder the ready media lands in; omitted lands it at the library root. The folder must exist when the upload is declared (invalid_request at folder_id otherwise) and when it commits (the operation fails with invalid_request: declare it again). An uploader (docs/uploaders.md) must send one of its folders (outside_upload_scope otherwise)."}}}
     MediaFolder: {type: object, additionalProperties: false, required: [id, name, parent_id, revision, created_at, updated_at], description: "One media library folder. A playlist selector by:folder plays the ready files directly inside it, not those of its subfolders.", properties: {project_id: {type: string}, library: {type: boolean, readOnly: true, description: "true on a read-only item of the organization's Library project (PUT /api/organizations/{org_id}/library), listed with library=true or read by id: use it (page media references, by:folder selectors on its folders, screen schedules and stacks, from_template), never change it; project_id names the Library. Absent on the project's own items."}, id: {type: string}, name: {type: string, minLength: 1, maxLength: 100}, parent_id: {anyOf: [{type: string}, {type: "null"}], description: "The folder holding this one; null at the library root."}, files: {type: integer, minimum: 0, description: "Ready files directly inside this folder, not those of its subfolders. Present in the list."}, bytes: {type: integer, minimum: 0, description: "Stored bytes of the ready files directly inside this folder. Present in the list."}, kinds: {type: object, additionalProperties: false, required: [image, video, audio], description: "How many of the ready files directly inside this folder are of each primitive. Present in the list.", properties: {image: {type: integer, minimum: 0}, video: {type: integer, minimum: 0}, audio: {type: integer, minimum: 0}}}, media_video_bytes: {type: integer, enum: [500000000, 1000000000], readOnly: true, description: "The maximum size in bytes for one video upload under the project's effective limits. Included only on a folder read with include=upload_limits, for folders in the current project."}, revision: {type: integer}, created_at: {type: string, format: date-time}, updated_at: {type: string, format: date-time}}}
     MediaFolderList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 1000, items: {$ref: "#/components/schemas/MediaFolder"}}}}
@@ -40424,12 +40352,12 @@ components:
     WebhookDeliveryAttemptList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 20, items: {$ref: "#/components/schemas/WebhookDeliveryAttempt"}}}}
     NotificationCondition:
       type: string
-      enum: [screen_offline, display_disconnected, running_hot, on_battery, storage_full, content_stuck, not_playing, loop_stalled, glass_blank, glass_frozen, crashing, source_failed, source_stale, reach_dropped, group_empty, card_data_stale]
+      enum: [screen_offline, display_disconnected, not_in_front, running_hot, on_battery, storage_full, content_stuck, not_playing, loop_stalled, glass_blank, glass_frozen, crashing, source_failed, source_stale, reach_dropped, group_empty, card_data_stale]
       description: >-
-        An important screen state change. screen_offline: the Player lost its connection (screen.offline, written 60 seconds after its presence lapses); clears on screen.online. display_disconnected: the Player reports its display disconnected (screen.health_changed change display_disconnected); clears on display_reconnected. running_hot: the device reports a temperature at or above the hot threshold (temperature_high); clears on temperature_normal. on_battery: the device has a battery and its latest health report names a battery source of none, which is unplugged (screen.health_changed change on_battery); clears when a report names any other source (plugged_in). The notice says the screen runs on its battery and names no cause. storage_full: the Player's storage cannot hold its content (screen.storage_shortfall); clears on screen.storage_shortfall_cleared. content_stuck: the screen's content update is retrying, failed, blocked or partial (screen.manifest_upgrade); clears when a later state is none of those. not_playing: the Player shows an error-level status instead of its content (screen.status_changed with level error, other than storage_full); clears when its status is no longer an error. loop_stalled: the Player reports nothing wrong and its content is current, yet no media start has reached the backend for longer than the screen's loop allows (screen.glass_changed with the playback verdict stalled; Screen.glass says when it judges and what it leaves alone); clears when a media start arrives or the screen stops being judged, for instance when it goes offline. glass_blank and glass_frozen: the backend read the screen's screenshots over a run that covers its loop and every one was a flat tone (glass_blank) or the same picture (glass_frozen) (screen.glass_changed with the picture verdict blank or frozen; Screen.glass says when it judges and what it leaves alone); clears when two screenshots in a row show a moving picture or the screen stops being judged. A screen that stops being judged closes the alert, but email and chat notifications send no recovery notice for it, since nothing was seen to recover (the resolved row is skipped as no_longer_judged); a media start or two good screenshots do send one. crashing: the Player crashed or restarted its renderer repeatedly (screen.health_changed change crash_spike or renderer_restart_spike); sent at once, never held or resolved. source_failed and source_stale are about a data source, not a screen: the notice's screen member carries the source's id and name, the link is the source's page, and screen_tags never matches a source, so a notification scoped to tags does not watch them. source_failed: a refresh of the source failed (source.status_changed with state error); clears on the next refresh that works (state ok). source_stale: the source's last good refresh is older than its stale_after_seconds, the point its card data expires and pages that depend on it fall back (source.stale); clears on the next refresh that works. Neither is a screen alert. reach_dropped and group_empty are about a campaign (a shared level of the schedule stack), not a screen: the notice's screen member carries the campaign's id and name, the link is the campaign's calendar in the dashboard, and a campaign is the project's, so screen_tags and audience never limit them. reach_dropped: a recount found the campaign reaching fewer screens than when it was last published, because screens left one of its tags or folders, were archived or deleted (campaign.reach_changed with current below published); reach_drop sets how large a drop is notified; clears when it reaches as many screens again. A publish that sets a new baseline, or deleting the campaign, also clears it, which closes a pager incident and a webhook's alert but sends no recovery mail or chat notice (no_longer_judged). group_empty: a tag or folder of the campaign's audience matches no screen (campaign.group_changed with matched 0); one notice per tag or folder (audience_group); clears when it matches a screen again, or when a publish removes it from the audience (removed true), which closes a pager incident and a webhook's alert but sends no recovery mail or chat notice (no_longer_judged). A screen's own schedule entries target playlists, not screens, so only campaigns have a reach. Neither is a screen alert. card_data_stale is about a card, not a screen: the notice's screen member carries the card's id and its name (the card's type, as in "weather card"), the link is the dashboard's page editor on a page that places the card (the notification's own page when none does), and since is when its data expired. It opens when a card's data document that an agent, a job or a person wrote with an expiry (ttl_seconds or expires_at, as in card data put --ttl) reaches that expiry without another write to renew it, while a screen shows the card (card.data_expired), so the card is blank on that screen; it clears when a write to the card's data lands (card.data_renewed). A data source's documents are not announced: they expire by the source's stale period and source_stale covers them. A card no screen shows sends nothing, and neither does one that was renewed, deleted or taken off every screen before the notice is due. Deleting a card's data ends the notice without a recovery notice, as a publish ends a drop (no_longer_judged). Size ttl_seconds to the writer's schedule, so a job that stopped is noticed. Like a data source, a card has no screen tags: a notification scoped to screen_tags does not watch cards, and it is not a screen alert. Readers treat an unknown value as absent.
+        An important screen state change. screen_offline: the Player lost its connection (screen.offline, written 60 seconds after its presence lapses); clears on screen.online. display_disconnected: the Player reports its display disconnected (screen.health_changed change display_disconnected); clears on display_reconnected. not_in_front: the Player reports that another app or the lock screen has been in front of it for 10 seconds or longer while the device is awake, so it shows nothing of its content (screen.health_changed change not_in_front); clears when it reports holding the screen again (in_front). running_hot: the device reports a temperature at or above the hot threshold (temperature_high); clears on temperature_normal. on_battery: the device has a battery and its latest health report names a battery source of none, which is unplugged (screen.health_changed change on_battery); clears when a report names any other source (plugged_in). The notice says the screen runs on its battery and names no cause. storage_full: the Player's storage cannot hold its content (screen.storage_shortfall); clears on screen.storage_shortfall_cleared. content_stuck: the screen's content update is retrying, failed, blocked or partial (screen.manifest_upgrade); clears when a later state is none of those. not_playing: the Player shows an error-level status instead of its content (screen.status_changed with level error, other than storage_full); clears when its status is no longer an error. loop_stalled: the Player reports nothing wrong and its content is current, yet no media start has reached the backend for longer than the screen's loop allows (screen.glass_changed with the playback verdict stalled; Screen.glass says when it judges and what it leaves alone); clears when a media start arrives or the screen stops being judged, for instance when it goes offline. glass_blank and glass_frozen: the backend read the screen's screenshots over a run that covers its loop and every one was a flat tone (glass_blank) or the same picture (glass_frozen) (screen.glass_changed with the picture verdict blank or frozen; Screen.glass says when it judges and what it leaves alone); clears when two screenshots in a row show a moving picture or the screen stops being judged. A screen that stops being judged closes the alert, but email and chat notifications send no recovery notice for it, since nothing was seen to recover (the resolved row is skipped as no_longer_judged); a media start or two good screenshots do send one. crashing: the Player crashed or restarted its renderer repeatedly (screen.health_changed change crash_spike or renderer_restart_spike); sent at once, never held or resolved. source_failed and source_stale are about a data source, not a screen: the notice's screen member carries the source's id and name, the link is the source's page, and screen_tags never matches a source, so a notification scoped to tags does not watch them. source_failed: a refresh of the source failed (source.status_changed with state error); clears on the next refresh that works (state ok). source_stale: the source's last good refresh is older than its stale_after_seconds, the point its card data expires and pages that depend on it fall back (source.stale); clears on the next refresh that works. Neither is a screen alert. reach_dropped and group_empty are about a campaign (a shared level of the schedule stack), not a screen: the notice's screen member carries the campaign's id and name, the link is the campaign's calendar in the dashboard, and a campaign is the project's, so screen_tags and audience never limit them. reach_dropped: a recount found the campaign reaching fewer screens than when it was last published, because screens left one of its tags or folders, were archived or deleted (campaign.reach_changed with current below published); reach_drop sets how large a drop is notified; clears when it reaches as many screens again. A publish that sets a new baseline, or deleting the campaign, also clears it, which closes a pager incident and a webhook's alert but sends no recovery mail or chat notice (no_longer_judged). group_empty: a tag or folder of the campaign's audience matches no screen (campaign.group_changed with matched 0); one notice per tag or folder (audience_group); clears when it matches a screen again, or when a publish removes it from the audience (removed true), which closes a pager incident and a webhook's alert but sends no recovery mail or chat notice (no_longer_judged). A screen's own schedule entries target playlists, not screens, so only campaigns have a reach. Neither is a screen alert. card_data_stale is about a card, not a screen: the notice's screen member carries the card's id and its name (the card's type, as in "weather card"), the link is the dashboard's page editor on a page that places the card (the notification's own page when none does), and since is when its data expired. It opens when a card's data document that an agent, a job or a person wrote with an expiry (ttl_seconds or expires_at, as in card data put --ttl) reaches that expiry without another write to renew it, while a screen shows the card (card.data_expired), so the card is blank on that screen; it clears when a write to the card's data lands (card.data_renewed). A data source's documents are not announced: they expire by the source's stale period and source_stale covers them. A card no screen shows sends nothing, and neither does one that was renewed, deleted or taken off every screen before the notice is due. Deleting a card's data ends the notice without a recovery notice, as a publish ends a drop (no_longer_judged). Size ttl_seconds to the writer's schedule, so a job that stopped is noticed. Like a data source, a card has no screen tags: a notification scoped to screen_tags does not watch cards, and it is not a screen alert. Readers treat an unknown value as absent.
     NotificationConditions:
       type: array
-      maxItems: 16
+      maxItems: 17
       uniqueItems: true
       items: {$ref: "#/components/schemas/NotificationCondition"}
     NotificationRecipients:
@@ -40460,6 +40388,7 @@ components:
       properties:
         screen_offline: {$ref: "#/components/schemas/NotificationSeverity"}
         display_disconnected: {$ref: "#/components/schemas/NotificationSeverity"}
+        not_in_front: {$ref: "#/components/schemas/NotificationSeverity"}
         running_hot: {$ref: "#/components/schemas/NotificationSeverity"}
         on_battery: {$ref: "#/components/schemas/NotificationSeverity"}
         storage_full: {$ref: "#/components/schemas/NotificationSeverity"}
@@ -43574,6 +43503,7 @@ components:
           properties:
             connected: {type: boolean, description: Whether a display is attached (HDMI hot-plug or equivalent).}
             power: {type: string, enum: [on, off, standby, unknown], description: "Display power as the Player can observe it (CEC, DDC/CI, backlight). A value this backend does not know reads as unknown."}
+            in_front: {type: boolean, description: "Whether the Player holds the screen: false once another app or the lock screen has been in front of it for 10 seconds or longer while the device is awake, true again when it is back. Send it only where the platform can tell (an Android activity, a Windows window); a change is reported at once, like a display change."}
         volume:
           type: object
           additionalProperties: true
@@ -43655,7 +43585,7 @@ components:
       additionalProperties: false
       required: [reported_at, stale]
       description: >-
-        The latest device health report (PUT /screen/health), sanitized, with server reported_at. A member the Player did not send is absent. stale is true when reported_at is more than 35 minutes old; stale health is still shown, never deleted; archive and screen recovery clear it. Transitions append the project-only screen.health_changed with details.changes, a list of {change, ...}: display_disconnected, display_reconnected, display_power (from, to), temperature_high (at or above 80 °C), temperature_normal (below 75 °C again), on_battery (battery.source became none; level_percent when reported) and plugged_in (any other source again; source), crash_spike and renderer_restart_spike (the 24-hour count rose by 3 or more since the last spike event; crashes_24h or renderer_restarts_24h and previous). battery is present only when the device reports one; the backend reads nothing from it but battery.source for the on_battery condition and infers no cause. power is present only when the board reports its power supply; the backend infers nothing from it. Read-only; never authorization.
+        The latest device health report (PUT /screen/health), sanitized, with server reported_at. A member the Player did not send is absent. stale is true when reported_at is more than 35 minutes old; stale health is still shown, never deleted; archive and screen recovery clear it. Transitions append the project-only screen.health_changed with details.changes, a list of {change, ...}: display_disconnected, display_reconnected, display_power (from, to), not_in_front (display.in_front became false), in_front (true again), temperature_high (at or above 80 °C), temperature_normal (below 75 °C again), on_battery (battery.source became none; level_percent when reported) and plugged_in (any other source again; source), crash_spike and renderer_restart_spike (the 24-hour count rose by 3 or more since the last spike event; crashes_24h or renderer_restarts_24h and previous). battery is present only when the device reports one; the backend reads nothing from it but battery.source for the on_battery condition and infers no cause. power is present only when the board reports its power supply; the backend infers nothing from it. Read-only; never authorization.
       properties:
         reported_at: {type: string, format: date-time}
         stale: {type: boolean}
@@ -43664,7 +43594,7 @@ components:
         memory: {type: object, additionalProperties: false, properties: {used_bytes: {type: integer, minimum: 0}, total_bytes: {type: integer, minimum: 1}}}
         cpu: {type: object, additionalProperties: false, properties: {load_1m: {type: number, minimum: 0}, cores: {type: integer, minimum: 1}, utilization_percent: {type: number, minimum: 0, maximum: 100}, app_percent: {type: number, minimum: 0, maximum: 100}}}
         temperature_c: {type: number}
-        display: {type: object, additionalProperties: false, properties: {connected: {type: boolean}, power: {type: string, enum: [on, off, standby, unknown]}}}
+        display: {type: object, additionalProperties: false, properties: {connected: {type: boolean}, power: {type: string, enum: [on, off, standby, unknown]}, in_front: {type: boolean}}}
         volume: {type: object, additionalProperties: false, required: [level, muted, hardware], properties: {level: {type: integer, minimum: 0, maximum: 100}, muted: {type: boolean}, hardware: {type: boolean}}}
         menu_pin: {type: object, additionalProperties: false, required: [set], properties: {set: {type: boolean}, changed_by: {type: string, enum: [device, remote]}, changed_at: {type: string, format: date-time}}}
         network:
@@ -43985,7 +43915,7 @@ components:
       additionalProperties: false
       required: [windows]
       properties:
-        windows: {type: array, minItems: 1, maxItems: 16, items: {$ref: "#/components/schemas/PlayerReleaseWindow"}, description: "Windows in which the screen's Player installs updates, in the screen's effective timezone. Each is at least 2 hours long."}
+        windows: {type: array, minItems: 1, maxItems: 16, items: {$ref: "#/components/schemas/PlayerReleaseWindow"}, description: "Update windows: the screen's Player installs updates only inside them, in the screen's effective timezone. Each is at least 2 hours long."}
     ScreenUpdateSchedule:
       type: object
       additionalProperties: false
@@ -44338,6 +44268,24 @@ components:
         count: {type: integer, minimum: 0}
     ProblemField: {type: object, additionalProperties: false, required: [field, code, detail], properties: {field: {type: string}, code: {type: string}, detail: {type: string}}}
     NextAction: {type: object, additionalProperties: false, required: [command, reason], properties: {command: {type: string}, reason: {type: string}}}
+    NotificationUnsubscribeLink:
+      type: object
+      description: The members of an unsubscribe link, posted as a body so the token never rides an address.
+      required: [n, u, t]
+      additionalProperties: false
+      properties:
+        n: {type: string, maxLength: 200, description: The notification.}
+        u: {type: string, maxLength: 200, description: The person.}
+        t: {type: string, maxLength: 200, description: The link's token.}
+    NotificationUnsubscribeAnswer:
+      type: object
+      description: What an unsubscribe link stands for, in the words a mail uses.
+      required: [notification, project, email, stopped]
+      properties:
+        notification: {type: string}
+        project: {type: string}
+        email: {type: string, description: "The person's address, masked."}
+        stopped: {type: boolean, description: Whether the person is stopped now.}
     Problem:
       type: object
       additionalProperties: true
@@ -44585,7 +44533,6 @@ x-problem-codes:
   - invalid_range
   - quota_exceeded
   - payment_required
-  - reseller_generation_limit
   - rate_limited
   - revocation_unavailable
   - dependency_unavailable
