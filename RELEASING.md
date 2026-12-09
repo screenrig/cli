@@ -1,4 +1,4 @@
-# Releasing the ScreenRig CLI
+# Releasing the screenRIG CLI
 
 The public npm package is `screenrig`. A stable GitHub release in
 [`screenrig/cli`](https://github.com/screenrig/cli) is the only event that

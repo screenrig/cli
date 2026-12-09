@@ -13,6 +13,23 @@ plugin's launcher. For development from this repository, see
 [AGENTS.md](https://github.com/screenrig/cli/blob/main/AGENTS.md) for the
 source layout, build and verification commands.
 
+## Install
+
+Agents run the CLI the plugin bundles. To run it yourself, in a terminal, a
+script or CI, install it from npm:
+
+```sh
+npm install -g screenrig
+screenrig --help
+```
+
+or run one version without installing it (pin the exact version in scripts and
+CI):
+
+```sh
+npx screenrig@VERSION --help
+```
+
 Requires Node.js 22.23.4+, 24.22.1+, or 26.12.1+ (excluding 23.x and 25.x). `media upload` needs `ffmpeg` and `ffprobe`
 (`--no-transcode` uploads the accepted bytes unchanged); `screenrig doctor`
 checks them.

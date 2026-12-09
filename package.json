@@ -2,7 +2,7 @@
   "name": "screenrig",
   "version": "0.1.0",
   "private": false,
-  "description": "ScreenRig control-plane CLI for agent-driven digital signage and kiosk operations.",
+  "description": "screenRIG CLI: signage and kiosk infrastructure for AI agents. Prepare content, publish playlists and assign them to Players from the command line.",
   "homepage": "https://screenrig.ai",
   "repository": {
     "type": "git",
@@ -13,7 +13,7 @@
   },
   "type": "module",
   "bin": {
-    "screenrig": "./dist/bin.js"
+    "screenrig": "dist/bin.js"
   },
   "files": [
     "SECURITY.md",
