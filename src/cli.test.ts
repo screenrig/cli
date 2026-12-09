@@ -76,6 +76,8 @@ async function withRuntime(
     cwd: () => process.cwd(),
     fs: fsLike,
     transport,
+    // Signed PUTs (media and application archives) are accepted by storage unless a test says otherwise.
+    signedRawPut: async () => ({ status: 200 }),
     ...extra,
   };
   const code = await run(runtime);
@@ -3269,17 +3271,18 @@ test("control-plane payloads and mutation idempotency match the v0.2 architectur
   let result = await withRuntime(["--json", "app", "upload", "--context", "Test context.", appDir, "--no-wait"], transport, { fs: fsLike });
   assert.equal(result.code, 0, result.stdout);
   const capIdx = transport.calls.findIndex((call) => call.method === "GET" && call.path === "/api/capabilities");
-  const packPostIdx = transport.calls.findIndex((call) => call.method === "POST" && call.path === "/api/applications");
+  const declareIdx = transport.calls.findIndex((call) => call.method === "POST" && call.path === "/api/applications/uploads");
   assert.ok(capIdx >= 0, "app upload must GET /api/capabilities before packing");
-  assert.ok(packPostIdx > capIdx, "capabilities preflight must precede application POST");
-  assert.ok(transport.calls[packPostIdx]?.headers?.["idempotency-key"]);
-  const uploadCall = transport.calls[packPostIdx];
-  assert.ok(uploadCall?.body instanceof Uint8Array, "application upload must send raw tar.gz bytes");
-  assert.equal(uploadCall.headers?.["content-type"], "application/gzip");
-  assert.match(uploadCall.headers?.["screenrig-archive-sha256"] ?? "", /^[0-9a-f]{64}$/);
-  assert.equal(uploadCall.headers?.["screenrig-sdk-version"], SDK_PROTOCOL_VERSION);
-  assert.ok(Number(uploadCall.headers?.["screenrig-expanded-bytes"]) > 0);
-  assert.ok(Number(uploadCall.headers?.["screenrig-file-count"]) > 0);
+  assert.ok(declareIdx > capIdx, "capabilities preflight must precede the upload declaration");
+  const declareCall = transport.calls[declareIdx]!;
+  assert.ok(declareCall.headers?.["idempotency-key"]);
+  const declaration = declareCall.body as { sha256: string; compressed_bytes: number; expanded_bytes: number; file_count: number; sdk_version: string; context: string };
+  assert.match(declaration.sha256, /^[0-9a-f]{64}$/);
+  assert.equal(declaration.sdk_version, SDK_PROTOCOL_VERSION);
+  assert.equal(declaration.context, "Test context.");
+  assert.ok(declaration.compressed_bytes > 0 && declaration.expanded_bytes > 0 && declaration.file_count > 0);
+  assert.equal(transport.calls.some((call) => call.body instanceof Uint8Array), false, "the archive never goes to the API");
+  assert.ok(transport.calls.some((call) => call.path === "/api/applications/uploads/op_AAAAAAAAAAAAAAAAAAAAAAAA/commit"));
   const uploadEnvelope = JSON.parse(result.stdout) as { ok: true; operation_id: string; data: { application: { id: string; operation_id: string } } };
   assert.equal(uploadEnvelope.data.application.id, "app_AAAAAAAAAAAAAAAAAAAAAAAA");
   assert.equal(uploadEnvelope.data.application.operation_id, "op_AAAAAAAAAAAAAAAAAAAAAAAA");
@@ -6538,13 +6541,6 @@ test("app rename preserves a server revision conflict in the error envelope", as
 
 test("app update publishes to the existing application with revision and release output", async () => {
   const transport = memoryBackend();
-  transport.on("POST", "/api/applications/app_EXISTING/releases", (request) => {
-    assert.equal(request.headers?.["if-match"], '\"7\"');
-    assert.ok(request.headers?.["idempotency-key"]);
-    assert.equal(request.headers?.["screenrig-application-name"], undefined);
-    assert.ok(request.body instanceof Uint8Array);
-    return { status: 202, headers: {}, body: { id: "app_EXISTING", release_id: "rel_NEW", operation_id: "op_NEW" } };
-  });
   const configDir = await testTemp("app-update-");
   const fsLike = { mkdir, open, rename, rm, chmod, stat, homedir: () => configDir, settings: { XDG_CONFIG_HOME: configDir } };
   await writeConfigAtomic(path.join(configDir, "screenrig", "config.json"), { api_url: "https://api.screenrig.ai", project_id: "prj_AAAAAAAAAAAAAAAAAAAAAAAA", project_name: "Screens", organization_id: "org_AAAAAAAAAAAAAAAAAAAAAAAA", organization_name: "Example organization", token: "eyJhbGciOiJub25lIn0.eyJ0ZXN0Ijp0cnVlfQ.signature_existing_secret" }, fsLike);
@@ -6555,6 +6551,10 @@ test("app update publishes to the existing application with revision and release
   assert.equal(result.code, ExitCode.Success, result.stdout);
   assert.equal(JSON.parse(result.stdout).data.application.id, "app_EXISTING");
   assert.equal(JSON.parse(result.stdout).data.application.release_id, "rel_NEW");
+  const declareCall = transport.calls.find((call) => call.path === "/api/applications/app_EXISTING/uploads")!;
+  assert.equal(declareCall.headers?.["if-match"], '"7"');
+  assert.ok(declareCall.headers?.["idempotency-key"]);
+  assert.equal((declareCall.body as { name?: string }).name, undefined, "an update keeps the application's name");
   const count = transport.calls.length;
   for (const flags of [["--expect-rev", "0"], ["--expect-rev", "7", "--name", "changed"]]) {
     const invalid = await withRuntime(["--json", "app", "update", "app_EXISTING", appDir, ...flags], transport, { fs: fsLike });
@@ -6685,16 +6685,13 @@ test("playback list, media filters, media update, and app --name bind the consum
       { fs: fsLike },
     );
     assert.equal(namedUpload.code, ExitCode.Success, namedUpload.stdout);
-    const appCall = transport.calls.find((call) => call.method === "POST" && call.path === "/api/applications");
-    assert.equal(appCall?.headers?.["screenrig-application-name"], "Lobby board");
+    const declarations = () => transport.calls.filter((call) => call.method === "POST" && call.path === "/api/applications/uploads");
+    assert.equal((declarations().at(-1)!.body as { name: string }).name, "Lobby board");
     const unicodeName = "Engineering — Fleet and usage lab";
     const unicodeUpload = await withRuntime(["--json", "app", "upload", "--context", "Test context.", appDir, "--name", unicodeName, "--no-wait"], transport, { fs: fsLike });
     assert.equal(unicodeUpload.code, ExitCode.Success, unicodeUpload.stdout);
-    const unicodeCall = transport.calls.filter((call) => call.method === "POST" && call.path === "/api/applications").at(-1)!;
-    assert.equal(unicodeCall.headers?.["screenrig-application-name"], undefined);
-    assert.equal(decodeURIComponent(unicodeCall.headers!["screenrig-application-name*"]!.slice(7)), unicodeName);
-    assert.doesNotThrow(() => new Headers(unicodeCall.headers));
-
+    assert.equal((declarations().at(-1)!.body as { name: string }).name, unicodeName);
+    assert.equal(declarations().at(-1)!.headers?.["screenrig-application-name*"], undefined);
 
     const mediaUpload = await withRuntime(
       ["--json", "media", "upload", "--context", "Test context.", mediaFile, "--no-transcode", "--tag", "lobby"],

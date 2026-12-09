@@ -16,8 +16,6 @@ import type { TransportResponse } from "./transport/types.js";
 export const CONTEXT_PATH = "/api/context";
 /** The body field a create sends, and a write's body field. */
 export const CONTEXT_FIELD = "context";
-/** Raw application upload: the text as base64url of its UTF-8 bytes. */
-export const APPLICATION_CONTEXT_HEADER = "screenrig-application-context";
 /** The server's warnings on a create's answer: no context was sent, or the object exists and its context was not written. */
 export const CONTEXT_MISSING = "context_missing";
 export const CONTEXT_NOT_STORED = "context_not_stored";
@@ -208,11 +206,6 @@ export async function readContextText(args: ParsedArgs, runtime: CliRuntime, fla
 /** A create's context as the body member, or nothing when the command sends none. */
 export function contextBody(text: string | undefined): { context?: string } {
   return text === undefined ? {} : { [CONTEXT_FIELD]: text };
-}
-
-/** The raw application upload carries its context in a header. */
-export function applicationContextHeaders(text: string | undefined): Record<string, string> {
-  return text === undefined ? {} : { [APPLICATION_CONTEXT_HEADER]: Buffer.from(text, "utf8").toString("base64url") };
 }
 
 /**

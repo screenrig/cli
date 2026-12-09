@@ -22,14 +22,6 @@ for (const action of ["upload", "update"] as const) {
     const results = [];
     for (const noWait of [false, true]) {
       const transport = memoryBackend();
-      if (action === "update") {
-        transport.on("POST", "/api/applications/app_EXISTING/releases", (request) => {
-          assert.equal(request.headers?.["if-match"], noWait ? undefined : '"7"');
-          return { status: 202, headers: {}, body: {
-            id: "app_EXISTING", release_id: "rel_NEW", operation_id: "op_NEW",
-          } };
-        });
-      }
       let output = "";
       const stdout = new Writable({ write(chunk, _encoding, callback) { output += chunk; callback(); } });
       const stderr = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
@@ -42,10 +34,15 @@ for (const action of ["upload", "update"] as const) {
         argv, settings: fs.settings, stdout, stderr, fs, homedir: fs.homedir,
         cwd: () => configDir, transport,
         now: () => new Date("2026-09-10T00:00:00Z"), sleep: async () => undefined,
+        signedRawPut: async () => ({ status: 200 }),
       });
       stdout.end();
       stderr.end();
       assert.equal(code, 0, output);
+      if (action === "update") {
+        const declare = transport.calls.find((call) => call.path === "/api/applications/app_EXISTING/uploads")!;
+        assert.equal(declare.headers?.["if-match"], noWait ? undefined : '"7"');
+      }
       const envelope = JSON.parse(output);
       const data = envelope.data;
       const expectedId = action === "update" ? "app_EXISTING" : "app_AAAAAAAAAAAAAAAAAAAAAAAA";
