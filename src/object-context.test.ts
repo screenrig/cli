@@ -7,7 +7,7 @@ import { AGENT_CAPABILITIES } from "./adapters/protocol.js";
 import { writeConfigAtomic, type ConfigFs } from "./config.js";
 import { ExitCode } from "./exit-codes.js";
 import { run } from "./main.js";
-import { applicationContextHeaders, contextPath, contextTarget, liftContextWarnings, selfContextLines } from "./object-context.js";
+import { contextPath, contextTarget, liftContextWarnings, selfContextLines } from "./object-context.js";
 import { type CliRuntime } from "./runtime.js";
 import { testTemp } from "./test-temp.js";
 import { FakeTransport } from "./transport/fake.js";
@@ -57,8 +57,6 @@ test("the wire module maps TYPE to the route, app to application and a page unde
   assert.throws(() => contextTarget("page", "page_1", undefined), /--playlist-id/);
   assert.throws(() => contextTarget("screen", SCREEN, PLAYLIST), /--playlist-id applies to a page/);
   assert.throws(() => contextTarget("screen", PLAYLIST, undefined), /screen ID \(scr_/);
-  assert.equal(applicationContextHeaders("Café ☕")["screenrig-application-context"], Buffer.from("Café ☕").toString("base64url"));
-  assert.deepEqual(applicationContextHeaders(undefined), {});
 });
 
 test("context_missing warnings leave the answer and join the envelope's warnings; other items stay", () => {

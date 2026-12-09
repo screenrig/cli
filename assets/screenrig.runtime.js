@@ -1629,6 +1629,19 @@
       this.reason = reason;
     }
   };
+  function captureRequestMessage(binding, options = {}) {
+    return {
+      protocol: CAPTURE_PROTOCOL,
+      kind: "capture",
+      primitive_id: binding.primitive_id,
+      generation: binding.generation,
+      nonce: binding.nonce,
+      ...options.videoReadback === false ? { video_readback: false } : {}
+    };
+  }
+  function captureRequestOptions(request) {
+    return (request == null ? void 0 : request.video_readback) === false ? { videoReadback: false } : {};
+  }
   var frames = /* @__PURE__ */ new WeakMap();
   function boundedWebP(bytes) {
     if (bytes.length < 30 || String.fromCharCode(...bytes.slice(0, 4)) !== "RIFF" || String.fromCharCode(...bytes.slice(8, 12)) !== "WEBP") return false;
@@ -1660,7 +1673,7 @@
       if (busy || event.source !== win.parent || event.origin === "null" || event.origin !== (binding == null ? void 0 : binding.player_origin) || !validCaptureRequest(event.data, binding) || event.ports.length !== 1) return;
       const port = event.ports[0];
       busy = true;
-      void captureDOM(win.document.documentElement).then(async (canvas) => {
+      void captureDOM(win.document.documentElement, void 0, captureRequestOptions(event.data)).then(async (canvas) => {
         const current = context();
         if ((current == null ? void 0 : current.nonce) !== binding.nonce || current.generation !== binding.generation) throw new CaptureUnavailable();
         const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/webp", 1));
@@ -1718,7 +1731,7 @@
   function documentRootDisplay(computedDisplay) {
     return computedDisplay === "block" ? "flow-root" : void 0;
   }
-  async function captureFrame(frame, signal) {
+  async function captureFrame(frame, signal, options) {
     var _a2;
     const binding = (_a2 = frames.get(frame)) == null ? void 0 : _a2();
     const child = frame.contentWindow;
@@ -1746,13 +1759,7 @@
       signal == null ? void 0 : signal.addEventListener("abort", abort, { once: true });
       if (signal == null ? void 0 : signal.aborted) return finish();
       try {
-        child.postMessage({
-          protocol: CAPTURE_PROTOCOL,
-          kind: "capture",
-          primitive_id: binding.primitive_id,
-          generation: binding.generation,
-          nonce: binding.nonce
-        }, binding.origin, [channel.port2]);
+        child.postMessage(captureRequestMessage(binding, options), binding.origin, [channel.port2]);
       } catch {
         finish();
       }
@@ -1825,12 +1832,12 @@
     return `data-capture-${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
   }
   var previous = Promise.resolve();
-  function captureDOM(root, signal) {
-    const result = previous.catch(() => void 0).then(() => capture(root, signal));
+  function captureDOM(root, signal, options = {}) {
+    const result = previous.catch(() => void 0).then(() => capture(root, signal, options));
     previous = result;
     return result;
   }
-  async function capture(root, signal) {
+  async function capture(root, signal, options) {
     if (signal == null ? void 0 : signal.aborted) throw new CaptureUnavailable();
     const width = root.clientWidth, height = root.clientHeight;
     if (width < 1 || height < 1 || width * height > MAX_PIXELS) throw new CaptureUnavailable("capture_failed");
@@ -1848,6 +1855,7 @@
       for (const family of style.fontFamily.split(",")) families.add(family.trim().replace(/["']/g, "").toLowerCase());
       if (style.mixBlendMode !== "normal" || style.backdropFilter && style.backdropFilter !== "none") throw new CaptureUnavailable();
       if (node instanceof HTMLVideoElement) {
+        if (options.videoReadback === false) throw new CaptureUnavailable("unsupported_surface");
         if (node.readyState < 2 || node.videoWidth < 1 || node.videoHeight < 1) throw new CaptureUnavailable("capture_failed");
         const canvas = document.createElement("canvas");
         canvas.width = node.videoWidth;
@@ -1867,7 +1875,7 @@
         return;
       }
       if (node instanceof HTMLIFrameElement) {
-        const blob = await captureFrame(node, signal);
+        const blob = await captureFrame(node, signal, options);
         if (!boundedWebP(new Uint8Array(await blob.slice(0, 30).arrayBuffer()))) throw new CaptureUnavailable();
         const bitmap = await createImageBitmap(blob);
         try {

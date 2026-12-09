@@ -20,6 +20,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
     let stdout = "", stderr = "";
     const code = await run({ ...processRuntime(), argv: ["--config", config, ...args], settings: {}, transport,
       now: () => new Date(now),
+      signedRawPut: async () => ({ status: 200 }),
       stdout: new Writable({ write(chunk, _encoding, done) { stdout += chunk; done(); } }),
       stderr: new Writable({ write(chunk, _encoding, done) { stderr += chunk; done(); } }),
     });
@@ -156,7 +157,7 @@ test("application acceptance followed by lost operation status replays the same 
     const fake = new FakeTransport();
     const backend = memoryBackend();
     fake.on("GET", "/api/capabilities", req => backend.request(req));
-    fake.on("POST", "/api/applications", req => backend.request(req));
+    fake.on("POST", /^\/api\/applications\/uploads(\/.*)?$/, req => backend.request(req));
     fake.on("GET", /\/api\/operations\//, () => { throw networkError("Status unavailable"); });
     return fake;
   };

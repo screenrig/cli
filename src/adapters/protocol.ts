@@ -1538,8 +1538,8 @@ export interface MediaUploadSession {
 
 /**
  * POST /api/applications/uploads (a new application) and
- * POST /api/applications/{id}/uploads (a new release): the metadata a
- * streamed upload sends as headers. A release declaration carries no name.
+ * POST /api/applications/{id}/uploads (a new release): the archive's hash and
+ * counts, and a new application's name. A release declaration carries no name.
  */
 export interface ApplicationUploadDeclaration {
   name?: string;

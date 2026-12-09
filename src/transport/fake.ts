@@ -256,8 +256,6 @@ export function memoryBackend(options: {
   now?: () => Date;
   listPageSize?: number;
   agentidClaims?: Record<string, "invalid" | "already_enrolled">;
-  /** Extra capabilities features, such as application_direct_uploads. */
-  features?: Record<string, boolean>;
   /** The project's plan video limit, as `GET /api/project/capabilities` states it; Standard's 500 MB by default. */
   videoBytes?: number;
 } = {}): FakeTransport {
@@ -363,7 +361,7 @@ export function memoryBackend(options: {
       application_file_count: 5000,
       application_path_bytes: 255,
       application_path_depth: 16,
-      features: { feedback: true, ...options.features },
+      features: { feedback: true },
     } satisfies Capabilities,
   }));
 
@@ -807,42 +805,8 @@ export function memoryBackend(options: {
     };
   });
 
-  transport.on("POST", "/api/applications", (req) => {
-    const id = "app_AAAAAAAAAAAAAAAAAAAAAAAA";
-    const releaseId = "rel_AAAAAAAAAAAAAAAAAAAAAAAA";
-    const operationId = "op_AAAAAAAAAAAAAAAAAAAAAAAA";
-    // An application carries no state of its own. Publish state lives on the
-    // operation and the release, and latest_ready_release appears only once a
-    // publish reaches ready.
-    applications.set(id, {
-      id,
-      name: req.headers?.["screenrig-application-name"] ?? "uploaded-application",
-      revision: 1,
-      latest_ready_release: releaseId,
-      created_at: "2026-08-14T17:00:00.000Z",
-      updated_at: "2026-08-14T17:00:01.000Z",
-    });
-    operations.set(operationId, {
-      id: operationId,
-      kind: "application.upload",
-      state: "succeeded",
-      request_id: req.headers?.["x-request-id"],
-      created_at: "2026-08-14T17:00:00.000Z",
-      updated_at: "2026-08-14T17:00:01.000Z",
-      // A published application release reports both identifiers here. An
-      // application id cannot be placed in a playlist; the release id can, so
-      // the operation result is where the application primitive's release_id comes from.
-      result: { application_id: id, release_id: releaseId },
-    });
-    return {
-      status: 202,
-      headers: { "x-request-id": req.headers?.["x-request-id"] ?? "req_app" },
-      body: { id, release_id: releaseId, operation_id: operationId },
-    };
-  });
-
-  // Direct application uploads: declare, signed PUT (runtime.signedRawPut),
-  // commit. The commit publishes at once, as the streamed POST does here.
+  // Application uploads: declare, signed PUT (runtime.signedRawPut), commit. The
+  // commit publishes at once.
   const applicationUploads = new Map<string, { declaration: ApplicationUploadDeclaration; applicationId: string; releaseId: string }>();
   const declareApplicationUpload = (req: TransportRequest, existing?: string): TransportResponse => {
     const declaration = req.body as ApplicationUploadDeclaration;
