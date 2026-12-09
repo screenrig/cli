@@ -10,6 +10,14 @@ The npm trusted publisher is configured for organization `screenrig`, repository
 reviewers). Publishing uses OIDC on a GitHub-hosted runner, with no npm token;
 npm generates provenance. The workflow pins npm 11.21.3.
 
+npm attaches a trusted publisher only to a package that exists, so the first
+publish of `screenrig` uses a granular npm token with publish rights and a
+one-day expiry, stored as the `NPM_FIRST_PUBLISH_TOKEN` secret of the `npm`
+environment. After that release, add the trusted publisher on npmjs.com, set
+publishing access to require two-factor authentication and disallow tokens,
+delete the token and the secret, and remove the `NODE_AUTH_TOKEN` line from
+`npm-release.yml` and its exception in `scripts/check-public-repo.py`.
+
 ## Versioning
 
 Distributed artifacts use CalVer `YY.MM.SERIAL` (UTC); the tag is `vYY.MM.N`.

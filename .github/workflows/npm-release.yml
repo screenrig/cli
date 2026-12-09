@@ -50,6 +50,11 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: node scripts/calver.mjs stamp --root . --version "$(node scripts/calver.mjs from-tag "${RELEASE_TAG}")"
       - name: Publish the exact public package with trusted OIDC
+        env:
+          # First publish only: npm attaches a trusted publisher to an existing
+          # package. npm tries OIDC first and falls back to this token; an unset
+          # secret leaves OIDC alone. Remove with the secret (RELEASING.md).
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_FIRST_PUBLISH_TOKEN }}
         run: npm publish --access public
 
   clean-install:

@@ -152,7 +152,10 @@ def check_public_tree(errors: list[str]) -> None:
         ):
             if fact not in npm_release:
                 errors.append(f"npm release workflow is missing required gate: {fact}")
-        if "NODE_AUTH_TOKEN" in npm_release or "NPM_TOKEN" in npm_release:
+        # The one exception: a short-lived token for the package's first publish.
+        first_publish = "NODE_AUTH_TOKEN: ${{ secrets.NPM_FIRST_PUBLISH_TOKEN }}"
+        without_first_publish = npm_release.replace(first_publish, "", 1)
+        if "NODE_AUTH_TOKEN" in without_first_publish or "NPM_TOKEN" in without_first_publish:
             errors.append("npm release workflow must use trusted publishing without a long-lived token")
 
     for required in (
