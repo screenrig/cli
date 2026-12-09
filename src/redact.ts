@@ -52,8 +52,18 @@ const TOKEN_RE = startingAt(NOT_AFTER_ALNUM, "sr_live_[A-Za-z0-9_-]+", "g");
 /** Native Player session tokens (srs_ + base64url or dotted JWT). */
 const NATIVE_SESSION_RE = startingAt(String.raw`\b`, String.raw`srs_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*`, "g");
 
-/** OAuth sealed refresh envelopes (srr_<version>.<sealed>). */
-const REFRESH_ENVELOPE_RE = startingAt(String.raw`\b`, String.raw`srr_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?`, "g");
+/**
+ * A Stripe key prefix (sk_live_, sk_test_) a credential is glued to ends in a
+ * word byte, so no \b follows it, yet the credential starts there.
+ */
+const AFTER_STRIPE_KEY_PREFIX = "(?<=(?:\\b|" + JSON_ESCAPE + ")[sr]k_(?:live|test)_)";
+
+/** OAuth sealed refresh envelopes (srr_<version>.<sealed>), also glued to a Stripe key prefix. */
+const REFRESH_ENVELOPE_RE = startingAt(
+  String.raw`(?:\b|` + AFTER_STRIPE_KEY_PREFIX + ")",
+  String.raw`srr_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?`,
+  "g",
+);
 
 /** Browser device cookie tokens (dtok_<id>.<secret>, optionally environment-prefixed). */
 const DEVICE_COOKIE_RE = /(?:\b(?:stage|qa|development)_)?dtok_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?/g;

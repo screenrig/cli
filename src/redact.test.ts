@@ -442,3 +442,28 @@ test("digits and a colon or Basic before a credential do not leave its tail", ()
   const jwt = `eyJ${"A".repeat(20)}.payload_with_underscore.${"C".repeat(20)}_sig`;
   assert.equal(redactText(`Authorization-ish text Basic ${jwt}`), "Authorization-ish text Basic jwt_***");
 });
+
+test("redactText masks a dotted credential glued to a provider key prefix", () => {
+  const secret = "Zq9Xk2LmN8pRt5Vw3Yb7Cd1Fg4Hj6Ks0QaUe8Io2Pl7";
+  const payload = "eyJzdWIiOiJwYXlsb2FkLXBhcnQtb25lIn0";
+  const signature = "c2lnbmF0dXJlLXBhcnQtdHdv";
+  const credentials = [
+    "srr_1." + secret,
+    "dtok_AbCdEfGhIjKlMnOp." + secret,
+    "stage_dtok_AbCdEfGhIjKlMnOp." + secret,
+    "eyJhbGciOiJFUzM4NCIs." + payload + "." + signature,
+  ];
+  const windows = [secret.slice(0, 8), secret.slice(-8), payload.slice(-8), signature.slice(0, 8)];
+  for (const third of ["", "sk-", "sk_live_", "sk_test_", "xoxb-", "xapp-"]) {
+    for (const credential of credentials) {
+      for (const head of ["", " ", '{"k":"', "token=", String.raw`\n`]) {
+        const text = head + third + credential + " end";
+        const got = redactText(text);
+        for (const window of windows) {
+          assert.ok(!(text.includes(window) && got.includes(window)), `redactText(${JSON.stringify(text)}) = ${JSON.stringify(got)} keeps ${window}`);
+        }
+      }
+    }
+  }
+  assert.equal(redactText("foo_srr_1." + secret), "foo_srr_1." + secret);
+});
