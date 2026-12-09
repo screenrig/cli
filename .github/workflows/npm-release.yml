@@ -2,8 +2,15 @@ name: publish npm release
 
 # Called by ci.yml after its main job tags the commit vYY.MM.N: every green main
 # commit publishes as that CalVer. A tag pushed with the workflow token starts no
-# workflow, so this runs from the tagging run itself.
+# workflow, so this runs from the tagging run itself. Run it by hand to publish
+# an existing tag (gh workflow run npm-release.yml -f version=YY.MM.N).
 on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Existing CalVer tag to publish, without the v (YY.MM.N)
+        required: true
+        type: string
   workflow_call:
     inputs:
       version:
@@ -19,6 +26,10 @@ jobs:
     if: github.repository == 'screenrig/cli'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # A manual run and the main run never publish the same version at once.
+    concurrency:
+      group: npm-publish-${{ inputs.version }}
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write

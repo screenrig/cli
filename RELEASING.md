@@ -33,6 +33,16 @@ the same SHA reuses the tag, and a failed job does not tag.
    the archive and its SHA-256 file.
 5. Confirm the npm page shows provenance before announcing.
 
+To publish a tag by hand (a failed publish, or a tag from before automatic
+publishing), run the same workflow on an existing tag:
+
+```sh
+gh workflow run npm-release.yml -R screenrig/cli -f version=YY.MM.N
+```
+
+It runs every job above, and skips the publish when npm already has that
+version.
+
 npm versions are immutable: never move a tag or replace a published version, and
 never verify against a mutable `latest`. The archive is what the plugin bundles
 (`AGENTS.md` describes its contents).

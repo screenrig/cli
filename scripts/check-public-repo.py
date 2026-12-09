@@ -140,6 +140,8 @@ def check_public_tree(errors: list[str]) -> None:
         npm_release = npm_release_path.read_text(encoding="utf-8")
         for fact in (
             "workflow_call:",
+            "workflow_dispatch:",
+            "group: npm-publish-${{ inputs.version }}",
             "id-token: write",
             "npm install --global npm@11.21.3",
             "node scripts/check-release-tag.mjs",
