@@ -11,8 +11,6 @@ import type { SignedRawPutRequest } from "./runtime.js";
 import { testTemp } from "./test-temp.js";
 import { FakeTransport, fakeSessionJwt, memoryBackend } from "./transport/fake.js";
 
-const DIRECT = { application_direct_uploads: true };
-
 async function appFixture(t: { after: (fn: () => Promise<void>) => void }) {
   const configDir = await testTemp("app-upload-");
   t.after(() => rm(configDir, { recursive: true, force: true }));
@@ -47,20 +45,11 @@ async function runApp(
 }
 
 for (const action of ["upload", "update"] as const) {
-  test(`app ${action} sends the archive straight to the object store where the server takes it, with the streamed envelope`, async (t) => {
+  test(`app ${action} sends the archive straight to the object store: declare, signed PUT, commit`, async (t) => {
     const fixture = await appFixture(t);
     const argv = ["app", action, ...(action === "update" ? ["app_EXISTING", fixture.appDir, "--expect-rev", "7"] : [fixture.appDir, "--name", "Lobby board", "--context", "Test context."]), "--poll-ms", "1"];
 
-    const streamed = memoryBackend();
-    if (action === "update") {
-      streamed.on("POST", "/api/applications/app_EXISTING/releases", () => ({ status: 202, headers: {}, body: {
-        id: "app_EXISTING", release_id: "rel_NEW", operation_id: "op_AAAAAAAAAAAAAAAAAAAAAAAA",
-      } }));
-    }
-    const legacy = await runApp(fixture, argv, streamed, []);
-    assert.equal(legacy.code, 0, JSON.stringify(legacy.envelope));
-
-    const transport = memoryBackend({ features: DIRECT });
+    const transport = memoryBackend();
     const puts: SignedRawPutRequest[] = [];
     const direct = await runApp(fixture, argv, transport, puts);
     assert.equal(direct.code, 0, JSON.stringify(direct.envelope));
@@ -91,14 +80,32 @@ for (const action of ["upload", "update"] as const) {
     assert.deepEqual(commit.body, { sha256: data.pack.sha256, compressed_bytes: sent.byteLength });
     assert.ok(commit.headers?.["idempotency-key"], "the commit is idempotent");
 
-    // The envelope is the streamed upload's, field for field.
-    assert.deepEqual(Object.keys(data).sort(), Object.keys(legacy.envelope.data).sort());
-    assert.deepEqual(data.application, legacy.envelope.data.application);
+    // The envelope names the application, its release and the publish operation.
+    assert.deepEqual(Object.keys(data).sort(), ["application", "operation", "pack"]);
+    assert.deepEqual(data.application, {
+      id: action === "update" ? "app_EXISTING" : "app_AAAAAAAAAAAAAAAAAAAAAAAA",
+      release_id: action === "update" ? "rel_NEW" : "rel_AAAAAAAAAAAAAAAAAAAAAAAA",
+      operation_id: "op_AAAAAAAAAAAAAAAAAAAAAAAA",
+    });
     assert.equal(direct.envelope.operation_id, data.application.operation_id);
     assert.equal(data.operation.state, "succeeded");
-    assert.deepEqual(data.pack, legacy.envelope.data.pack);
   });
 }
+
+test("app upload declares its name and context in the JSON body, Unicode as typed, and never streams the archive", async (t) => {
+  const fixture = await appFixture(t);
+  for (const name of ["Lobby board", "Engineering — Fleet and usage lab", "東京 🖥️"]) {
+    const transport = memoryBackend();
+    const result = await runApp(fixture, ["app", "upload", fixture.appDir, "--name", ` ${name} `, "--context", "Café ☕ lobby.", "--no-wait"], transport, []);
+    assert.equal(result.code, 0, JSON.stringify(result.envelope));
+    const declare = transport.calls.find((call) => call.path === "/api/applications/uploads")!;
+    assert.equal((declare.body as { name: string }).name, name);
+    assert.equal((declare.body as { context: string }).context, "Café ☕ lobby.");
+    assert.deepEqual(Object.keys(declare.headers ?? {}).filter((key) => key.startsWith("screenrig-")), []);
+    assert.equal(transport.calls.some((call) => call.body instanceof Uint8Array), false, "the API never receives the archive");
+    assert.equal(transport.calls.some((call) => call.path === "/api/applications" && call.method === "POST"), false);
+  }
+});
 
 for (const explicit of [false, true]) {
   test(`app upload selects its project with a multi-project token (explicit: ${explicit})`, async (t) => {
@@ -119,7 +126,7 @@ for (const explicit of [false, true]) {
       organization_id: "org_EXAMPLE", organization_name: "Cafes",
       projects: { [south]: { project_name: "South", organization_id: "org_EXAMPLE", organization_name: "Cafes" } },
     }, fixture.fs);
-    const backend = memoryBackend({ features: DIRECT });
+    const backend = memoryBackend();
     const declarationPath = `/api/projects/${south}/applications/uploads`;
     const transport = new FakeTransport()
       .on("GET", "/api/projects", () => ({ status: 200, headers: {}, body: { projects: [context(north, "North"), context(south, "South")] } }))
@@ -154,7 +161,7 @@ for (const explicit of [false, true]) {
 /** The memory backend, with a commit that answers `commitStatus` until `failures` run out. */
 function directOnly(failures: number, commitStatus: number, code: string): { transport: FakeTransport; commits: () => number } {
   const transport = new FakeTransport();
-  const backend = memoryBackend({ features: DIRECT });
+  const backend = memoryBackend();
   let commits = 0;
   transport.on("POST", /\/commit$/, (req) => {
     commits += 1;
@@ -189,7 +196,7 @@ test("app upload repeats a commit the server could not answer", async (t) => {
 
 test("app upload does not commit when the signed PUT is refused", async (t) => {
   const fixture = await appFixture(t);
-  const transport = memoryBackend({ features: DIRECT });
+  const transport = memoryBackend();
   const puts: SignedRawPutRequest[] = [];
   const result = await runApp(fixture, ["app", "upload", "--context", "Test context.", fixture.appDir, "--no-wait"], transport, puts, 403);
   assert.notEqual(result.code, 0);
@@ -204,13 +211,13 @@ test("app upload sends the package again after a dropped connection, and the sam
   const reset = () => Promise.reject(Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }) }));
 
   let calls = 0;
-  const once = memoryBackend({ features: DIRECT });
+  const once = memoryBackend();
   const recovered = await runApp(fixture, ["app", "upload", "--context", "Test context.", fixture.appDir, "--no-wait"], once, [], 200,
     () => (calls += 1) === 1 ? reset() : Promise.resolve({ status: 200 }));
   assert.equal(recovered.code, 0, JSON.stringify(recovered.envelope));
   assert.equal(calls, 2, "one dropped connection costs one more PUT, not the command");
 
-  const transport = memoryBackend({ features: DIRECT });
+  const transport = memoryBackend();
   const puts: SignedRawPutRequest[] = [];
   const failed = await runApp(fixture, ["app", "upload", "--context", "Test context.", fixture.appDir, "--no-wait"], transport, puts, 200, reset);
   assert.equal(failed.code, 10, JSON.stringify(failed.envelope));

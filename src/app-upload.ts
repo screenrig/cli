@@ -2,7 +2,6 @@ import type {
   ApplicationUploadCommit,
   ApplicationUploadDeclaration,
   ApplicationUploadSession,
-  Capabilities,
   OperationAccepted,
 } from "./adapters/protocol.js";
 import type { ApiClient } from "./client.js";
@@ -12,11 +11,6 @@ import { performSignedBodyPut, validateMediaUploadSession } from "./media-upload
 import { CliError, usageError } from "./problems.js";
 import { fetchSignedRawPut, type CliRuntime } from "./runtime.js";
 import type { TransportResponse } from "./transport/types.js";
-
-/** The capabilities feature of a server that takes direct application uploads. */
-export function directApplicationUploads(capabilities: Capabilities | undefined): boolean {
-  return capabilities?.features?.application_direct_uploads === true;
-}
 
 export interface DirectApplicationUpload {
   runtime: CliRuntime;
@@ -40,8 +34,8 @@ const COMMIT_ATTEMPTS = 4;
  * Declare, signed PUT and commit, the way media uploads travel. The archive
  * goes to the object store, never through the API, whose proxy ends a request
  * it has not answered within about 100 seconds; the signed PUT only has to
- * start while its URL is valid. Answers the same accepted body the streamed
- * POST does, with the commit's response.
+ * start while its URL is valid. Answers the accepted body (application,
+ * release and operation ids) with the commit's response.
  */
 export async function uploadApplicationDirect(input: DirectApplicationUpload): Promise<{ accepted: OperationAccepted; response: TransportResponse; warnings: Warning[] }> {
   const { runtime, client, packed } = input;

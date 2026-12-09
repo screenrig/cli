@@ -62,7 +62,7 @@ async function main(): Promise<void> {
       try { body = JSON.parse(raw) as unknown; } catch { body = raw; }
     }
     const response = await backend.request({ method: (req.method ?? "GET") as HttpMethod, path: url.pathname, headers, query: Object.fromEntries(url.searchParams), body });
-    if (url.pathname === "/api/media/uploads" && response.body && typeof response.body === "object") {
+    if ((url.pathname === "/api/media/uploads" || /^\/api\/applications(?:\/[^/]+)?\/uploads$/.test(url.pathname)) && response.body && typeof response.body === "object") {
       response.body = { ...(response.body as Record<string, unknown>), upload_url: `${apiUrl}/signed-upload` };
     }
     res.writeHead(response.status, { "content-type": response.body === undefined ? "text/plain" : "application/json", ...response.headers });

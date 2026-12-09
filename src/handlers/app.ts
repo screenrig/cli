@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { lstat, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { limitsFromCapabilities, type Capabilities, type OperationAccepted } from "../adapters/protocol.js";
+import { limitsFromCapabilities, type Capabilities } from "../adapters/protocol.js";
 import { SDK_PROTOCOL_VERSION } from "../adapters/sdk-injection.js";
 import { readSdkTypes, SDK_TYPES_FILE } from "../adapters/sdk-types.js";
 import { flagBool, flagNumber, flagString, type ParsedArgs } from "../command-input.js";
@@ -15,10 +15,10 @@ import { CliError, usageError } from "../problems.js";
 import { packDirectory } from "../pack/index.js";
 import type { CliRuntime } from "../runtime.js";
 import { quotedRevision } from "../if-match.js";
-import { applicationNameHeaders, normalizeApplicationName } from "../application-name.js";
-import { directApplicationUploads, uploadApplicationDirect } from "../app-upload.js";
+import { normalizeApplicationName } from "../application-name.js";
+import { uploadApplicationDirect } from "../app-upload.js";
 import { clientFor, commandHandler, humanLines, jsonBody, requireFlagValue, showWithContext, simpleList, type CommandResult } from "../commands.js";
-import { applicationContextHeaders, CREATE_CONTEXT_FLAGS, liftContextWarnings, readContextText } from "../object-context.js";
+import { CREATE_CONTEXT_FLAGS, readContextText } from "../object-context.js";
 
 
 export const handleAppPack = commandHandler(appPack, false);
@@ -191,7 +191,6 @@ export async function appUpload(args: ParsedArgs, runtime: CliRuntime, resolved:
   const ifMatch = update && revision ? quotedRevision(revision) : undefined;
   requireFlagValue(args, "name", "Lobby board");
   const name = flagString(args.flags, "name");
-  const nameHeaders = applicationNameHeaders(name);
   const context = update ? undefined : await readContextText(args, runtime, CREATE_CONTEXT_FLAGS, true);
   const root = await requireAppDirectory(runtime, dir, update ? `app update ${id} ./DIRECTORY` : "app upload ./DIRECTORY");
   const token = requireToken(resolved.token);
@@ -202,37 +201,15 @@ export async function appUpload(args: ParsedArgs, runtime: CliRuntime, resolved:
     limits: limitsFromCapabilities(capabilities),
     logger: loggerOf(runtime),
   });
-  // Where the server takes them, the archive goes straight to the object
-  // store (declare, signed PUT, commit), so a slow uplink is not cut off by
-  // the API's proxy. A server without direct uploads (no upload store) takes the
-  // streamed POST.
-  const { accepted: body, response, warnings } = directApplicationUploads(capabilities)
-    ? await uploadApplicationDirect({
-      runtime, client, packed, sdkVersion: SDK_PROTOCOL_VERSION,
-      ...(update ? { applicationId: id! } : {}),
-      ...(ifMatch ? { ifMatch } : {}),
-      ...(name !== undefined ? { name: normalizeApplicationName(name) } : {}),
-      ...(context !== undefined ? { context } : {}),
-    })
-    : await client.call({
-      method: "POST",
-      path: update ? `/api/applications/${encodeURIComponent(id!)}/releases` : "/api/applications",
-      idempotent: true,
-      headers: {
-        "content-type": "application/gzip",
-        "screenrig-archive-sha256": packed.sha256,
-        "screenrig-expanded-bytes": String(packed.expanded_bytes),
-        "screenrig-file-count": String(packed.file_count),
-        "screenrig-sdk-version": SDK_PROTOCOL_VERSION,
-        ...(ifMatch ? { "if-match": ifMatch } : {}),
-        ...nameHeaders,
-        ...applicationContextHeaders(context),
-      },
-      body: packed.archive,
-    }).then((streamed) => {
-      const lifted = liftContextWarnings(streamed.body);
-      return { accepted: lifted.body as OperationAccepted, response: streamed, warnings: lifted.warnings };
-    });
+  // The archive goes straight to the object store (declare, signed PUT,
+  // commit), so a slow uplink is not cut off by the API's proxy.
+  const { accepted: body, response, warnings } = await uploadApplicationDirect({
+    runtime, client, packed, sdkVersion: SDK_PROTOCOL_VERSION,
+    ...(update ? { applicationId: id! } : {}),
+    ...(ifMatch ? { ifMatch } : {}),
+    ...(name !== undefined ? { name: normalizeApplicationName(name) } : {}),
+    ...(context !== undefined ? { context } : {}),
+  });
   const operation = !flagBool(args.flags, "no-wait") && body.operation_id
     ? await client.waitForOperation(body.operation_id, {
       timeoutMs: flagNumber(args.flags, "timeout") ?? 120_000,
@@ -240,9 +217,8 @@ export async function appUpload(args: ParsedArgs, runtime: CliRuntime, resolved:
       sleep: runtime.sleep,
     })
     : null;
-  // The accepted body, whichever way the archive traveled: a direct upload's
-  // commit answers the operation, not the accepted application. Its request and
-  // operation ids stay on the envelope; data holds the same three members
+  // The commit answers the operation, not the accepted application: its request and
+  // operation ids stay on the envelope, and data holds the same three members
   // regardless of waiting mode.
   const accepted = jsonBody({ body, headers: response.headers }, client.requestId, undefined, warnings);
   return {

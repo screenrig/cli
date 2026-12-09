@@ -12,13 +12,3 @@ export function normalizeApplicationName(value: string): string {
   }
   return name;
 }
-
-export function applicationNameHeaders(value: string | undefined): Record<string, string> {
-  if (value === undefined) return {};
-  const name = normalizeApplicationName(value);
-  if (!name) return {};
-  if (/^[\x20-\x7e]+$/.test(name)) return { "screenrig-application-name": name };
-  // RFC 8187 ext-value: HTTP header values stay ASCII; the server decodes UTF-8.
-  const encoded = encodeURIComponent(name).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
-  return { "screenrig-application-name*": `UTF-8''${encoded}` };
-}

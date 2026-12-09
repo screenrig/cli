@@ -143,8 +143,9 @@ async function main(): Promise<void> {
 
     await run(["app", "pack", app]);
     const upload = await run(["app", "upload", app, "--no-wait", "--context", "Server smoke application."]);
-    applicationId = String(upload.data?.id ?? "");
-    const operationId = String(upload.data?.operation_id ?? "");
+    const accepted = upload.data?.application as { id?: string; operation_id?: string } | undefined;
+    applicationId = String(accepted?.id ?? "");
+    const operationId = String(accepted?.operation_id ?? "");
     assert.ok(applicationId && operationId, "application upload must return id and operation_id");
     await run(["operations", "wait", operationId, "--timeout", "90000", "--poll-ms", "250"]);
     await run(["app", "show", applicationId]);
