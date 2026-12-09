@@ -1,5 +1,7 @@
 <h1 align="center">
   <a href="https://screenrig.ai?utm_source=npm&amp;utm_medium=package&amp;utm_campaign=tof-libs">
+    <img alt="" src="https://screenrig.ai/static-resources/logos/logomark/screenrig-logomark-1ec1638c.svg" width="112">
+    <br>
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="https://screenrig.ai/static-resources/logos/wordmark/screenrig-wordmark-51cfc42f.svg">
       <img alt="screenRIG CLI" src="https://screenrig.ai/static-resources/logos/wordmark/screenrig-wordmark-black-25780201.svg" width="360">
@@ -13,6 +15,12 @@
   <a href="https://screenrig.ai?utm_source=npm&amp;utm_medium=package&amp;utm_campaign=tof-libs">Website</a> •
   <a href="https://screenrig.ai/docs/?utm_source=npm&amp;utm_medium=package&amp;utm_campaign=tof-libs">Documentation</a> •
   <a href="https://screenrig.ai/docs/cli?utm_source=npm&amp;utm_medium=package&amp;utm_campaign=tof-libs">CLI reference</a>
+</p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/screenrig"><img alt="npm version" src="https://img.shields.io/npm/v/screenrig"></a>
+  <a href="https://github.com/screenrig/cli/actions/workflows/ci.yml"><img alt="CI status" src="https://github.com/screenrig/cli/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/screenrig/cli/blob/main/LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/npm/l/screenrig"></a>
 </p>
 
 Noninteractive control-plane CLI and deterministic web-application packer for
