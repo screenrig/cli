@@ -80,7 +80,10 @@
     "digital-signage",
     "kiosk",
     "agent-cli",
-    "automation"
+    "automation",
+    "signage",
+    "ai-agents",
+    "cli"
   ],
   "license": "Apache-2.0",
   "publishConfig": {
