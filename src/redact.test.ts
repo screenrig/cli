@@ -403,3 +403,42 @@ test("leak detection emits non-recursive security.leak_detected audit events wit
   assert.deepEqual(eventLeaks, [{ level: "error", event_code: "security.leak_detected", surface: "sse_event" }]);
   assert.equal(redactEventDetected({ ok: "yes" }).detected, false);
 });
+
+test("a credential after a JSON escape in JSON held as text is redacted and the escape kept", () => {
+  const u43 = "A1b2C3d4".repeat(6).slice(0, 43);
+  const jwt = `eyJ${"A".repeat(20)}.eyJ${"B".repeat(20)}.${"C".repeat(43)}`;
+  const cases: Array<[string, string]> = [
+    [`agid_${u43}`, "agid_***"],
+    [`rtkt_${u43}`, "rtkt_***"],
+    [`srs_${u43}${u43}`, "srs_***"],
+    [`srr_1.${u43}`, "srr_***"],
+    [`sac_${u43}`, "sac_***"],
+    [`srd_${u43}`, "srd_***"],
+    [`srp_${u43}`, "srp_***"],
+    [`cli_${u43}`, "cli_***"],
+    [`xchg_${u43}`, "xchg_***"],
+    [`whsec_${u43}`, "whsec_***"],
+    [`sr_live_${u43}`, "sr_live_***"],
+    [jwt, "jwt_***"],
+  ];
+  for (const escape of ["\\n", "\\t", "\\r", "\\b", "\\f", "\\u003c", "\\u0026"]) {
+    for (const [credential, masked] of cases) {
+      const text = `{"msg":"line${escape}${credential}"}`;
+      assert.equal(redactText(text), `{"msg":"line${escape}${masked}"}`, text);
+      assert.equal(isSensitiveValue(text), true, text);
+    }
+  }
+  // An escaped backslash then n is matched as backend matches it: the credential goes, the text before it stays.
+  assert.equal(redactText(`x\\\\nagid_${u43}`), "x\\\\nagid_***");
+  // A word glued to a prefix is still an ordinary identifier.
+  for (const benign of ["myagid_x", `myagid_${u43}`, "foo_srs_abc", "u0026srs_x", "a1u0026srs_x"]) {
+    assert.equal(redactText(benign), benign);
+  }
+});
+
+test("digits and a colon or Basic before a credential do not leave its tail", () => {
+  const u64 = "A1b2C3d4".repeat(8);
+  assert.equal(redactText(`sess:123:srs_${u64}`), "sess:123:srs_***");
+  const jwt = `eyJ${"A".repeat(20)}.payload_with_underscore.${"C".repeat(20)}_sig`;
+  assert.equal(redactText(`Authorization-ish text Basic ${jwt}`), "Authorization-ish text Basic jwt_***");
+});

@@ -32,23 +32,37 @@ const BEARER_RE = /\b(Bearer)\s+(?!\*\*\*(?=[\s"'`,;)}\]]|$))[^\s"'`,;)}\]]+/gi;
 const BASIC_RE =
   /\b([Bb][Aa][Ss][Ii][Cc])\s+(?!\*\*\*(?=[\s"'`,;)}\]]|$))(?!(?:[A-Z]?[a-z]+|[A-Z]+)(?![A-Za-z0-9+/=]))(?:[A-Za-z0-9+/]{12,}={0,2}|[A-Za-z0-9+/]{8,}={1,2})(?![A-Za-z0-9+/=:_.-])/g;
 
+/**
+ * A JSON escape that writes a control or markup character (\n, \t, \u003c) in
+ * JSON held as text. It ends in a letter or digit, so it is no word boundary,
+ * yet a credential after it starts there. Patterns that start at a boundary
+ * also start after one, capture it as group 1 and write it back.
+ */
+const JSON_ESCAPE = String.raw`\\(?:[bfnrt]|u[0-9A-Fa-f]{4})`;
+
+function startingAt(boundary: string, rest: string, flags: string): RegExp {
+  return new RegExp("(?:(" + JSON_ESCAPE + ")|" + boundary + ")" + rest, flags);
+}
+
+const NOT_AFTER_ALNUM = "(?<![A-Za-z0-9])";
+
 /** Retired sr_live_ project/identity tokens. */
-const TOKEN_RE = /(?<![A-Za-z0-9])sr_live_[A-Za-z0-9_-]+/g;
+const TOKEN_RE = startingAt(NOT_AFTER_ALNUM, "sr_live_[A-Za-z0-9_-]+", "g");
 
 /** Native Player session tokens (srs_ + base64url or dotted JWT). */
-const NATIVE_SESSION_RE = /\bsrs_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/g;
+const NATIVE_SESSION_RE = startingAt(String.raw`\b`, String.raw`srs_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*`, "g");
 
 /** OAuth sealed refresh envelopes (srr_<version>.<sealed>). */
-const REFRESH_ENVELOPE_RE = /\bsrr_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?/g;
+const REFRESH_ENVELOPE_RE = startingAt(String.raw`\b`, String.raw`srr_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?`, "g");
 
 /** Browser device cookie tokens (dtok_<id>.<secret>, optionally environment-prefixed). */
 const DEVICE_COOKIE_RE = /(?:\b(?:stage|qa|development)_)?dtok_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?/g;
 
 /** Customer webhook signing secrets (whsec_ in any Base64 or Base64url alphabet). */
-const WEBHOOK_SECRET_RE = /(?<![A-Za-z0-9])whsec_[A-Za-z0-9+/=_-]+/g;
+const WEBHOOK_SECRET_RE = startingAt(NOT_AFTER_ALNUM, "whsec_[A-Za-z0-9+/=_-]+", "g");
 
 /** Enrollment client credentials (cli_) and browser-provisioning exchange tokens (xchg_): length-bounded so ordinary identifiers stay intact. */
-const CLIENT_CREDENTIAL_RE = /\b(cli|xchg)_[A-Za-z0-9_-]{43,}/g;
+const CLIENT_CREDENTIAL_RE = startingAt(String.raw`\b`, "(cli|xchg)_[A-Za-z0-9_-]{43,}", "g");
 
 /**
  * Unmistakable screenRIG issued prefixes (safe to match across underscore boundaries):
@@ -58,11 +72,14 @@ const CLIENT_CREDENTIAL_RE = /\b(cli|xchg)_[A-Za-z0-9_-]{43,}/g;
  * K/V webhook secrets (srkw_), service client secrets (sr_cs_), SCIM tokens (srscim_),
  * dashboard link tokens (sr_dash_), AgentID claims (agid_), runtime tickets (rtkt_).
  */
-const ISSUED_PREFIX_RE =
-  /(?<![A-Za-z0-9])(srac|srdc|srde|srin|srlv|srsu|srfl|srsl|srtg|srkw|sr_cs|srscim|sr_dash|agid|rtkt)_[A-Za-z0-9_-]+/g;
+const ISSUED_PREFIX_RE = startingAt(
+  NOT_AFTER_ALNUM,
+  "(srac|srdc|srde|srin|srlv|srsu|srfl|srsl|srtg|srkw|sr_cs|srscim|sr_dash|agid|rtkt)_[A-Za-z0-9_-]+",
+  "g",
+);
 
 /** Short 3-letter word-bounded screenRIG prefixes: agent connect (sac_), native device (srd_), native pairing (srp_). */
-const SHORT_ISSUED_PREFIX_RE = /\b(sac|srd|srp)_[A-Za-z0-9_-]+/g;
+const SHORT_ISSUED_PREFIX_RE = startingAt(String.raw`\b`, "(sac|srd|srp)_[A-Za-z0-9_-]+", "g");
 
 /**
  * Fixed base64url header prefixes of all 7 screenRIG signed JWT types
@@ -85,7 +102,7 @@ const SCREENRIG_JWT_PREFIX_RE = new RegExp(
 );
 
 /** Compact 3-segment JWS/JWTs (eyJ... or eyI...), including after an underscore boundary. */
-const JWT_RE = /(?<![A-Za-z0-9])ey[JI][A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{8,}/g;
+const JWT_RE = startingAt(NOT_AFTER_ALNUM, String.raw`ey[JI][A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{8,}`, "g");
 
 /** Form-encoded and query-string secret fields; already-redacted placeholders stay intact. */
 const FORM_SECRET_RE =
@@ -178,16 +195,16 @@ export function redactTextDetected(value: string): RedactResult<string> {
     .replace(SCREENRIG_AUTH_SCHEME_RE, "$1 ***")
     .replace(BEARER_RE, "$1 ***")
     .replace(BASIC_RE, "$1 ***")
-    .replace(TOKEN_RE, REDACTED_TOKEN)
-    .replace(NATIVE_SESSION_RE, "srs_***")
-    .replace(REFRESH_ENVELOPE_RE, "srr_***")
+    .replace(TOKEN_RE, "$1" + REDACTED_TOKEN)
+    .replace(NATIVE_SESSION_RE, "$1srs_***")
+    .replace(REFRESH_ENVELOPE_RE, "$1srr_***")
     .replace(DEVICE_COOKIE_RE, "dtok_***")
-    .replace(WEBHOOK_SECRET_RE, "whsec_***")
-    .replace(CLIENT_CREDENTIAL_RE, "$1_***")
-    .replace(ISSUED_PREFIX_RE, "$1_***")
-    .replace(SHORT_ISSUED_PREFIX_RE, "$1_***")
+    .replace(WEBHOOK_SECRET_RE, "$1whsec_***")
+    .replace(CLIENT_CREDENTIAL_RE, "$1$2_***")
+    .replace(ISSUED_PREFIX_RE, "$1$2_***")
+    .replace(SHORT_ISSUED_PREFIX_RE, "$1$2_***")
     .replace(SCREENRIG_JWT_PREFIX_RE, "jwt_***")
-    .replace(JWT_RE, "jwt_***")
+    .replace(JWT_RE, "$1jwt_***")
     .replace(FORM_SECRET_RE, "$1=***");
 
   if (JSON_JWK_KTY_RE.test(out)) {
