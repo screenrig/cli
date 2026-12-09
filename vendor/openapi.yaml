@@ -2247,51 +2247,6 @@ paths:
                 $ref: '#/components/schemas/ApplicationList'
         default:
           $ref: '#/components/responses/Problem'
-    post:
-      x-screenrig-access: contribute
-      operationId: uploadApplication
-      x-rate-limit-policies:
-        - name: application-upload
-          quota: 10
-          windowSeconds: 60
-      x-rate-limit-admitted-response-headers:
-        - RateLimit-Policy
-        - RateLimit
-      description: Streams one CLI-produced tar.gz directly into bounded durable staging. Metadata is carried in headers so the archive is never base64-wrapped or materialized as JSON by the server. The proxy in front of the API ends a request it has not answered within about 100 s, so a large archive on a slow uplink fails here; POST /api/applications/uploads sends the archive straight to the object store instead. A Propose credential may send it, since a release changes nothing on glass until a playlist pins it.
-      security:
-        - projectBearer: []
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-        - $ref: '#/components/parameters/ArchiveSHA256'
-        - $ref: '#/components/parameters/ExpandedBytes'
-        - $ref: '#/components/parameters/FileCount'
-        - $ref: '#/components/parameters/SDKVersion'
-        - $ref: '#/components/parameters/ApplicationName'
-        - $ref: '#/components/parameters/ApplicationNameEncoded'
-        - $ref: '#/components/parameters/ApplicationContext'
-      requestBody:
-        required: true
-        content:
-          application/gzip:
-            schema:
-              type: string
-              contentMediaType: application/gzip
-              contentEncoding: binary
-              maxLength: 104857600
-      responses:
-        '202':
-          description: Upload accepted
-          headers:
-            RateLimit-Policy:
-              $ref: '#/components/headers/RateLimitPolicy'
-            RateLimit:
-              $ref: '#/components/headers/RateLimit'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationAccepted'
-        default:
-          $ref: '#/components/responses/Problem'
     servers:
       - url: https://screenrig.ai
         description: Backend-owned project dashboard origin
@@ -2322,50 +2277,6 @@ paths:
       servers:
         - url: https://screenrig.ai
           description: Backend-owned project dashboard origin
-    post:
-      x-screenrig-access: contribute
-      operationId: uploadApplicationRelease
-      x-rate-limit-policies:
-        - name: application-upload
-          quota: 10
-          windowSeconds: 60
-      x-rate-limit-admitted-response-headers:
-        - RateLimit-Policy
-        - RateLimit
-      description: Publishes an immutable new release of an owned application using the same bounded tar.gz upload pipeline. If-Match guards the application revision; acceptance increments it, and successful publication increments it again when latest_ready_release changes. Name and application identity are preserved. Existing playlist release pins are not changed; POST /api/applications/{id}/releases/{release_id}/use pins every placement to a release. An identical idempotent retry returns the original operation even after revision changes. The proxy in front of the API ends a request it has not answered within about 100 s, so a large archive on a slow uplink fails here; POST /api/applications/{id}/uploads sends the archive straight to the object store instead. A Propose credential may send it, since a release changes nothing on glass until a playlist pins it.
-      security:
-        - projectBearer: []
-      parameters:
-        - $ref: '#/components/parameters/ResourceID'
-        - $ref: '#/components/parameters/IfMatch'
-        - $ref: '#/components/parameters/IdempotencyKey'
-        - $ref: '#/components/parameters/ArchiveSHA256'
-        - $ref: '#/components/parameters/ExpandedBytes'
-        - $ref: '#/components/parameters/FileCount'
-        - $ref: '#/components/parameters/SDKVersion'
-      requestBody:
-        required: true
-        content:
-          application/gzip:
-            schema:
-              type: string
-              contentMediaType: application/gzip
-              contentEncoding: binary
-              maxLength: 104857600
-      responses:
-        '202':
-          description: Upload accepted
-          headers:
-            RateLimit-Policy:
-              $ref: '#/components/headers/RateLimitPolicy'
-            RateLimit:
-              $ref: '#/components/headers/RateLimit'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationAccepted'
-        default:
-          $ref: '#/components/responses/Problem'
   /api/applications/{id}/releases/{release_id}/use:
     parameters:
       - $ref: '#/components/parameters/ProjectTarget'
@@ -2415,7 +2326,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Declares a direct upload of one CLI-produced tar.gz that creates a new application. The answer is a signed authorization for exactly one object PUT of the archive, so the bytes go straight to the object store and never through the API, whose proxy ends a request it has not answered within about 100 s. PUT the archive to upload_url, then commit with POST /api/applications/uploads/{id}/commit and wait on the operation. The application, its release and the receiving operation exist from this answer on, as after POST /api/applications. An upload not committed within 24 hours fails, and an application that never published a release is removed. The same Idempotency-Key and body answer the same upload with a freshly signed URL. GET /api/capabilities sets features.application_direct_uploads where these routes are served. The dashboard uploads a web app this way too, after its browser prepares the archive as the CLI's app pack does. A Propose credential may send it, since a release changes nothing on glass until a playlist pins it.
+      description: Declares a direct upload of one CLI-produced tar.gz that creates a new application. The answer is a signed authorization for exactly one object PUT of the archive, so the bytes go straight to the object store and never through the API, whose proxy ends a request it has not answered within about 100 s. PUT the archive to upload_url, then commit with POST /api/applications/uploads/{id}/commit and wait on the operation. The application, its release and the receiving operation exist from this answer on. An upload not committed within 24 hours fails, and an application that never published a release is removed. The same Idempotency-Key and body answer the same upload with a freshly signed URL. GET /api/capabilities sets features.application_direct_uploads, which released CLIs read before they upload this way. The dashboard uploads a web app this way too, after its browser prepares the archive as the CLI's app pack does. A Propose credential may send it, since a release changes nothing on glass until a playlist pins it.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -2464,7 +2375,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Declares a direct upload of a new immutable release of an owned application, answered as POST /api/applications/uploads is. If-Match guards the application revision as on POST /api/applications/{id}/releases, and acceptance increments it. The body carries no name; a release keeps its application's name. Existing playlist release pins are not changed. A Propose credential may send it, since a release changes nothing on glass until a playlist pins it.
+      description: Declares a direct upload of a new immutable release of an owned application, answered as POST /api/applications/uploads is. If-Match guards the application revision, and acceptance increments it. The body carries no name; a release keeps its application's name. Existing playlist release pins are not changed. A Propose credential may send it, since a release changes nothing on glass until a playlist pins it.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -2508,7 +2419,7 @@ paths:
     post:
       x-screenrig-access: contribute
       operationId: commitApplicationUpload
-      description: Commits a direct application upload once its PUT has finished. The server checks the staged archive against the declaration (its size and the SHA-256 checksum the object store took with the PUT), copies it into its own upload staging and queues publication. Wait on the returned Operation with GET /api/operations/{id} until it is succeeded or failed, as after POST /api/applications. A commit before the PUT finished answers invalid_request and changes nothing, so it can be sent again; staged bytes that differ from the declaration fail the upload. A repeated commit answers the same operation. A Propose credential may send it, since a release changes nothing on glass until a playlist pins it.
+      description: Commits a direct application upload once its PUT has finished. The server checks the staged archive against the declaration (its size and the SHA-256 checksum the object store took with the PUT) and queues publication. Wait on the returned Operation with GET /api/operations/{id} until it is succeeded or failed. A commit before the PUT finished answers invalid_request and changes nothing, so it can be sent again; staged bytes that differ from the declaration fail the upload. A repeated commit answers the same operation. A Propose credential may send it, since a release changes nothing on glass until a playlist pins it.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -9466,7 +9377,7 @@ paths:
       x-screenrig-access: read
       operationId: streamEvents
       description: >-
-        Replayable project listen stream. Player log records (runtime.reported) are read with GET /api/events?source=log and are not on this stream. Opening this request and every event on it cost nothing, and the stream never closes for balance. Credit headers are omitted. A stream opened with a dashboard session takes one of the project's stream slots like any other. A caller limited to screens (docs/screen-scope.md) receives the same filtered feed as GET /api/events: no frame is sent for a dropped event and stream.cursor keeps the position moving. The scope is read when the stream opens and the folder tree again on a move or folder event; a narrowed scope applies to an open stream when it reconnects.
+        Replayable project listen stream. Player log records (runtime.reported) are read with GET /api/events?source=log and are not on this stream. Opening this request and every event on it cost nothing, and the stream never closes for balance. Credit headers are omitted. A stream opened with a dashboard session takes one of the project's stream slots like any other. A caller limited to screens (docs/screen-scope.md) receives the same filtered feed as GET /api/events: no frame is sent for a dropped event and stream.cursor keeps the position moving. The scope is read again for every batch and the folder tree again on a move or folder event, so a changed scope applies to an agent's open stream from its next batch; a dashboard member's stream ends with stream.resync_required when the member's scope changes. The stream is held at the edge, so an API release never closes it; an edge node that restarts closes it with a retry hint and the client reconnects with its cursor.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -14500,7 +14411,7 @@ paths:
     get:
       x-screenrig-access: read
       operationId: exportMediaContent
-      description: 'Exports the original immutable rendition owned by the authenticated project. A project bearer request counts toward the hourly agent requests of the organization, and completed response bytes are recorded as project_media_export egress. The media identifier is never authority: another project''s identifier returns not_found. The API streams from private storage and never publishes an object key, storage URL, or signed GET. The attachment filename is the media identifier plus the canonical extension for the verified content type. A dashboard session views the same bytes inline: completed bytes are recorded as dashboard_media egress, and the response is private, no-cache so the browser keeps one copy and revalidates it with If-None-Match. A project bearer response stays private, no-store.'
+      description: 'Exports the original immutable rendition owned by the authenticated project. A project bearer request counts toward the hourly agent requests of the organization, and completed response bytes are recorded as project_media_export egress. The media identifier is never authority: another project''s identifier returns not_found. The edge Worker sends the bytes from private storage (it asks with Accept application/vnd.screenrig.object-metadata+json; any other request is feature_unavailable) and the API never publishes an object key, storage URL, or signed GET. The attachment filename is the media identifier plus the canonical extension for the verified content type. A dashboard session views the same bytes inline: completed bytes are recorded as dashboard_media egress, and the response is private, no-cache so the browser keeps one copy and revalidates it with If-None-Match. A project bearer response stays private, no-store.'
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -14755,7 +14666,7 @@ paths:
         description: Thumbnail ETag returned by this route.
     get:
       operationId: getDashboardMediaThumbnail
-      description: 'Returns a small lossy WebP of a ready image owned by the session''s project, so the dashboard''s grids never decode originals. There is one size: it fits inside 512 x 512 with the aspect kept and is never upscaled, and an animated image shows its first frame. The first request generates it and stores it beside the original; later requests stream the stored copy, and deleting the media removes it with the original. Another project''s identifier, video, audio, and media that is not ready return not_found. Range is not accepted. The ETag is strong and names the original and the thumbnail generator, so it is the same on every request and host. The response is private, no-cache, and an If-None-Match that matches, checked after the media resolves in the session''s project, returns 304 without reading the thumbnail. Completed bytes are recorded as dashboard_media egress.'
+      description: 'Names the small lossy WebP thumbnail of a ready image owned by the session''s project, so the dashboard''s grids never decode originals; the edge Worker sends the bytes from object storage (it asks with Accept application/vnd.screenrig.object-metadata+json; any other request is feature_unavailable). There is one size: it fits inside 512 x 512 with the aspect kept and is never upscaled, and an animated image shows its first frame. The media processor makes a missing thumbnail and the answer waits for it, or asks the caller to come back shortly (dependency_timeout or dependency_unavailable with Retry-After). When the Worker finds no thumbnail it can send at the key the answer named, it asks once more with Accept application/vnd.screenrig.object-metadata+json; missing=1: the API checks object storage and answers a problem, never the metadata or a 304. A thumbnail that is absent, or is not the one recorded for the image, is queued again (dependency_unavailable with Retry-After); one stored as recorded is internal_error. Another project''s identifier, video, audio, and media that is not ready return not_found. Range is not accepted. The ETag is strong and names the original and the thumbnail generator, so it is the same on every request and host. The response is private, no-cache, and an If-None-Match that matches, checked after the media resolves in the session''s project, returns 304 without reading the thumbnail. The Worker records the completed bytes as dashboard_media egress.'
       security:
         - dashboardSession: []
       responses:
@@ -17793,7 +17704,7 @@ paths:
         - pairingCookie: []
       responses:
         '200':
-          description: Authenticated temporary pairing SSE. The terminal pairing.claimed data is PairingClaimedEvent and contains only a non-secret completion nonce.
+          description: Authenticated temporary pairing SSE. The terminal pairing.claimed data is PairingClaimedEvent and contains only a non-secret completion nonce. The stream is held at the edge, so an API release never closes it.
           headers:
             Cache-Control:
               schema:
@@ -18073,7 +17984,7 @@ paths:
         description: HTTPS apex browser-link origin
     get:
       operationId: streamBrowserLinkEvents
-      description: Owning-cookie-only replayable SSE with Last-Event-ID. Event data contains safe status fields only. It never contains a provisioning URL/token and does not use the project event stream.
+      description: Owning-cookie-only replayable SSE with Last-Event-ID. Event data contains safe status fields only. It never contains a provisioning URL/token and does not use the project event stream. The stream is held at the edge, so an API release never closes it.
       security:
         - browserLinkCookie: []
       parameters:
@@ -18267,7 +18178,7 @@ paths:
         description: Trusted player/runtime origin
     get:
       operationId: streamNativePairingEvents
-      description: Native-only pairing SSE authenticated by exactly one ScreenRig-Pairing Authorization header. Cookies and query credentials are rejected. The terminal event contains only the non-secret completion nonce.
+      description: Native-only pairing SSE authenticated by exactly one ScreenRig-Pairing Authorization header. Cookies and query credentials are rejected. The terminal event contains only the non-secret completion nonce. The stream is held at the edge, so an API release never closes it.
       security:
         - nativePairingAuthorization: []
       responses:
@@ -20097,17 +20008,6 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/RuntimeProblem'
-        '429':
-          description: Per-client, screen, or organization protected-media egress limit exceeded.
-          headers:
-            Retry-After:
-              schema:
-                type: integer
-                minimum: 1
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/RuntimeProblem'
         default:
           $ref: '#/components/responses/RuntimeProblem'
     head:
@@ -20172,17 +20072,6 @@ paths:
                 type: string
                 enum:
                   - bytes
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/RuntimeProblem'
-        '429':
-          description: Per-client, screen, or organization protected-media egress limit exceeded.
-          headers:
-            Retry-After:
-              schema:
-                type: integer
-                minimum: 1
           content:
             application/problem+json:
               schema:
@@ -20259,17 +20148,6 @@ paths:
                 type: string
                 enum:
                   - bytes
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/RuntimeProblem'
-        '429':
-          description: Per-client, screen, or organization protected-media egress limit exceeded.
-          headers:
-            Retry-After:
-              schema:
-                type: integer
-                minimum: 1
           content:
             application/problem+json:
               schema:
@@ -22496,7 +22374,7 @@ paths:
           schema:
             type: string
             pattern: ^[0-9]+$
-      description: Project support messages on every plan as resumable SSE. event is support.message; id is the project support sequence, data is SupportMessage. after takes precedence over Last-Event-ID. Cursor 0 replays history. Staff, customer and AI messages are distinguished by role. Streams revalidate credentials and active project access. No screenshot or credential data is sent.
+      description: Project support messages on every plan as resumable SSE. event is support.message; id is the project support sequence, data is SupportMessage. after takes precedence over Last-Event-ID. Cursor 0 replays history. Staff, customer and AI messages are distinguished by role. Streams revalidate credentials and active project access. No screenshot or credential data is sent. The stream is held at the edge, so an API release never closes it; an edge node that restarts closes it with a retry hint and the client reconnects with its cursor.
       responses:
         '200':
           description: Support message SSE.
@@ -26203,51 +26081,6 @@ paths:
                 $ref: '#/components/schemas/ApplicationList'
         default:
           $ref: '#/components/responses/Problem'
-    post:
-      x-screenrig-access: contribute
-      operationId: uploadApplicationInProject
-      x-rate-limit-policies:
-        - name: application-upload
-          quota: 10
-          windowSeconds: 60
-      x-rate-limit-admitted-response-headers:
-        - RateLimit-Policy
-        - RateLimit
-      description: Streams one CLI-produced tar.gz directly into bounded durable staging. Metadata is carried in headers so the archive is never base64-wrapped or materialized as JSON by the server. The proxy in front of the API ends a request it has not answered within about 100 s, so a large archive on a slow uplink fails here; POST /api/applications/uploads sends the archive straight to the object store instead. A Propose credential may send it, since a release changes nothing on glass until a playlist pins it.
-      security:
-        - projectBearer: []
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-        - $ref: '#/components/parameters/ArchiveSHA256'
-        - $ref: '#/components/parameters/ExpandedBytes'
-        - $ref: '#/components/parameters/FileCount'
-        - $ref: '#/components/parameters/SDKVersion'
-        - $ref: '#/components/parameters/ApplicationName'
-        - $ref: '#/components/parameters/ApplicationNameEncoded'
-        - $ref: '#/components/parameters/ApplicationContext'
-      requestBody:
-        required: true
-        content:
-          application/gzip:
-            schema:
-              type: string
-              contentMediaType: application/gzip
-              contentEncoding: binary
-              maxLength: 104857600
-      responses:
-        '202':
-          description: Upload accepted
-          headers:
-            RateLimit-Policy:
-              $ref: '#/components/headers/RateLimitPolicy'
-            RateLimit:
-              $ref: '#/components/headers/RateLimit'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationAccepted'
-        default:
-          $ref: '#/components/responses/Problem'
   /api/projects/{project_id}/applications/uploads:
     parameters:
       - name: project_id
@@ -26265,7 +26098,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Declares a direct upload of one CLI-produced tar.gz that creates a new application. The answer is a signed authorization for exactly one object PUT of the archive, so the bytes go straight to the object store and never through the API, whose proxy ends a request it has not answered within about 100 s. PUT the archive to upload_url, then commit with POST /api/applications/uploads/{id}/commit and wait on the operation. The application, its release and the receiving operation exist from this answer on, as after POST /api/applications. An upload not committed within 24 hours fails, and an application that never published a release is removed. The same Idempotency-Key and body answer the same upload with a freshly signed URL. GET /api/capabilities sets features.application_direct_uploads where these routes are served. A Propose credential may send it, since a release changes nothing on glass until a playlist pins it.
+      description: Declares a direct upload of one CLI-produced tar.gz that creates a new application. The answer is a signed authorization for exactly one object PUT of the archive, so the bytes go straight to the object store and never through the API, whose proxy ends a request it has not answered within about 100 s. PUT the archive to upload_url, then commit with POST /api/applications/uploads/{id}/commit and wait on the operation. The application, its release and the receiving operation exist from this answer on. An upload not committed within 24 hours fails, and an application that never published a release is removed. The same Idempotency-Key and body answer the same upload with a freshly signed URL. GET /api/capabilities sets features.application_direct_uploads, which released CLIs read before they upload this way. A Propose credential may send it, since a release changes nothing on glass until a playlist pins it.
       security:
         - projectBearer: []
       parameters:
@@ -30355,29 +30188,6 @@ components:
     WebhookDeliveriesLimit: {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
     OrganizationNotificationDeliveriesBefore: {name: before, in: query, required: false, schema: {type: string, pattern: "^whc3_[0-9a-z]{1,16}_[A-Za-z0-9_-]{1,200}$"}, description: next_cursor of the previous deliveries page.}
     NotificationDeliveriesBefore: {name: before, in: query, required: false, schema: {type: string, pattern: "^whc[12]_[0-9a-z]{1,16}(_[a-z][a-z_]{0,39})?$"}, description: next_cursor of the previous deliveries page. A page that ends among the notices of one event names the last one's condition in its cursor.}
-    ArchiveSHA256: {name: ScreenRig-Archive-SHA256, in: header, required: true, schema: {type: string, pattern: "^[0-9a-f]{64}$"}}
-    ExpandedBytes: {name: ScreenRig-Expanded-Bytes, in: header, required: true, schema: {type: integer, minimum: 1, maximum: 262144000}}
-    FileCount: {name: ScreenRig-File-Count, in: header, required: true, schema: {type: integer, minimum: 1, maximum: 5000}}
-    SDKVersion: {name: ScreenRig-SDK-Version, in: header, required: false, schema: {type: string, maxLength: 64}}
-    ApplicationName:
-      name: ScreenRig-Application-Name
-      in: header
-      required: false
-      description: ASCII application name; mutually exclusive with ScreenRig-Application-Name*. Leading and trailing whitespace is trimmed. Controls and duplicate header values are rejected. The decoded name is limited to 120 Unicode scalar values.
-      schema: {type: string, maxLength: 120}
-    ApplicationContext:
-      name: ScreenRig-Application-Context
-      in: header
-      required: false
-      description: A new application's context, base64url (padding optional) of its UTF-8 markdown text, at most 8 KiB decoded. Required as for every create; refused on a new release (the application keeps its context).
-      schema: {type: string, maxLength: 10924, pattern: "^[A-Za-z0-9_-]*={0,2}$"}
-    ApplicationNameEncoded:
-      name: ScreenRig-Application-Name*
-      in: header
-      required: false
-      description: >-
-        Unicode application name encoded as RFC 8187 UTF-8'' followed by percent-encoded UTF-8 bytes (empty language, exact UTF-8 charset). Mutually exclusive with ScreenRig-Application-Name. Invalid escapes, invalid UTF-8, controls, and duplicate header values are rejected. Leading and trailing whitespace is trimmed; the decoded name is limited to 120 Unicode scalar values. Neither name header may rename a release update. This avoids raw Unicode in HTTP header values.
-      schema: {type: string, maxLength: 1447}
     MediaSyncCursor: {name: cursor, in: query, required: false, schema: {type: string}, description: "The next_cursor of the previous page."}
     MediaSyncAccountFilter: {name: account_id, in: query, required: false, schema: {type: string}, description: Lists only the syncs that read through this account.}
     MediaSyncStateFilter: {name: state, in: query, required: false, schema: {type: string, enum: [active, paused, error]}, description: Lists only the syncs in this state.}
@@ -34909,7 +34719,7 @@ components:
           type: object
           additionalProperties: {type: string}
           description: >-
-            Plain-language consequence of each degraded dependency, keyed by its name, for a client to show verbatim. For example application_processing states that application upload is unavailable and that POST /api/applications answers 500 dependency_unavailable until the workers run. Never carries hosts, addresses, or probe error text.
+            Plain-language consequence of each degraded dependency, keyed by its name, for a client to show verbatim. For example application_processing states that application upload is unavailable and that POST /api/applications/uploads answers dependency_unavailable until the workers run. Never carries hosts, addresses, or probe error text.
     VersionResponse: {type: object, additionalProperties: false, required: [version, commit, api_version, protocol_version], properties: {version: {type: string}, commit: {type: string}, api_version: {type: string}, protocol_version: {type: string}}}
     DocsSearchResponse:
       type: object
@@ -34967,7 +34777,7 @@ components:
         screens_per_project: {type: integer, enum: [0], description: "Always 0: no plan caps screens. Removed in a later release."}
         project_content_bytes: {type: integer, enum: [0], description: "Storage limit of the default plan. Zero means no product storage cap. A custom storage ceiling, when present, still counts committed media, expanded application release trees, and application key/value entries together, including bytes reserved by an upload in flight. The per-request ceilings above are plan-independent transport bounds."}
         founding_period_ends_at: {type: string, format: date-time, description: "When the founding period ends, in RFC 3339 UTC. Accounts created before it are founding accounts: their featureset gives them Plus's features and limits for as long as they exist, and no billing applies before it beyond the metering that runs today."}
-        features: {type: object, additionalProperties: {type: boolean}, description: "Server features. application_direct_uploads is true where POST /api/applications/uploads, POST /api/applications/{id}/uploads and POST /api/applications/uploads/{id}/commit are served."}
+        features: {type: object, additionalProperties: {type: boolean}, description: "Server features. application_direct_uploads is always true: POST /api/applications/uploads, POST /api/applications/{id}/uploads and POST /api/applications/uploads/{id}/commit are the only application upload, and released CLIs read the member before using them."}
     WebsiteSetupCode:
       type: object
       required: [code, expires_at]
@@ -35538,13 +35348,12 @@ components:
     AgentConnection: {type: object, additionalProperties: false, required: [connection_id, name, agent_type, status, capabilities, expires_at, created_at], properties: {connection_id: {type: string, pattern: "^(?:(?:stage|qa|development)_)?acn_"}, name: {type: string}, agent_type: {type: string}, platform: {type: string}, version: {type: string}, install_source: {type: string, pattern: "^[a-z][a-z0-9-]{0,31}(/[a-z0-9][a-z0-9._-]{0,63})?$", description: "Where the sign-in reported the installation came from (claude/screenrig, npm); absent when it reported none."}, status: {type: string, enum: [pending, approved, connected, denied, expired, cancelled]}, capabilities: {type: array, items: {$ref: "#/components/schemas/AgentCapability"}, minItems: 1, uniqueItems: true, description: "Capability areas the installation requested at connection start. A reviewer may approve a subset of these."}, expires_at: {type: string, format: date-time}, created_at: {type: string, format: date-time}, flow: {type: string, enum: [device], description: "device for a screenrig login sign-in, whose approval confirms the user code and chooses the access level; absent otherwise."}, access: {type: string, enum: [read, propose, manage], description: "The access level a device sign-in asked for."}, client_name: {type: string, description: "The OAuth client of a device sign-in."}, project_hint: {type: string, description: "The project a device sign-in suggested; the approver chooses."}, requested_from: {type: string, description: "The client address that started a device sign-in."}, existing_identity: {type: boolean, description: "A device sign-in by an installation that already exists, adding this project or raising its access."}}}
     AgentDisconnectRequest: {type: object, additionalProperties: false, properties: {allow_last_agent: {type: boolean, default: false, description: Explicitly accept loss of the last active agent bearer. A registered dashboard passkey remains independent administrative authority.}}}
     ApplicationRename: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 120, description: "Display name after trimming; controls and empty names are rejected."}}}
-    ApplicationUploadDeclaration: {type: object, additionalProperties: false, required: [sha256, compressed_bytes, expanded_bytes, file_count], description: "Declares one CLI-produced tar.gz, with the metadata a streamed upload sends as headers.", properties: {context: {type: string, maxLength: 8192, description: "The new object's context: markdown saying what it is for, where it is used and how it stays current (at most 8 KiB). An MCP tool call without one is context_required; another agent's create without one is answered with a context_missing warning."}, name: {type: string, maxLength: 120, description: "Name of a new application, trimmed; at most 120 Unicode characters and no controls. Omitted or empty selects a generated name. A release declaration (POST /api/applications/{id}/uploads) must not carry one."}, sha256: {type: string, pattern: "^[0-9a-f]{64}$", description: SHA-256 of the archive bytes.}, compressed_bytes: {type: integer, minimum: 1, maximum: 104857600, description: Size of the archive in bytes.}, expanded_bytes: {type: integer, minimum: 1, maximum: 262144000}, file_count: {type: integer, minimum: 1, maximum: 5000}, sdk_version: {type: string, maxLength: 64}}}
+    ApplicationUploadDeclaration: {type: object, additionalProperties: false, required: [sha256, compressed_bytes, expanded_bytes, file_count], description: "Declares one CLI-produced tar.gz: its digest, sizes and file count.", properties: {context: {type: string, maxLength: 8192, description: "The new object's context: markdown saying what it is for, where it is used and how it stays current (at most 8 KiB). An MCP tool call without one is context_required; another agent's create without one is answered with a context_missing warning."}, name: {type: string, maxLength: 120, description: "Name of a new application, trimmed; at most 120 Unicode characters and no controls. Omitted or empty selects a generated name. A release declaration (POST /api/applications/{id}/uploads) must not carry one."}, sha256: {type: string, pattern: "^[0-9a-f]{64}$", description: SHA-256 of the archive bytes.}, compressed_bytes: {type: integer, minimum: 1, maximum: 104857600, description: Size of the archive in bytes.}, expanded_bytes: {type: integer, minimum: 1, maximum: 262144000}, file_count: {type: integer, minimum: 1, maximum: 5000}, sdk_version: {type: string, maxLength: 64}}}
     ApplicationUploadSession: {type: object, additionalProperties: false, required: [id, application_id, release_id, operation, upload_url, method, headers, expires_at], properties: {warnings: {type: array, maxItems: 9, items: {$ref: "#/components/schemas/ObjectContextWarning"}, description: "Only on the answer to a create an agent made without a context (context_missing), or whose context was not stored (context_not_stored)."}, id: {type: string, description: "Upload identifier, the receiving operation's id. Commit it with POST /api/applications/uploads/{id}/commit."}, application_id: {type: string, description: Application the upload publishes to.}, release_id: {type: string, description: "Release this upload creates. Pin it into a playlist once the operation succeeds."}, operation: {$ref: "#/components/schemas/Operation"}, upload_url: {type: string, format: uri}, method: {type: string, enum: [PUT]}, headers: {type: object, additionalProperties: {type: string}, description: Exact signed request headers; send every field verbatim.}, expires_at: {type: string, format: date-time, description: The PUT must start before this instant.}}}
     ApplicationUploadCommit: {type: object, additionalProperties: false, required: [sha256, compressed_bytes], description: "Names the declared archive again; a commit naming other bytes is refused with invalid_request.", properties: {sha256: {type: string, pattern: "^[0-9a-f]{64}$"}, compressed_bytes: {type: integer, minimum: 1, maximum: 104857600}}}
     Application: {type: object, additionalProperties: false, required: [id, name, revision, created_at, updated_at], properties: {context: {$ref: "#/components/schemas/ObjectContextInline"}, project_id: {type: string, description: "ID of the project that owns the application."}, id: {type: string, description: "ID of the application."}, name: {type: string, description: "Name of the application."}, revision: {type: integer, description: "Counter that increases with each change to the application."}, latest_ready_release: {type: string, description: "Release identifier of the newest ready release. Absent until a first publish reaches the ready state. An application has no state of its own; publish state lives on the operation and the release."}, created_at: {type: string, format: date-time, description: "When the application was created."}, updated_at: {type: string, format: date-time, description: "When the application record last changed."}, last_used_at: {type: string, format: date-time, description: "Server-maintained instant the application's releases were last used on glass (playback.application_started). Absent until first use. Read-only."}}}
     ApplicationList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 500, items: {$ref: "#/components/schemas/Application"}, description: "Applications of the project, newest first."}, next_cursor: {anyOf: [{type: string}, {type: "null"}], description: "Opaque position of the last returned row while more rows remain; null on the last page. Pass it back as after."}, total: {type: integer, minimum: 0, description: "How many rows the list holds across all its pages under the same filters. Present on the first page (a request without after) and absent on later pages."}, publication_counts: {type: object, additionalProperties: false, required: [published, unpublished], description: "How many applications under the same q and ids have a ready release and how many have none, whatever published and use ask. Present on the first page and absent on later pages.", properties: {published: {type: integer, minimum: 0}, unpublished: {type: integer, minimum: 0}}}, use_counts: {type: object, additionalProperties: false, required: [active, inactive, stale, empty], description: "How many applications under the same q, published and ids are of each use, whatever use asks. Present on the first page of a request that names use, and absent otherwise.", properties: {active: {type: integer, minimum: 0}, inactive: {type: integer, minimum: 0}, stale: {type: integer, minimum: 0}, empty: {type: integer, minimum: 0}}}}}
-    OperationAccepted: {type: object, additionalProperties: false, required: [id, release_id, operation_id], properties: {warnings: {type: array, maxItems: 9, items: {$ref: "#/components/schemas/ObjectContextWarning"}, description: "Only on the answer to a create an agent made without a context (context_missing), or whose context was not stored (context_not_stored)."}, id: {type: string, description: Application identifier the upload was attributed to.}, release_id: {type: string, description: "Release identifier created by this upload. Poll the operation and pin this release into a playlist once the operation succeeds."}, operation_id: {type: string}}}
-    Operation: {type: object, additionalProperties: true, required: [id, kind, state, created_at, updated_at], properties: {project_id: {type: string, description: "ID of the project the operation runs in."}, id: {type: string, description: "ID of the operation."}, kind: {type: string, description: "What the operation does, such as media.upload, media.import (screenrig_media_import fetching a file; it ends with upload_id naming its media.upload) or application.publish."}, state: {type: string, enum: [receiving, queued, running, succeeded, failed, cancelled], description: "Receiving means the upload's archive has not arrived yet: a streamed body is still being durably staged, or a direct upload waits for its PUT and commit. Terminal values are succeeded, failed, and cancelled."}, request_id: {type: string, description: "ID of the API request that started the operation."}, created_at: {type: string, description: "When the operation was created."}, updated_at: {type: string, description: "When the operation last changed."}, result: {type: object, additionalProperties: true, description: "A succeeded media.upload carries media_id. A succeeded media.upload that replaced a file (replaceMedia) carries media_id, version and warnings, or status pending_review and review_id under Propose. A succeeded media.generate carries media_id and usage: {quality, credits, usd}. A succeeded canva.publish carries design_id and items (CanvaPublishResult). A succeeded media.import carries upload_id, the media.upload it declared."}, error: {type: object, additionalProperties: true, description: "Present on a failed operation: code is a registered problem code, detail says why, status (when present) is the equivalent HTTP status, and next is a recovery command when there is one. A failed media.upload is terminal. A cause in the file or its commit is invalid_request with status 400, and its detail says to upload the file again: no bytes arrived before the commit, the size, SHA-256 or content type differs from the declaration, the bytes carry another type's signature, the file ends early, or it cannot be read as its content type."}}}
+    Operation: {type: object, additionalProperties: true, required: [id, kind, state, created_at, updated_at], properties: {project_id: {type: string, description: "ID of the project the operation runs in."}, id: {type: string, description: "ID of the operation."}, kind: {type: string, description: "What the operation does, such as media.upload, media.import (screenrig_media_import fetching a file; it ends with upload_id naming its media.upload) or application.publish."}, state: {type: string, enum: [receiving, queued, running, succeeded, failed, cancelled], description: "Receiving means the upload's archive has not arrived yet: the upload waits for its PUT and commit. Terminal values are succeeded, failed, and cancelled."}, request_id: {type: string, description: "ID of the API request that started the operation."}, created_at: {type: string, description: "When the operation was created."}, updated_at: {type: string, description: "When the operation last changed."}, result: {type: object, additionalProperties: true, description: "A succeeded media.upload carries media_id. A succeeded media.upload that replaced a file (replaceMedia) carries media_id, version and warnings, or status pending_review and review_id under Propose. A succeeded media.generate carries media_id and usage: {quality, credits, usd}. A succeeded canva.publish carries design_id and items (CanvaPublishResult). A succeeded media.import carries upload_id, the media.upload it declared."}, error: {type: object, additionalProperties: true, description: "Present on a failed operation: code is a registered problem code, detail says why, status (when present) is the equivalent HTTP status, and next is a recovery command when there is one. A failed media.upload is terminal. A cause in the file or its commit is invalid_request with status 400, and its detail says to upload the file again: no bytes arrived before the commit, the size, SHA-256 or content type differs from the declaration, the bytes carry another type's signature, the file ends early, or it cannot be read as its content type."}}}
     PlaylistFormat:
       description: >-
         What a playlist is authored for: a video wall (PlaylistWallFormat) or a region (PlaylistRegionFormat), never both. A playlist without a format is an ordinary playlist that binds to any screen as the page.
