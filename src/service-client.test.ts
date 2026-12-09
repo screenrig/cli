@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, verify, type KeyObject } from "node:crypto";
-import { renameSync, symlinkSync } from "node:fs";
+import { renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -68,9 +68,10 @@ async function cli(dir: string, argv: string[], transport: FakeTransport, signed
 }
 
 /** Save the service client in dir's default config with login --client-id; nothing is sent. */
-async function saveClient(dir: string, credential: { secretFile: string } | { keyFile: string }): Promise<void> {
+async function saveClient(dir: string, credential: { secretFile: string } | { keyFile: string } | { assertionFile: string }): Promise<void> {
   const transport = new FakeTransport();
-  const flag = "secretFile" in credential ? ["--client-secret-file", credential.secretFile] : ["--client-key-file", credential.keyFile];
+  const flag = "secretFile" in credential ? ["--client-secret-file", credential.secretFile]
+    : "assertionFile" in credential ? ["--client-assertion-file", credential.assertionFile] : ["--client-key-file", credential.keyFile];
   const result = await cli(dir, ["--json", "login", "--client-id", CLIENT, ...flag], transport);
   assert.equal(result.code, 0, result.stdout);
   assert.ok(!result.stdout.includes(SECRET) && !result.stderr.includes(SECRET));
@@ -243,6 +244,68 @@ test("a saved client secret signs in with HTTP Basic, keeps its token in memory 
   }
 });
 
+test("a saved assertion file is sent as the client assertion, read again for every token request and never printed", async () => {
+  const dir = await testTemp("service-assertion-");
+  const configPath = path.join(dir, "screenrig", "config.json");
+  try {
+    const assertionFile = path.join(dir, "oidc-token.txt");
+    const first = "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJpZHAifQ.first_single_use_signature";
+    const second = "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJpZHAifQ.second_single_use_signature";
+    await writeFile(assertionFile, `${first}\n`, { mode: 0o600 });
+    await saveClient(dir, { assertionFile });
+    const config = JSON.parse(await readFile(configPath, "utf8")) as Record<string, unknown>;
+    assert.deepEqual(config.service_client, { client_id: CLIENT, assertion_file: assertionFile });
+    assert.ok(!JSON.stringify(config).includes(first), "the token itself is never stored");
+    const before = await readFile(configPath, "utf8");
+    const sent: string[] = [];
+    const transport = server((req) => {
+      const body = form(req);
+      assert.equal(body.get("grant_type"), "client_credentials");
+      assert.equal(body.get("client_id"), CLIENT);
+      assert.equal(body.get("client_assertion_type"), "urn:ietf:params:oauth:client-assertion-type:jwt-bearer");
+      assert.equal(req.headers?.authorization, undefined);
+      sent.push(body.get("client_assertion")!);
+      return json(200, { access_token: serviceToken(), token_type: "Bearer", expires_in: 900 });
+    });
+    transport.on("GET", "/api/screens", () => {
+      if (sent.length === 1) {
+        writeFileSync(assertionFile, `${second}\n`); // the job writes a fresh token before the next token request
+        return { status: 401, headers: { "www-authenticate": 'Bearer error="invalid_token"', "content-type": "application/problem+json" }, body: { status: 401, code: "unauthorized", title: "Unauthorized", detail: "expired" } };
+      }
+      return json(200, { items: [], next_cursor: null });
+    });
+    const result = await cli(dir, ["--json", "screen", "list"], transport);
+    assert.equal(result.code, 0, result.stdout);
+    assert.deepEqual(sent, [first, second], "the file is read on every token request");
+    assert.ok(!result.stdout.includes(first) && !result.stderr.includes(first) && !result.stdout.includes(second));
+    assert.equal(await readFile(configPath, "utf8"), before);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("an empty or missing assertion file stops the run before a token request", async () => {
+  const dir = await testTemp("service-assertion-empty-");
+  try {
+    const assertionFile = path.join(dir, "oidc-token.txt");
+    await writeFile(assertionFile, "  \n");
+    const transport = new FakeTransport();
+    const empty = await cli(dir, ["--json", "login", "--client-id", CLIENT, "--client-assertion-file", assertionFile], transport);
+    assert.equal(empty.code, ExitCode.Config, empty.stdout);
+    await rm(assertionFile);
+    const missing = await cli(dir, ["--json", "login", "--client-id", CLIENT, "--client-assertion-file", assertionFile], transport);
+    assert.equal(missing.code, ExitCode.Config, missing.stdout);
+    await writeFile(assertionFile, "token");
+    await saveClient(dir, { assertionFile });
+    await rm(assertionFile);
+    const gone = await cli(dir, ["--json", "project", "show"], transport);
+    assert.equal(gone.code, ExitCode.Config, gone.stdout);
+    assert.equal(transport.calls.length + transport.oauthCalls.length, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 async function readdirSafe(dir: string): Promise<string[]> {
   const { readdir } = await import("node:fs/promises");
   return readdir(dir).catch(() => []);
@@ -331,6 +394,7 @@ test("a service client's config refuses agent commands, and login --client-id re
     const secretFile = await writeSecret(dir);
     for (const argv of [["login", "--client-id", "not-a-client", "--client-secret-file", secretFile], ["login", "--client-id", CLIENT],
       ["login", "--client-id", CLIENT, "--client-secret-file", secretFile, "--client-key-file", secretFile],
+      ["login", "--client-id", CLIENT, "--client-secret-file", secretFile, "--client-assertion-file", secretFile],
       ["login", "--client-id", CLIENT, "--client-secret-file", secretFile, "--access", "read"]]) {
       const result = await cli(dir, ["--json", ...argv], transport);
       assert.equal(result.code, ExitCode.Usage, argv.join(" "));

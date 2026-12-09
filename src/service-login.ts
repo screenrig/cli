@@ -18,9 +18,9 @@ function holdsAgentSignIn(file: ScreenRigConfig | undefined): boolean {
 }
 
 /**
- * `screenrig login --client-id scl_… --client-key-file PATH | --client-secret-file PATH`:
- * save a service client in this config. Every later command in this config
- * signs in as that client and reads the key or secret from the named file.
+ * `screenrig login --client-id scl_… --client-key-file PATH | --client-secret-file PATH |
+ * --client-assertion-file PATH`: save a service client in this config. Every later command
+ * in this config signs in as that client and reads the key, secret or assertion from the named file.
  */
 export async function serviceLogin(args: ParsedArgs, runtime: CliRuntime, resolved: ResolvedCommandConfig): Promise<CommandResult> {
   const clientId = flagString(args.flags, "client-id");
@@ -31,11 +31,13 @@ export async function serviceLogin(args: ParsedArgs, runtime: CliRuntime, resolv
   if (flagBool(args.flags, "no-wait")) throw usageError("login --no-wait is for a person's sign-in; a service client signs in at once.");
   const keyFile = flagString(args.flags, "client-key-file");
   const secretFile = flagString(args.flags, "client-secret-file");
-  if (Boolean(keyFile) === Boolean(secretFile)) throw usageError("login --client-id takes exactly one of --client-key-file PATH (the private key) or --client-secret-file PATH (a file holding the secret).");
-  const saved: StoredServiceClient = {
-    client_id: clientId,
-    ...(keyFile ? { key_file: path.resolve(runtime.cwd(), keyFile) } : { secret_file: path.resolve(runtime.cwd(), secretFile!) }),
-  };
+  const assertionFile = flagString(args.flags, "client-assertion-file");
+  const given = [["key_file", keyFile], ["secret_file", secretFile], ["assertion_file", assertionFile]].filter(([, file]) => Boolean(file)) as Array<[keyof StoredServiceClient, string]>;
+  if (given.length !== 1) {
+    throw usageError("login --client-id takes exactly one of --client-key-file PATH (the private key), --client-secret-file PATH (a file holding the secret) or --client-assertion-file PATH (a file holding a token an identity provider issued for the client).");
+  }
+  const [credentialKey, credentialFile] = given[0]!;
+  const saved: StoredServiceClient = { client_id: clientId, [credentialKey]: path.resolve(runtime.cwd(), credentialFile) };
   const service = await serviceCredentialsFromConfig(saved, (file) => readFile(file, "utf8"));
   const fs = runtime.fs;
   await withConfigLock(resolved.configPath, fs, { sleep: runtime.sleep, now: () => runtime.now().getTime() }, async () => {
@@ -59,11 +61,11 @@ export async function serviceLogin(args: ParsedArgs, runtime: CliRuntime, resolv
       next: { command: `screenrig ${next.join(" ")}`, argv: next, reason: "The first project command signs in as the service client." },
     }),
     exitCode: ExitCode.Success,
-    human: `Saved service client ${clientId} in ${resolved.configPath}. Every command with this config signs in as it, reading the ${keyFile ? "key" : "secret"} file each time.`,
+    human: `Saved service client ${clientId} in ${resolved.configPath}. Every command with this config signs in as it, reading the ${credentialKey === "key_file" ? "key" : credentialKey === "secret_file" ? "secret" : "assertion"} file each time.`,
   };
 }
 
-/** `screenrig logout` in a service client's config: forget the saved client. Its key or secret file stays. */
+/** `screenrig logout` in a service client's config: forget the saved client. Its key, secret or assertion file stays. */
 export async function serviceLogout(runtime: CliRuntime, resolved: ResolvedCommandConfig): Promise<CommandResult | undefined> {
   const fs = runtime.fs;
   return withConfigLock(resolved.configPath, fs, { sleep: runtime.sleep, now: () => runtime.now().getTime() }, async () => {
@@ -75,7 +77,7 @@ export async function serviceLogout(runtime: CliRuntime, resolved: ResolvedComma
     return {
       envelope: successEnvelope({ status: "signed_out", service_client_id: saved.client_id, revoked: false }),
       exitCode: ExitCode.Success,
-      human: `Removed service client ${saved.client_id} from ${resolved.configPath}. Its key or secret file is unchanged; revoke the client with screenrig service-client revoke ${saved.client_id}.`,
+      human: `Removed service client ${saved.client_id} from ${resolved.configPath}. Its key, secret or assertion file is unchanged; revoke the client with screenrig service-client revoke ${saved.client_id}.`,
     };
   });
 }

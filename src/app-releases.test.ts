@@ -149,7 +149,30 @@ test("app use-release --apply with every playlist moved has no next and no warni
   assert.deepEqual(answer.envelope!.warnings ?? [], []);
 });
 
-test("app use-release exits non-zero on problems: not ready, other application, proposing credential", async (t) => {
+test("app use-release --apply under Propose reports proposed reviews with exit 0 and a pending_review warning", async (t) => {
+  const invoke = await harness(t);
+  const transport = new FakeTransport().on("POST", `/api/applications/${APP}/releases/${OLD}/use`, () => ({ status: 200, headers: {}, body: {
+    release_id: OLD, dry_run: false, already: 0, screens: 3,
+    playlists: [
+      { playlist_id: "pl_ONE", playlist_name: "Lobby", placements: 1, screen_count: 2, outcome: "proposed", review_id: "rvw_ONE" },
+      { playlist_id: "pl_TWO", playlist_name: "Cafe", placements: 2, screen_count: 1, outcome: "proposed", review_id: "rvw_TWO" },
+      { playlist_id: "pl_SAME", playlist_name: "Bar", placements: 0, screen_count: 0, outcome: "unchanged" },
+    ],
+  } }));
+  const answer = await invoke(["--json", "app", "use-release", APP, OLD, "--apply"], transport);
+  assert.equal(answer.code, 0, answer.output);
+  assert.deepEqual(answer.envelope!.warnings.map((warning: { code: string }) => warning.code), ["pending_review"]);
+  assert.match(answer.envelope!.warnings[0].message, /rvw_ONE, rvw_TWO/);
+  assert.equal(answer.envelope!.data.next.command, "screenrig reviews show rvw_ONE");
+  const human = await invoke(["--human", "app", "use-release", APP, OLD, "--apply"], transport);
+  assert.equal(human.code, 0, human.output);
+  assert.match(human.output, new RegExp(`^${APP} moved to ${OLD}: 0 applied, 2 proposed for review, 1 unchanged, 0 refused \\(3 screens\\)$`, "m"));
+  assert.match(human.output, /^pl_ONE\s+Lobby\s+1\s+2\s+proposed \(review rvw_ONE\)$/m);
+  assert.match(human.output, /^proposed 2 reviews: rvw_ONE, rvw_TWO; /m);
+  assert.match(human.output, /^next: screenrig reviews show rvw_ONE$/m);
+});
+
+test("app use-release exits non-zero on problems: not ready, other application, read-only credential", async (t) => {
   const invoke = await harness(t);
   for (const [status, code, exit] of [[409, "resource_conflict", 5], [404, "not_found", 4], [403, "forbidden", 3]] as const) {
     const transport = new FakeTransport().on("POST", `/api/applications/${APP}/releases/${OLD}/use`, () => problem(status, code, "Refused."));

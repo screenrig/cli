@@ -10,7 +10,7 @@ info:
 
     Project routes accept the existing project bearer, or an agent identity bearer with exactly one ScreenRig-Project header naming the target project. Identity capabilities are bounded by that project membership on every request; no default or last-used project is inferred. A project bearer remains bound to its project; a supplied target must match it.
 
-    Every bearer operation names its access class in x-screenrig-access: read (GET, HEAD, and POSTs that only compute), contribute (media upload and edit, support, feedback, screenshot capture, ad drafts and quotes, review withdraw), review (playlist create and update, screen assign, playlist schedules and takeovers), write (anything else that changes state, signs, publishes, commands a screen or writes K/V) or costly (an explicit command that spends or reserves advertising credit). A Read only credential passes read operations only. A Propose credential passes read and contribute, and a review operation answers 202 pending_review with a review instead of applying (docs/reviews.md). Manage passes all five. The others are refused 403 insufficient_access. The level that counts is the effective access: the credential's level, held to Propose while the project requires review for agent changes or while the agent's responsible person cannot approve. On read operations a credential below effective Manage receives each credential-bearing string, such as a webhook receiver URL, empty, with a sibling <name>_redacted: true (url_redacted), so the response keeps its types.
+    Every bearer operation names its access class in x-screenrig-access: read (GET, HEAD, and POSTs that only compute), contribute (media upload and edit, web app release upload, support, feedback, screenshot capture, ad drafts and quotes, review withdraw), review (playlist create and update, using a web app release everywhere, screen assign, playlist schedules and takeovers), write (anything else that changes state, signs, publishes, commands a screen or writes K/V) or costly (an explicit command that spends or reserves advertising credit). A Read only credential passes read operations only. A Propose credential passes read and contribute, and a review operation answers 202 pending_review with a review instead of applying (docs/reviews.md). Manage passes all five. The others are refused 403 insufficient_access. The level that counts is the effective access: the credential's level, held to Propose while the project requires review for agent changes or while the agent's responsible person cannot approve. On read operations a credential below effective Manage receives each credential-bearing string, such as a webhook receiver URL, empty, with a sibling <name>_redacted: true (url_redacted), so the response keeps its types.
 
     A project member or agent can be limited to screen folders (each with every folder inside it) and single screens (screen_scope, docs/screen-scope.md). Such a caller reads and acts on its screens only: lists leave the others out, a route that names a screen, folder, selector or audience outside the scope answers 403 outside_screen_scope (an unknown id answers the same, and a write is refused whole, never narrowed), and routes that are not about screens or content are refused the same way. A member limited to screens who cannot approve reviews does not change what plays (403 approver_required). A protected screen folder (ScreenFolder.protected) makes every change that reaches its screens a review decided by a second approver, answered 202 pending_review at every access level; changes with no review form answer 409 protected_target.
 
@@ -1659,7 +1659,7 @@ paths:
     post:
       operationId: oauthToken
       description: >-
-        OAuth 2.0 token endpoint (RFC 6749 §3.2) for agent JWTs. grant_type refresh_token rotates an opaque refresh credential (RFC 9700): every use returns a new pair; a request_id (16 to 200 characters) makes an exact retry return the same response while its credential and grant are live and the successor is still current, without an elapsed-time retry deadline. Any other reuse of a superseded refresh token revokes the whole family (invalid_grant). A removed selected membership or project returns invalid_scope with error_description beginning "project_selection_inactive:"; the refresh credential is not consumed. Discover live memberships with GET /api/projects, intersect them with the previously consented selection, and retry with projects= and a new request_id. Never end the refresh family for this selection error. Requested scope narrowing applies independently to every project and to identity authority; an explicit scope without identity excludes identity authority. grant_type urn:ietf:params:oauth:grant-type:token-exchange (RFC 8693) with subject_token_type urn:screenrig:token-type:identity-credential or urn:screenrig:token-type:project-token answers unsupported_token_type: legacy credentials are retired, and the installation signs in again with screenrig login. resource (RFC 8707) is https://api.<domain>/api or absent; projects selects up to 64 consented project IDs. Omission selects all only when the set fits; otherwise the client must choose a subset. project_id selects one during the compatibility release. A connected app's grant has the single resource https://api.<domain>/mcp, which a refresh may omit. Clients are public (client_id only), or a connected app whose metadata declares private_key_jwt authenticates with client_assertion_type urn:ietf:params:oauth:client-assertion-type:jwt-bearer and a client_assertion (iss and sub its client_id, aud the issuer or this endpoint as one string, exp within 5 minutes of iat, a jti used once, kid naming one of its keys; EdDSA, ES256, ES384, ML-DSA-44, ML-DSA-65, ML-DSA-87, RS256 or PS384). grant_type authorization_code redeems a connected app's code within 60 seconds with the exact redirect_uri and the PKCE code_verifier; resource must be absent or the one authorized; a second redemption revokes the grant the code created. grant_type client_credentials is a service client's: it authenticates with a client assertion (one of its registered keys) or its secret by HTTP Basic (client_secret_basic; a secret in the body is refused) and receives a 15-minute service token for its project, audience api or (resource https://api.<domain>/mcp) mcp, scope within its capabilities and access level, and no refresh token; 600 per client per hour. Errors are RFC 6749 JSON {error, error_description} with Cache-Control no-store; while the server does not issue it answers temporarily_unavailable (503). Rate limits answer 429 rate_limited with Retry-After: 1200 requests per client address per hour on this and the revocation endpoint, 60 refreshes per grant per hour, 30 exchanges per legacy credential per hour. grant_type urn:ietf:params:oauth:grant-type:device_code (RFC 8628 §3.4) polls a device sign-in: authorization_pending until a person approves it, slow_down when polled sooner than the interval (which then grows by 5 seconds), access_denied when denied, expired_token after 10 minutes, then the token response. A new installation receives a token pair; a sign-in started with an existing installation's access token adds the approved project to that grant and receives an access token only, without rotating the refresh token. Polling the same device_code again returns the same response until the grant first rotates or 10 minutes pass, then invalid_grant. POST only, form-encoded, no query string.
+        OAuth 2.0 token endpoint (RFC 6749 §3.2) for agent JWTs. grant_type refresh_token rotates an opaque refresh credential (RFC 9700): every use returns a new pair; a request_id (16 to 200 characters) makes an exact retry return the same response while its credential and grant are live and the successor is still current, without an elapsed-time retry deadline. Any other reuse of a superseded refresh token revokes the whole family (invalid_grant). A removed selected membership or project returns invalid_scope with error_description beginning "project_selection_inactive:"; the refresh credential is not consumed. Discover live memberships with GET /api/projects, intersect them with the previously consented selection, and retry with projects= and a new request_id. Never end the refresh family for this selection error. Requested scope narrowing applies independently to every project and to identity authority; an explicit scope without identity excludes identity authority. grant_type urn:ietf:params:oauth:grant-type:token-exchange (RFC 8693) with subject_token_type urn:screenrig:token-type:identity-credential or urn:screenrig:token-type:project-token answers unsupported_token_type: legacy credentials are retired, and the installation signs in again with screenrig login. resource (RFC 8707) is https://api.<domain>/api or absent; projects selects up to 64 consented project IDs. Omission selects all only when the set fits; otherwise the client must choose a subset. project_id selects one during the compatibility release. A connected app's grant has the single resource https://api.<domain>/mcp, which a refresh may omit. Clients are public (client_id only), or a connected app whose metadata declares private_key_jwt authenticates with client_assertion_type urn:ietf:params:oauth:client-assertion-type:jwt-bearer and a client_assertion (iss and sub its client_id, aud the issuer or this endpoint as one string, exp within 5 minutes of iat, a jti used once, kid naming one of its keys; EdDSA, ES256, ES384, ML-DSA-44, ML-DSA-65, ML-DSA-87, RS256 or PS384). grant_type authorization_code redeems a connected app's code within 60 seconds with the exact redirect_uri and the PKCE code_verifier; resource must be absent or the one authorized; a second redemption revokes the grant the code created. grant_type client_credentials is a service client's: it authenticates with a client assertion (one of its registered keys) or its secret by HTTP Basic (client_secret_basic; a secret in the body is refused) and receives a 10-minute service token for its project, audience api or (resource https://api.<domain>/mcp) mcp, scope within its capabilities and access level, and no refresh token; 600 per client per hour. A GitHub trust (a service client with github and application_id) sends client_id and, as its client_assertion, a GitHub Actions OIDC token: issuer https://token.actions.githubusercontent.com, RS256 by one of GitHub's published keys, aud the issuer of this server as one string, at most 5 minutes long, its jti used once, and its repository and ref or environment the trust's (the first token pins the repository's and owner's ids); it receives the API audience only (invalid_target for mcp). Errors are RFC 6749 JSON {error, error_description} with Cache-Control no-store; while the server does not issue it answers temporarily_unavailable (503). Rate limits answer 429 rate_limited with Retry-After: 1200 requests per client address per hour on this and the revocation endpoint, 60 refreshes per grant per hour, 30 exchanges per legacy credential per hour. grant_type urn:ietf:params:oauth:grant-type:device_code (RFC 8628 §3.4) polls a device sign-in: authorization_pending until a person approves it, slow_down when polled sooner than the interval (which then grows by 5 seconds), access_denied when denied, expired_token after 10 minutes, then the token response. A new installation receives a token pair; a sign-in started with an existing installation's access token adds the approved project to that grant and receives an access token only, without rotating the refresh token. Polling the same device_code again returns the same response until the grant first rotates or 10 minutes pass, then invalid_grant. POST only, form-encoded, no query string.
       security: []
       requestBody:
         required: true
@@ -2248,7 +2248,7 @@ paths:
         default:
           $ref: '#/components/responses/Problem'
     post:
-      x-screenrig-access: write
+      x-screenrig-access: contribute
       operationId: uploadApplication
       x-rate-limit-policies:
         - name: application-upload
@@ -2257,7 +2257,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Streams one CLI-produced tar.gz directly into bounded durable staging. Metadata is carried in headers so the archive is never base64-wrapped or materialized as JSON by the server. The proxy in front of the API ends a request it has not answered within about 100 s, so a large archive on a slow uplink fails here; POST /api/applications/uploads sends the archive straight to the object store instead.
+      description: Streams one CLI-produced tar.gz directly into bounded durable staging. Metadata is carried in headers so the archive is never base64-wrapped or materialized as JSON by the server. The proxy in front of the API ends a request it has not answered within about 100 s, so a large archive on a slow uplink fails here; POST /api/applications/uploads sends the archive straight to the object store instead. A Propose credential may send it, since a release changes nothing on glass until a playlist pins it.
       security:
         - projectBearer: []
       parameters:
@@ -2323,7 +2323,7 @@ paths:
         - url: https://screenrig.ai
           description: Backend-owned project dashboard origin
     post:
-      x-screenrig-access: write
+      x-screenrig-access: contribute
       operationId: uploadApplicationRelease
       x-rate-limit-policies:
         - name: application-upload
@@ -2332,7 +2332,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Publishes an immutable new release of an owned application using the same bounded tar.gz upload pipeline. If-Match guards the application revision; acceptance increments it, and successful publication increments it again when latest_ready_release changes. Name and application identity are preserved. Existing playlist release pins are not changed; POST /api/applications/{id}/releases/{release_id}/use pins every placement to a release. An identical idempotent retry returns the original operation even after revision changes. The proxy in front of the API ends a request it has not answered within about 100 s, so a large archive on a slow uplink fails here; POST /api/applications/{id}/uploads sends the archive straight to the object store instead.
+      description: Publishes an immutable new release of an owned application using the same bounded tar.gz upload pipeline. If-Match guards the application revision; acceptance increments it, and successful publication increments it again when latest_ready_release changes. Name and application identity are preserved. Existing playlist release pins are not changed; POST /api/applications/{id}/releases/{release_id}/use pins every placement to a release. An identical idempotent retry returns the original operation even after revision changes. The proxy in front of the API ends a request it has not answered within about 100 s, so a large archive on a slow uplink fails here; POST /api/applications/{id}/uploads sends the archive straight to the object store instead. A Propose credential may send it, since a release changes nothing on glass until a playlist pins it.
       security:
         - projectBearer: []
       parameters:
@@ -2372,10 +2372,10 @@ paths:
       - $ref: '#/components/parameters/ResourceID'
       - {name: release_id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 120}}
     post:
-      x-screenrig-access: write
+      x-screenrig-access: review
       operationId: useApplicationRelease
       description: >-
-        Pins every placement of the application to one of its ready releases: each application primitive of the project's playlists that pins another release (temporary playlists excepted) moves to release_id, one playlist write each, so the screens that show those playlists converge on it. It rolls an application back to an earlier release, or forward to the latest, without editing each playlist. With dry_run nothing is written and every playlist answers would_change. Otherwise each playlist answers applied (with its new revision), unchanged (already pinned) or refused with the problem a write of that playlist would answer, such as an unapproved playlist, a template without playlist templates in the plan, or params that differ from another primitive pinning the release in that playlist. Playlists are written one at a time, so a refusal leaves the others applied; send the request again to retry, which skips what is already pinned. A credential that proposes cannot apply it (forbidden), and from the dashboard only the owner or a member who can approve can. A release that is not ready is resource_conflict; one of another application is not_found.
+        Pins every placement of the application to one of its ready releases: each application primitive of the project's playlists that pins another release (temporary playlists excepted) moves to release_id, one playlist write each, so the screens that show those playlists converge on it. It rolls an application back to an earlier release, or forward to the latest, without editing each playlist. With dry_run nothing is written and every playlist answers would_change. Otherwise each playlist answers applied (with its new revision), unchanged (already pinned) or refused with the problem a write of that playlist would answer, such as an unapproved playlist, a template without playlist templates in the plan, or params that differ from another primitive pinning the release in that playlist. Playlists are written one at a time, so a refusal leaves the others applied; send the request again to retry, which skips what is already pinned. A credential that proposes (Propose access) may dry-run it; applying it proposes one review per playlist that would change instead of writing it, and each of those playlists answers proposed with its review_id (a review of the playlist change, docs/reviews.md) while the status stays 200 and every playlist keeps its release until a person approves; the other outcomes keep their meaning. From the dashboard only the owner or a member who can approve can apply. A release that is not ready is resource_conflict; one of another application is not_found.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -2406,7 +2406,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/ProjectTarget'
     post:
-      x-screenrig-access: write
+      x-screenrig-access: contribute
       operationId: createApplicationUpload
       x-rate-limit-policies:
         - name: application-upload
@@ -2415,7 +2415,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Declares a direct upload of one CLI-produced tar.gz that creates a new application. The answer is a signed authorization for exactly one object PUT of the archive, so the bytes go straight to the object store and never through the API, whose proxy ends a request it has not answered within about 100 s. PUT the archive to upload_url, then commit with POST /api/applications/uploads/{id}/commit and wait on the operation. The application, its release and the receiving operation exist from this answer on, as after POST /api/applications. An upload not committed within 24 hours fails, and an application that never published a release is removed. The same Idempotency-Key and body answer the same upload with a freshly signed URL. GET /api/capabilities sets features.application_direct_uploads where these routes are served. The dashboard uploads a web app this way too, after its browser prepares the archive as the CLI's app pack does.
+      description: Declares a direct upload of one CLI-produced tar.gz that creates a new application. The answer is a signed authorization for exactly one object PUT of the archive, so the bytes go straight to the object store and never through the API, whose proxy ends a request it has not answered within about 100 s. PUT the archive to upload_url, then commit with POST /api/applications/uploads/{id}/commit and wait on the operation. The application, its release and the receiving operation exist from this answer on, as after POST /api/applications. An upload not committed within 24 hours fails, and an application that never published a release is removed. The same Idempotency-Key and body answer the same upload with a freshly signed URL. GET /api/capabilities sets features.application_direct_uploads where these routes are served. The dashboard uploads a web app this way too, after its browser prepares the archive as the CLI's app pack does. A Propose credential may send it, since a release changes nothing on glass until a playlist pins it.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -2455,7 +2455,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/ProjectTarget'
     post:
-      x-screenrig-access: write
+      x-screenrig-access: contribute
       operationId: createApplicationReleaseUpload
       x-rate-limit-policies:
         - name: application-upload
@@ -2464,7 +2464,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Declares a direct upload of a new immutable release of an owned application, answered as POST /api/applications/uploads is. If-Match guards the application revision as on POST /api/applications/{id}/releases, and acceptance increments it. The body carries no name; a release keeps its application's name. Existing playlist release pins are not changed.
+      description: Declares a direct upload of a new immutable release of an owned application, answered as POST /api/applications/uploads is. If-Match guards the application revision as on POST /api/applications/{id}/releases, and acceptance increments it. The body carries no name; a release keeps its application's name. Existing playlist release pins are not changed. A Propose credential may send it, since a release changes nothing on glass until a playlist pins it.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -2506,9 +2506,9 @@ paths:
     parameters:
       - $ref: '#/components/parameters/ProjectTarget'
     post:
-      x-screenrig-access: write
+      x-screenrig-access: contribute
       operationId: commitApplicationUpload
-      description: Commits a direct application upload once its PUT has finished. The server checks the staged archive against the declaration (its size and the SHA-256 checksum the object store took with the PUT), copies it into its own upload staging and queues publication. Wait on the returned Operation with GET /api/operations/{id} until it is succeeded or failed, as after POST /api/applications. A commit before the PUT finished answers invalid_request and changes nothing, so it can be sent again; staged bytes that differ from the declaration fail the upload. A repeated commit answers the same operation.
+      description: Commits a direct application upload once its PUT has finished. The server checks the staged archive against the declaration (its size and the SHA-256 checksum the object store took with the PUT), copies it into its own upload staging and queues publication. Wait on the returned Operation with GET /api/operations/{id} until it is succeeded or failed, as after POST /api/applications. A commit before the PUT finished answers invalid_request and changes nothing, so it can be sent again; staged bytes that differ from the declaration fail the upload. A repeated commit answers the same operation. A Propose credential may send it, since a release changes nothing on glass until a playlist pins it.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -14960,7 +14960,7 @@ paths:
     get:
       x-screenrig-access: read
       operationId: getAdvertisingReviewContent
-      description: Streams only the exact creative revision this seller's own review refers to. Ownership stays with the buyer project; no object key or signed location is published, and no other buyer media is reachable. The ETag is the creative's strong SHA-256 and never changes for a review. A dashboard session response is private, no-cache, so the browser keeps one copy and revalidates it; a project bearer response stays private, no-store.
+      description: Streams only the exact creative revision this seller's own review refers to. Ownership stays with the buyer project; no object key or signed location is published, and no other buyer media is reachable. The ETag is the creative's strong SHA-256 and never changes for a review. A dashboard session response is private, no-cache, so the browser keeps one copy and revalidates it; a project bearer response stays private, no-store. The edge Worker sends the bytes from object storage; it makes this request with the caller's own credential and Accept application/vnd.screenrig.object-metadata+json, and the answer names the creative's object by the parts of its key (the buyer's project and media), its identity, the egress kind the Worker records and the project that pays, never the key.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -15230,6 +15230,12 @@ paths:
       operationId: listServiceClients
       description: >-
         The project's service clients (spec: a customer's server, script or CI job owned by the project), newest first, live and revoked, with their public keys, secret ids and usage; never a secret or its digest. Needs the project capability.
+      parameters:
+        - name: application_id
+          in: query
+          required: false
+          description: Lists only the GitHub trusts of this application.
+          schema: {type: string}
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -15246,7 +15252,7 @@ paths:
       x-screenrig-access: write
       operationId: createServiceClient
       description: >-
-        Creates a service client owned by the project with a name, capabilities (omitted means all six; each must be one the manager holds, else 403), access (read, the default, or manage), and a public JWK key (EC P-384 (recommended), ML-DSA (AKP), OKP Ed25519 or EC P-256; an RSA key is refused) and/or secret true. The secret is returned once, here only. The organization's plan sets its live clients (API keys) across its projects: none on Standard (402 feature_not_in_plan), 1 on Plus, 10 on Premium and Education, no plan cap on Enterprise within a ceiling of 200 (409 service_client_limit_reached past either). Agents need identity scope, live identity Manage, their own Manage grant with the project capability on the project, and a live organization admin role; a person uses the dashboard session with project_id and a fresh proof (kind service_client_change, subject the client id, or the project id when creating) in the body. A service token is refused 403. A member limited to screens does not connect agents, issue credentials or manage the project's people: outside_screen_scope (ask the project owner).
+        Creates a service client owned by the project with a name, capabilities (omitted means all six; each must be one the manager holds, else 403), access (read, the default, or manage), and a public JWK key (EC P-384 (recommended), ML-DSA (AKP), OKP Ed25519 or EC P-256; an RSA key is refused) and/or secret true. The secret is returned once, here only. The organization's plan sets its live clients (API keys) across its projects: none on Standard (402 feature_not_in_plan), 1 on Plus, 10 on Premium and Education, no plan cap on Enterprise within a ceiling of 200 (409 service_client_limit_reached past either). A GitHub trust (application_id with github; docs/github-trusts.md) is on every plan and outside the plan's API keys, at most 10 per application (409 github_trust_limit_reached). Agents need identity scope, live identity Manage, their own Manage grant with the project capability on the project, and a live organization admin role; a person uses the dashboard session with project_id and a fresh proof (kind service_client_change, subject the client id, or the project id when creating) in the body. A service token is refused 403. A member limited to screens does not connect agents, issue credentials or manage the project's people: outside_screen_scope (ask the project owner).
       security:
         - agentIdentityBearer: []
         - dashboardSession: []
@@ -18721,6 +18727,151 @@ paths:
           $ref: '#/components/responses/RuntimeProblem'
         default:
           $ref: '#/components/responses/RuntimeProblem'
+  /screen/screenshot/uploads:
+    servers:
+      - url: https://play.screenrig.ai
+        description: Trusted player/runtime origin
+    post:
+      operationId: postRuntimeScreenshotUpload
+      description: The edge Worker's first call for a Player's PUT /screen/screenshot, made with the Player's own credential. The Worker takes the image and the origin sees JSON only. The body declares the image (capture_id, content_type image/webp, bytes at most 2097152), or reports a failed capture with failure_reason (unsupported_surface, capture_failed, not_on_glass; any other value is recorded as capture_failed), which answers 204 and ends the capture. Otherwise the answer names the object_key the Worker writes the image under, the region whose bucket holds it (absent when the server places no projects, which reads the shared bucket) and max_bytes. The capture must be the screen's pending one, else resource_conflict. The object is a staging key; commit makes it the capture's image.
+      security:
+        - pairedRuntimeCookie: []
+        - nativeSessionAuthorization: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [capture_id]
+              properties:
+                capture_id: {$ref: '#/components/schemas/ScreenshotCaptureID'}
+                content_type: {type: string, enum: [image/webp]}
+                bytes: {type: integer, minimum: 1, maximum: 2097152}
+                failure_reason: {type: string}
+      responses:
+        '200':
+          description: Where to write the image.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [capture_id, object_key, max_bytes]
+                properties:
+                  capture_id: {type: string}
+                  object_key: {type: string}
+                  region: {type: string}
+                  max_bytes: {type: integer}
+        '204':
+          description: The capture failure was recorded.
+        '400':
+          $ref: '#/components/responses/RuntimeProblem'
+        '401':
+          $ref: '#/components/responses/RuntimeProblem'
+        '403':
+          $ref: '#/components/responses/RuntimeProblem'
+        '409':
+          $ref: '#/components/responses/RuntimeProblem'
+        default:
+          $ref: '#/components/responses/RuntimeProblem'
+  /screen/screenshot/commits:
+    servers:
+      - url: https://play.screenrig.ai
+        description: Trusted player/runtime origin
+    post:
+      operationId: postRuntimeScreenshotCommit
+      description: The edge Worker's second call for a Player's PUT /screen/screenshot, after it wrote the image at the key the upload named. The origin checks the stored object (its size, its SHA-256 where the store reports one, then the bytes themselves, which must be the still WebP the body names) and commits it as the screen's one slot, publishes screen.screenshot_ready and judges the picture, as the PUT of the same bytes did. A missing or different object is invalid_request, a capture that is not the pending one resource_conflict.
+      security:
+        - pairedRuntimeCookie: []
+        - nativeSessionAuthorization: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [capture_id, content_type, sha256, bytes]
+              properties:
+                capture_id: {$ref: '#/components/schemas/ScreenshotCaptureID'}
+                content_type: {type: string, enum: [image/webp]}
+                sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+                bytes: {type: integer, minimum: 1, maximum: 2097152}
+      responses:
+        '204':
+          description: The image is the screen's current screenshot.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - no-store
+        '400':
+          $ref: '#/components/responses/RuntimeProblem'
+        '401':
+          $ref: '#/components/responses/RuntimeProblem'
+        '403':
+          $ref: '#/components/responses/RuntimeProblem'
+        '409':
+          $ref: '#/components/responses/RuntimeProblem'
+        default:
+          $ref: '#/components/responses/RuntimeProblem'
+  /screen/media/{media_id}:
+    servers:
+      - url: https://play.screenrig.ai
+        description: Trusted player/runtime origin
+    get:
+      operationId: getRuntimeMediaMetadata
+      description: The edge Worker's read of Player media it cannot answer from its own record, made with the Player's own credential and Accept application/vnd.screenrig.object-metadata+json. A paired screen's session reads every ready media file of its own project and of the organization Library that project reads, as /media/{media_id} does. The answer names the stored object by the parts of its key (project_id, resource_id, key_digest, key_suffix), its sha256 and bytes, the region whose bucket holds it and the headers the Worker sends, never the key; Range and If-None-Match are answered as the bytes were (206 document, 304, 416). ?sha= is the identity the Player's manifest names; the answer is always the current one and the Worker compares. Any other Accept is feature_unavailable. The origin serves no media byte.
+      security:
+        - runtimeCookie: []
+        - nativeSessionAuthorization: []
+      parameters:
+        - name: media_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sha
+          in: query
+          required: false
+          schema:
+            type: string
+        - $ref: '#/components/parameters/Range'
+      responses:
+        '200':
+          description: The object-metadata document.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/vnd.screenrig.object-metadata+json:
+              schema:
+                type: object
+        '304':
+          description: The If-None-Match validator is the object's.
+        '404':
+          description: not_found - the media is not this screen's or its Library's, or is not ready; feature_unavailable - the request did not ask for the metadata document.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/RuntimeProblem'
+        '416':
+          description: invalid_range.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/RuntimeProblem'
+        default:
+          $ref: '#/components/responses/RuntimeProblem'
   /screen/adslots/resolve:
     servers:
       - url: https://play.screenrig.ai
@@ -19730,7 +19881,7 @@ paths:
         description: Trusted player/runtime origin
     get:
       operationId: getAdDecisionContent
-      description: Serves the one private object bound to an issued decision. Authority is the live paired identity plus the decision binding; the buyer project and media ID are resolved server-side, never from the caller, and no object key or signed URL is published. A zero-length probe returns metadata only.
+      description: Serves the one private object bound to an issued decision. Authority is the live paired identity plus the decision binding; the buyer project and media ID are resolved server-side, never from the caller, and no object key or signed URL is published. A zero-length probe returns metadata only. The edge Worker sends the bytes from object storage; it makes this request with the Player's own credential on every read and Accept application/vnd.screenrig.object-metadata+json, and the answer, private and never stored, names the creative's object by the parts of its key and its identity after the same live decision, hold, grant and playback-window checks.
       security:
         - runtimeCookie: []
         - nativeSessionAuthorization: []
@@ -20148,7 +20299,7 @@ paths:
       - $ref: '#/components/parameters/SecFetchDest'
     get:
       operationId: getNativeWebappPackage
-      description: Retrieves the normalized immutable package for one uploaded application release so a paired native player can retain its authorized last-known-good release across process restart and temporary network loss. The paired-device cookie, exact screen grant, manifest revision, content-access generation, release membership, and ready package metadata are checked on every request. Project tokens, release cookies, external iframe primitives, and direct object-storage access never authorize package bytes.
+      description: Retrieves the normalized immutable package for one uploaded application release so a paired native player can retain its authorized last-known-good release across process restart and temporary network loss. The paired-device cookie, exact screen grant, manifest revision, content-access generation, release membership, and ready package metadata are checked on every request. Project tokens, release cookies, external iframe primitives, and direct object-storage access never authorize package bytes. The edge Worker sends the bytes from object storage; it makes this request with the Player's own credential and Accept application/vnd.screenrig.object-metadata+json, and the answer is the package's object-metadata document (key_layout package, key_digest the package's SHA-256, its size and the headers to send) with the same authorization, 304 and 416 answers.
       security:
         - pairedDeviceCookie: []
         - nativeSessionAuthorization: []
@@ -20753,7 +20904,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Signs in the person identified by verified email and password. Unknown email, no password, and wrong password return the same 401 password_invalid response. Opens the last-used project if still a membership, otherwise the most recent membership, or no project. An address at a domain whose organization requires single sign-on is refused with 403 sso_required before any account is looked up, so the answer does not depend on whether a person holds the address; POST /api/sso/starts signs that person in through their identity provider. An address at a domain whose organization turned on passkey-only sign-in (PUT /api/organizations/{org_id}/security) is refused with 403 passkey_sign_in_required once the person holds a passkey; a person with none signs in with the password, and the session has passkey_enrollment_required true. Password sign-in needs a verified email, so a person who signed themselves up (POST /api/signups) signs in with their passkey, and one who set a password on an unverified address still gets the password_invalid answer. A staff member whose server requires passkey sign-in receives 401 staff_passkey_sign_in_required. Development auth uses this same password flow.
+      description: Signs in the person identified by email and password. Unknown email, no password, and wrong password return the same 401 password_invalid response. Opens the last-used project if still a membership, otherwise the most recent membership, or no project. An address at a domain whose organization requires single sign-on is refused with 403 sso_required before any account is looked up, so the answer does not depend on whether a person holds the address; POST /api/sso/starts signs that person in through their identity provider. An address at a domain whose organization turned on passkey-only sign-in (PUT /api/organizations/{org_id}/security) is refused with 403 passkey_sign_in_required once the person holds a passkey; a person with none signs in with the password, and the session has passkey_enrollment_required true. Password sign-in needs a verified email, except that a person who signed themselves up (POST /api/signups) with a password and no passkey signs in with that password before verifying, from any browser, and the session follows the signup's rules (email_verification_required once the deadline passes). A self-signup holding a passkey signs in with it, and any other password on an unverified address gets the password_invalid answer. A staff member whose server requires passkey sign-in receives 401 staff_passkey_sign_in_required. Development auth uses this same password flow.
       requestBody:
         required: true
         content:
@@ -21001,7 +21152,7 @@ paths:
     post:
       operationId: receiveDashboardSSOOIDCCallback
       description: >-
-        The OIDC redirect URI of one connection. The identity provider posts here from another site (response_mode form_post), so no dashboard cookie arrives. The route signs nobody in: it keeps the answer on the sign-in it answers under a one-time code and redirects to the dashboard's finish page, whose JSON post to /api/sso/finish carries the code from the dashboard origin, where the transaction cookie arrives. An answer finishes only a sign-in this connection started; any other ends at /dashboard/#sso_error=bad_state. When the provider's discovery document sets authorization_response_iss_parameter_supported, an answer without iss (RFC 9207) ends at /dashboard/#sso_error=verification_failed. Cache-Control is no-store and Referrer-Policy is no-referrer. An id no connection holds is not_found.
+        The OIDC redirect URI of one connection. The identity provider posts here from another site (response_mode form_post), so no dashboard cookie arrives. The route signs nobody in: it keeps the answer on the sign-in it answers under a one-time code and redirects to the dashboard's finish page, whose JSON post to /api/sso/finish carries the code from the dashboard origin, where the transaction cookie arrives. An answer finishes only a sign-in this connection started; any other ends at /dashboard/#sso_error=bad_state. When the provider's discovery document sets authorization_response_iss_parameter_supported, an answer without iss (RFC 9207) ends at /dashboard/#sso_error=verification_failed. Cache-Control is no-store and Referrer-Policy is no-referrer. An id no connection holds is not_found. OIDC and SAML callback posts share a limit of 120 per client address per 10 minutes.
       security: []
       requestBody:
         required: true
@@ -21039,6 +21190,8 @@ paths:
           $ref: '#/components/responses/Problem'
         '404':
           $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/RateLimitedProblem'
         default:
           $ref: '#/components/responses/Problem'
   /api/sso/saml/{connection_id}:
@@ -21084,7 +21237,7 @@ paths:
     post:
       operationId: receiveDashboardSSOSAMLAssertion
       description: >-
-        The SAML assertion consumer service of one connection. The identity provider posts here from another site, so no dashboard cookie arrives. The route signs nobody in: it answers a page that posts the SAMLResponse, its RelayState and the connection id to /api/sso/finish from the dashboard origin, where the transaction cookie arrives. An answer finishes only a sign-in this connection started. The page runs one inline script protected by a nonce and carries a noscript button; its Content-Security-Policy is strict, Cache-Control is no-store and Referrer-Policy is no-referrer. An id no connection holds is not_found.
+        The SAML assertion consumer service of one connection. The identity provider posts here from another site, so no dashboard cookie arrives. The route signs nobody in: it answers a page that posts the SAMLResponse, its RelayState and the connection id to /api/sso/finish from the dashboard origin, where the transaction cookie arrives. An answer finishes only a sign-in this connection started. The page runs one inline script protected by a nonce and carries a noscript button; its Content-Security-Policy is strict, Cache-Control is no-store and Referrer-Policy is no-referrer. An id no connection holds is not_found. OIDC and SAML callback posts share a limit of 120 per client address per 10 minutes.
       security: []
       requestBody:
         required: true
@@ -21119,6 +21272,8 @@ paths:
           $ref: '#/components/responses/Problem'
         '404':
           $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/RateLimitedProblem'
         default:
           $ref: '#/components/responses/Problem'
   /api/sso/finish:
@@ -21128,7 +21283,7 @@ paths:
     post:
       operationId: finishDashboardSSO
       description: >-
-        Finishes a single sign-in on the dashboard origin, where the __Host-screenrig-sso cookie arrives. The form is state, the connection the answer arrived for, and the identity provider's answer as the callback page copied it: code, error, error_description and iss for OIDC, SAMLResponse for SAML (state is the RelayState). The route binds state to the cookie, refuses an answer that arrived for another connection than the sign-in started through, verifies the provider's token or assertion, applies the account adoption and linking rules, checks the organization's sign-in policy and answers 303. A sign-in, renewal or re-authentication mints a dashboard session with auth_method sso, which lasts 24 hours from this sign-in and is not extended by use, accepts the invitation the sign-in carries, sets the __Host-screenrig-dashboard cookie, expires the transaction cookie and redirects to return_to, or to /dashboard/. A link adds the identity to the signed-in person's account and keeps their session. A test records its outcome on the connection (last_test) and signs nobody in. Every failure also answers 303, to /dashboard/#sso_error=<code>, and never with a problem document. The codes are no_email, email_unverified, domain_not_allowed, account_exists (the person signs in as before and links from their account), managed_elsewhere, subject_mismatch, not_provisioned, sso_required, staff_account, expired, bad_state, interaction_required (a silent renewal needs the person), provider_refused, provider_unavailable, provider_suspended, verification_failed and deactivated (SSOErrorCode).
+        Finishes a single sign-in on the dashboard origin, where the __Host-screenrig-sso cookie arrives. The form is state, the connection the answer arrived for, and the identity provider's answer as the callback page copied it: code, error, error_description and iss for OIDC, SAMLResponse for SAML (state is the RelayState). The route binds state to the cookie, refuses an answer that arrived for another connection than the sign-in started through, verifies the provider's token or assertion, applies the account adoption and linking rules, checks the organization's sign-in policy and answers 303. A sign-in, renewal or re-authentication mints a dashboard session with auth_method sso, which lasts 24 hours from this sign-in and is not extended by use, accepts the invitation the sign-in carries, sets the __Host-screenrig-dashboard cookie, expires the transaction cookie and redirects to return_to, or to /dashboard/. A link adds the identity to the signed-in person's account and keeps their session. A test records its outcome on the connection (last_test) and signs nobody in. Every failure also answers 303, to /dashboard/#sso_error=<code>, and never with a problem document. The codes are no_email, email_unverified, domain_not_allowed, account_exists (the person signs in as before and links from their account), managed_elsewhere, subject_mismatch, not_provisioned, sso_required, staff_account, expired, bad_state, interaction_required (a silent renewal needs the person), provider_refused, provider_unavailable, provider_suspended, verification_failed and deactivated (SSOErrorCode). Finish requests have a separate limit of 120 per client address per 10 minutes.
       security:
         - ssoTransaction: []
       requestBody:
@@ -21187,6 +21342,8 @@ paths:
             Set-Cookie:
               schema:
                 type: string
+        '429':
+          $ref: '#/components/responses/RateLimitedProblem'
         default:
           $ref: '#/components/responses/Problem'
   /api/session/sso-starts:
@@ -26047,7 +26204,7 @@ paths:
         default:
           $ref: '#/components/responses/Problem'
     post:
-      x-screenrig-access: write
+      x-screenrig-access: contribute
       operationId: uploadApplicationInProject
       x-rate-limit-policies:
         - name: application-upload
@@ -26056,7 +26213,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Streams one CLI-produced tar.gz directly into bounded durable staging. Metadata is carried in headers so the archive is never base64-wrapped or materialized as JSON by the server. The proxy in front of the API ends a request it has not answered within about 100 s, so a large archive on a slow uplink fails here; POST /api/applications/uploads sends the archive straight to the object store instead.
+      description: Streams one CLI-produced tar.gz directly into bounded durable staging. Metadata is carried in headers so the archive is never base64-wrapped or materialized as JSON by the server. The proxy in front of the API ends a request it has not answered within about 100 s, so a large archive on a slow uplink fails here; POST /api/applications/uploads sends the archive straight to the object store instead. A Propose credential may send it, since a release changes nothing on glass until a playlist pins it.
       security:
         - projectBearer: []
       parameters:
@@ -26099,7 +26256,7 @@ paths:
         schema:
           type: string
     post:
-      x-screenrig-access: write
+      x-screenrig-access: contribute
       operationId: createApplicationUploadInProject
       x-rate-limit-policies:
         - name: application-upload
@@ -26108,7 +26265,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Declares a direct upload of one CLI-produced tar.gz that creates a new application. The answer is a signed authorization for exactly one object PUT of the archive, so the bytes go straight to the object store and never through the API, whose proxy ends a request it has not answered within about 100 s. PUT the archive to upload_url, then commit with POST /api/applications/uploads/{id}/commit and wait on the operation. The application, its release and the receiving operation exist from this answer on, as after POST /api/applications. An upload not committed within 24 hours fails, and an application that never published a release is removed. The same Idempotency-Key and body answer the same upload with a freshly signed URL. GET /api/capabilities sets features.application_direct_uploads where these routes are served.
+      description: Declares a direct upload of one CLI-produced tar.gz that creates a new application. The answer is a signed authorization for exactly one object PUT of the archive, so the bytes go straight to the object store and never through the API, whose proxy ends a request it has not answered within about 100 s. PUT the archive to upload_url, then commit with POST /api/applications/uploads/{id}/commit and wait on the operation. The application, its release and the receiving operation exist from this answer on, as after POST /api/applications. An upload not committed within 24 hours fails, and an application that never published a release is removed. The same Idempotency-Key and body answer the same upload with a freshly signed URL. GET /api/capabilities sets features.application_direct_uploads where these routes are served. A Propose credential may send it, since a release changes nothing on glass until a playlist pins it.
       security:
         - projectBearer: []
       parameters:
@@ -28678,6 +28835,12 @@ paths:
       x-screenrig-access: read
       operationId: listServiceClientsInProject
       description: 'The project''s service clients (spec: a customer''s server, script or CI job owned by the project), newest first, live and revoked, with their public keys, secret ids and usage; never a secret or its digest. Needs the project capability.'
+      parameters:
+        - name: application_id
+          in: query
+          required: false
+          description: Lists only the GitHub trusts of this application.
+          schema: {type: string}
       security:
         - projectBearer: []
       responses:
@@ -28689,12 +28852,11 @@ paths:
                 $ref: '#/components/schemas/ServiceClientList'
         default:
           $ref: '#/components/responses/Problem'
-      parameters: []
     post:
       x-screenrig-access: write
       operationId: createServiceClientInProject
       description: >-
-        Creates a service client owned by the project with a name, capabilities (omitted means all six; each must be one the manager holds, else 403), access (read, the default, or manage), and a public JWK key (EC P-384 (recommended), ML-DSA (AKP), OKP Ed25519 or EC P-256; an RSA key is refused) and/or secret true. The secret is returned once, here only. The organization's plan sets its live clients (API keys) across its projects: none on Standard (402 feature_not_in_plan), 1 on Plus, 10 on Premium and Education, no plan cap on Enterprise within a ceiling of 200 (409 service_client_limit_reached past either). Agents need identity scope, live identity Manage, their own Manage grant with the project capability on the project, and a live organization admin role; a person uses the dashboard session with project_id and a fresh proof (kind service_client_change, subject the client id, or the project id when creating) in the body. A service token is refused 403. A member limited to screens does not connect agents, issue credentials or manage the project's people: outside_screen_scope (ask the project owner).
+        Creates a service client owned by the project with a name, capabilities (omitted means all six; each must be one the manager holds, else 403), access (read, the default, or manage), and a public JWK key (EC P-384 (recommended), ML-DSA (AKP), OKP Ed25519 or EC P-256; an RSA key is refused) and/or secret true. The secret is returned once, here only. The organization's plan sets its live clients (API keys) across its projects: none on Standard (402 feature_not_in_plan), 1 on Plus, 10 on Premium and Education, no plan cap on Enterprise within a ceiling of 200 (409 service_client_limit_reached past either). A GitHub trust (application_id with github; docs/github-trusts.md) is on every plan and outside the plan's API keys, at most 10 per application (409 github_trust_limit_reached). Agents need identity scope, live identity Manage, their own Manage grant with the project capability on the project, and a live organization admin role; a person uses the dashboard session with project_id and a fresh proof (kind service_client_change, subject the client id, or the project id when creating) in the body. A service token is refused 403. A member limited to screens does not connect agents, issue credentials or manage the project's people: outside_screen_scope (ask the project owner).
       security:
         - agentIdentityBearer: []
       requestBody:
@@ -30833,8 +30995,9 @@ components:
         playlist_name: {type: string}
         placements: {type: integer, description: "Its primitives that place the application on another release."}
         screen_count: {type: integer, description: "Active and pairing screens that hold the playlist."}
-        outcome: {type: string, enum: [would_change, applied, unchanged, refused]}
+        outcome: {type: string, enum: [would_change, applied, proposed, unchanged, refused], description: "proposed: a Propose credential's move waits in the review review_id."}
         revision: {type: integer, description: "The playlist's revision after an applied write."}
+        review_id: {type: string, description: "The review a proposed playlist's move opened."}
         problem:
           type: object
           additionalProperties: false
@@ -35125,6 +35288,19 @@ components:
         revoked_at: {type: string, format: date-time}
         revoke_reason: {type: string}
         upload_scope: {$ref: "#/components/schemas/UploadScope", description: "Present on an uploader client (docs/uploaders.md): it works only in these playlists and folders. Its capabilities are content and playlists only."}
+        application_id: {type: string, description: "Present on a GitHub trust (docs/github-trusts.md): the one application it publishes releases of and moves playlists onto; any other route answers 403 outside_application_scope."}
+        github: {$ref: "#/components/schemas/GitHubBinding"}
+    GitHubBinding:
+      type: object
+      additionalProperties: false
+      required: [repository]
+      description: A GitHub trust's binding. It holds no key or secret; a GitHub Actions token of the repository, for the ref or the environment, is its credential (POST /oauth/token).
+      properties:
+        repository: {type: string, pattern: "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$", description: "owner/repository, matched without regard to case."}
+        ref: {type: string, nullable: true, maxLength: 255, description: "refs/heads/BRANCH or refs/tags/TAG: the token's ref must be this one. Exactly one of ref or environment."}
+        environment: {type: string, nullable: true, maxLength: 255, description: "A GitHub deployment environment: the token's environment must be this one. Exactly one of ref or environment."}
+        repository_id: {type: string, nullable: true, readOnly: true, description: "GitHub's id of the repository, pinned by the first token; later tokens must carry it. Never sent on creation."}
+        repository_owner_id: {type: string, nullable: true, readOnly: true, description: "GitHub's id of the repository's owner, pinned with repository_id."}
     ServiceClientList:
       type: object
       additionalProperties: false
@@ -35151,6 +35327,8 @@ components:
         key: {type: object, additionalProperties: true, description: "A public JWK: EC P-384 (recommended), ML-DSA (AKP), OKP Ed25519 or EC P-256. An RSA key is refused."}
         secret: {type: boolean, description: "Generate a secret (creation only)."}
         upload_scope: {$ref: "#/components/schemas/UploadScope", description: "Creation makes an uploader client: capabilities default to, and must be a subset of, content and playlists, and access defaults to propose. A later change replaces the scope of a client that has one, and applies to its next request; a client without a scope cannot get one, and a scope cannot be removed (invalid_request: create a new client)."}
+        application_id: {type: string, description: "With github, on creation only: makes a GitHub trust held to this application of the project (docs/github-trusts.md). It takes no key, secret, upload_scope or capabilities (content and playlists); access defaults to propose. Every plan has GitHub trusts, outside the plan's API keys; an application holds at most 10 (409 github_trust_limit_reached)."}
+        github: {$ref: "#/components/schemas/GitHubBinding", description: "With application_id, on creation only: repository and exactly one of ref or environment."}
     OAuthError:
       type: object
       additionalProperties: true
@@ -35366,7 +35544,7 @@ components:
     Application: {type: object, additionalProperties: false, required: [id, name, revision, created_at, updated_at], properties: {context: {$ref: "#/components/schemas/ObjectContextInline"}, project_id: {type: string, description: "ID of the project that owns the application."}, id: {type: string, description: "ID of the application."}, name: {type: string, description: "Name of the application."}, revision: {type: integer, description: "Counter that increases with each change to the application."}, latest_ready_release: {type: string, description: "Release identifier of the newest ready release. Absent until a first publish reaches the ready state. An application has no state of its own; publish state lives on the operation and the release."}, created_at: {type: string, format: date-time, description: "When the application was created."}, updated_at: {type: string, format: date-time, description: "When the application record last changed."}, last_used_at: {type: string, format: date-time, description: "Server-maintained instant the application's releases were last used on glass (playback.application_started). Absent until first use. Read-only."}}}
     ApplicationList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 500, items: {$ref: "#/components/schemas/Application"}, description: "Applications of the project, newest first."}, next_cursor: {anyOf: [{type: string}, {type: "null"}], description: "Opaque position of the last returned row while more rows remain; null on the last page. Pass it back as after."}, total: {type: integer, minimum: 0, description: "How many rows the list holds across all its pages under the same filters. Present on the first page (a request without after) and absent on later pages."}, publication_counts: {type: object, additionalProperties: false, required: [published, unpublished], description: "How many applications under the same q and ids have a ready release and how many have none, whatever published and use ask. Present on the first page and absent on later pages.", properties: {published: {type: integer, minimum: 0}, unpublished: {type: integer, minimum: 0}}}, use_counts: {type: object, additionalProperties: false, required: [active, inactive, stale, empty], description: "How many applications under the same q, published and ids are of each use, whatever use asks. Present on the first page of a request that names use, and absent otherwise.", properties: {active: {type: integer, minimum: 0}, inactive: {type: integer, minimum: 0}, stale: {type: integer, minimum: 0}, empty: {type: integer, minimum: 0}}}}}
     OperationAccepted: {type: object, additionalProperties: false, required: [id, release_id, operation_id], properties: {warnings: {type: array, maxItems: 9, items: {$ref: "#/components/schemas/ObjectContextWarning"}, description: "Only on the answer to a create an agent made without a context (context_missing), or whose context was not stored (context_not_stored)."}, id: {type: string, description: Application identifier the upload was attributed to.}, release_id: {type: string, description: "Release identifier created by this upload. Poll the operation and pin this release into a playlist once the operation succeeds."}, operation_id: {type: string}}}
-    Operation: {type: object, additionalProperties: true, required: [id, kind, state, created_at, updated_at], properties: {project_id: {type: string, description: "ID of the project the operation runs in."}, id: {type: string, description: "ID of the operation."}, kind: {type: string, description: "What the operation does, such as media.upload or application.publish."}, state: {type: string, enum: [receiving, queued, running, succeeded, failed, cancelled], description: "Receiving means the upload's archive has not arrived yet: a streamed body is still being durably staged, or a direct upload waits for its PUT and commit. Terminal values are succeeded, failed, and cancelled."}, request_id: {type: string, description: "ID of the API request that started the operation."}, created_at: {type: string, description: "When the operation was created."}, updated_at: {type: string, description: "When the operation last changed."}, result: {type: object, additionalProperties: true, description: "A succeeded media.upload carries media_id. A succeeded media.upload that replaced a file (replaceMedia) carries media_id, version and warnings, or status pending_review and review_id under Propose. A succeeded media.generate carries media_id and usage: {quality, credits, usd}. A succeeded canva.publish carries design_id and items (CanvaPublishResult)."}, error: {type: object, additionalProperties: true, description: "Present on a failed operation: code is a registered problem code, detail says why, status (when present) is the equivalent HTTP status, and next is a recovery command when there is one. A failed media.upload is terminal. A cause in the file or its commit is invalid_request with status 400, and its detail says to upload the file again: no bytes arrived before the commit, the size, SHA-256 or content type differs from the declaration, the bytes carry another type's signature, the file ends early, or it cannot be read as its content type."}}}
+    Operation: {type: object, additionalProperties: true, required: [id, kind, state, created_at, updated_at], properties: {project_id: {type: string, description: "ID of the project the operation runs in."}, id: {type: string, description: "ID of the operation."}, kind: {type: string, description: "What the operation does, such as media.upload, media.import (screenrig_media_import fetching a file; it ends with upload_id naming its media.upload) or application.publish."}, state: {type: string, enum: [receiving, queued, running, succeeded, failed, cancelled], description: "Receiving means the upload's archive has not arrived yet: a streamed body is still being durably staged, or a direct upload waits for its PUT and commit. Terminal values are succeeded, failed, and cancelled."}, request_id: {type: string, description: "ID of the API request that started the operation."}, created_at: {type: string, description: "When the operation was created."}, updated_at: {type: string, description: "When the operation last changed."}, result: {type: object, additionalProperties: true, description: "A succeeded media.upload carries media_id. A succeeded media.upload that replaced a file (replaceMedia) carries media_id, version and warnings, or status pending_review and review_id under Propose. A succeeded media.generate carries media_id and usage: {quality, credits, usd}. A succeeded canva.publish carries design_id and items (CanvaPublishResult). A succeeded media.import carries upload_id, the media.upload it declared."}, error: {type: object, additionalProperties: true, description: "Present on a failed operation: code is a registered problem code, detail says why, status (when present) is the equivalent HTTP status, and next is a recovery command when there is one. A failed media.upload is terminal. A cause in the file or its commit is invalid_request with status 400, and its detail says to upload the file again: no bytes arrived before the commit, the size, SHA-256 or content type differs from the declaration, the bytes carry another type's signature, the file ends early, or it cannot be read as its content type."}}}
     PlaylistFormat:
       description: >-
         What a playlist is authored for: a video wall (PlaylistWallFormat) or a region (PlaylistRegionFormat), never both. A playlist without a format is an ordinary playlist that binds to any screen as the page.
@@ -40492,7 +40670,7 @@ components:
       type: object
       additionalProperties: true
       description: >-
-        Webhook only. A JSON object sent as the body of every delivery in place of the normal one (a test included), at most 16384 bytes. Placeholders in its string values (not its member names) are replaced and the result is encoded, so the body is always valid JSON: {{summary}}, one plain-text line that says what happened (a screen notice reads as its chat message does; an event as its type, message, resource and time); {{event_type}}, the event type, or alert.opened or alert.resolved for a screen notice; {{event_id}}, the ScreenRig-Event-Id of the delivery; {{webhook_id}}, the notification id; {{project_id}}; {{occurred_at}}, RFC 3339 UTC; and {{payload}}, the body the delivery carries without a template, as a string. Any other {{name}} is invalid_request. A string longer than 65536 characters after substitution is cut and the delivery shows body_cut; a rendered body over 262144 bytes is not sent and the delivery fails as body_too_large. ScreenRig-Signature is computed over the body as sent. Example, for Claude Code's cloud routine trigger: {"text": "Update the lobby board.\n{{summary}}"}.
+        Webhook only. A JSON object sent as the body of every delivery in place of the normal one (a test included), at most 16384 bytes. Placeholders in its string values (not its member names) are replaced and the result is encoded, so the body is always valid JSON: {{summary}}, one plain-text line that says what happened (a screen notice reads as its chat message does; an event as its type, message, resource and time); {{event_type}}, the event type, or alert.opened or alert.resolved for a screen notice; {{event_id}}, the ScreenRig-Event-Id of the delivery; {{webhook_id}}, the notification id; {{project_id}}; {{occurred_at}}, RFC 3339 UTC; and {{payload}}, the body the delivery carries without a template, as a string. Any other {{name}} is invalid_request, and so is a template carrying a screenRIG credential (an srkw_ secret or an API key, say), since no delivery carrying one is sent. A string longer than 65536 characters after substitution is cut and the delivery shows body_cut; a rendered body over 262144 bytes is not sent and the delivery fails as body_too_large. ScreenRig-Signature is computed over the body as sent. Example, for Claude Code's cloud routine trigger: {"text": "Update the lobby board.\n{{summary}}"}.
     NotificationTelegramChat:
       type: string
       pattern: "^(-?[0-9]{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31})$"
@@ -43178,7 +43356,7 @@ components:
           format: email
           minLength: 3
           maxLength: 254
-          description: The person’s verified email address. Unknown email, no password, and wrong password return the same 401 password_invalid response.
+          description: The person’s email address (verified, or a password self-signup's before it verifies). Unknown email, no password, and wrong password return the same 401 password_invalid response.
         password:
           type: string
           minLength: 12
@@ -44319,6 +44497,7 @@ components:
         retryable: {type: boolean, description: "Present on every 5xx error and absent below 500. True when retrying the same operation may succeed without changing the request; false when the unchanged request is not retryable."}
         current_revision: {type: integer, description: "The resource's current revision, on revision_conflict."}
         upload_scope: {$ref: "#/components/schemas/UploadScope", description: "On outside_upload_scope: the playlists and media folders the caller does work in (docs/uploaders.md). An id outside them and an id that does not exist get the same answer."}
+        application_id: {type: string, description: "On outside_application_scope: the one application this GitHub trust works on (docs/github-trusts.md). An id of another application and an id that does not exist get the same answer."}
         screen_scope: {$ref: "#/components/schemas/ScreenScope", description: "On outside_screen_scope: the screen folders and screens the caller does work on (docs/screen-scope.md). An id outside them and an id that does not exist get the same answer."}
         display: {$ref: "#/components/schemas/ScreenDisplayReported", description: "On screenshot_unavailable for an unavailable or timed-out named capture: latest reported health display, when present. Context at read time, not proof of the capture failure's cause."}
         pack: {type: string, enum: [enterprise_governance, enterprise_venue], description: "On feature_not_in_plan for a feature sold in an Enterprise pack: the pack the feature needs beside required_plan, which is enterprise. The refusal applies to an Enterprise organization that lacks the pack. Absent for every other feature."}
@@ -44477,6 +44656,7 @@ x-problem-codes:
   - forbidden
   - insufficient_access
   - outside_upload_scope
+  - outside_application_scope
   - outside_screen_scope
   - protected_target
   - second_approver_required
@@ -44599,6 +44779,7 @@ x-problem-codes:
   - reauthentication_required
   - member_limit_reached
   - service_client_limit_reached
+  - github_trust_limit_reached
   - last_credential
   - sso_required
   - no_project
