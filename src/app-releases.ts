@@ -5,7 +5,7 @@ import { clientFor, commandHandler, jsonBody } from "./commands.js";
 import type { Warning } from "./envelope.js";
 import { ExitCode } from "./exit-codes.js";
 import { usageError } from "./problems.js";
-import { plainText } from "./reviews.js";
+import { plainText, reviewNext } from "./reviews.js";
 import { table } from "./webhooks.js";
 
 /** ApplicationRelease (vendor/openapi.yaml): one immutable upload of an application. */
@@ -36,8 +36,10 @@ export interface ApplicationReleaseUse {
     playlist_name: string;
     placements: number;
     screen_count: number;
-    outcome: "would_change" | "applied" | "unchanged" | "refused";
+    // `proposed` (a Propose credential's per-playlist review) is wider than the vendored OpenAPI enum until it syncs.
+    outcome: "would_change" | "applied" | "proposed" | "unchanged" | "refused";
     revision?: number;
+    review_id?: string;
     problem?: { code: string; detail: string };
   }>;
 }
@@ -91,12 +93,13 @@ function count(value: number, noun: string): string {
   return `${value} ${noun}${value === 1 ? "" : "s"}`;
 }
 
-/** The human answer of `app use-release`: totals first, then every playlist that was refused, with its problem. */
+/** The human answer of `app use-release`: totals first, then every playlist that was proposed or refused, with its review or problem. */
 export function applicationReleaseUseLines(applicationId: string, answer: ApplicationReleaseUse): string[] {
   const playlists = Array.isArray(answer.playlists) ? answer.playlists : [];
   const of = (outcome: string) => playlists.filter((playlist) => playlist.outcome === outcome);
   const refused = of("refused");
   const applied = of("applied");
+  const proposed = of("proposed");
   const unchanged = of("unchanged");
   const pending = of("would_change");
   const screens = `${count(answer.screens, "screen")}`;
@@ -106,16 +109,18 @@ export function applicationReleaseUseLines(applicationId: string, answer: Applic
       ...(answer.already > 0 ? [`already on ${answer.release_id}: ${count(answer.already, "placement")}`] : []),
     ]
     : [
-      `${applicationId} moved to ${answer.release_id}: ${applied.length} applied, ${unchanged.length} unchanged, ${refused.length} refused (${screens})`,
+      `${applicationId} moved to ${answer.release_id}: ${applied.length} applied, ${proposed.length ? `${proposed.length} proposed for review, ` : ""}${unchanged.length} unchanged, ${refused.length} refused (${screens})`,
       ...(answer.already > 0 ? [`already on ${answer.release_id}: ${count(answer.already, "placement")}`] : []),
     ];
   const rows = playlists.filter((playlist) => playlist.outcome !== "unchanged");
   if (rows.length) {
     lines.push(...table(["PLAYLIST", "NAME", "PLACEMENTS", "SCREENS", "OUTCOME"], rows.map((playlist) => [
       playlist.playlist_id, plainText(playlist.playlist_name), String(playlist.placements), String(playlist.screen_count),
-      playlist.outcome === "applied" && playlist.revision !== undefined ? `applied (revision ${playlist.revision})` : playlist.outcome,
+      playlist.outcome === "applied" && playlist.revision !== undefined ? `applied (revision ${playlist.revision})`
+        : playlist.outcome === "proposed" && playlist.review_id ? `proposed (review ${playlist.review_id})` : playlist.outcome,
     ])));
   }
+  if (proposed.length) lines.push(`proposed ${count(proposed.length, "review")}: ${proposed.map((playlist) => playlist.review_id ?? playlist.playlist_id).join(", ")}; a person approves each in the dashboard before its playlist changes.`);
   for (const playlist of refused) {
     lines.push(`refused ${playlist.playlist_id}: ${playlist.problem?.code ?? "refused"}: ${plainText(playlist.problem?.detail ?? "")}`.trimEnd());
   }
@@ -136,6 +141,8 @@ export const handleAppUseRelease = commandHandler(async (args, runtime, resolved
   const answer = response.body as ApplicationReleaseUse;
   const playlists = Array.isArray(answer?.playlists) ? answer.playlists : [];
   const refused = playlists.filter((playlist) => playlist.outcome === "refused");
+  // A proposed playlist is not refused: its move waits for a person, and rerunning would not repeat it.
+  const proposedReviews = playlists.filter((playlist) => playlist.outcome === "proposed" && playlist.review_id).map((playlist) => playlist.review_id!);
   const base = `screenrig app use-release ${id} ${releaseId}`;
   const next = !apply
     ? (playlists.some((playlist) => playlist.outcome === "would_change")
@@ -143,10 +150,13 @@ export const handleAppUseRelease = commandHandler(async (args, runtime, resolved
       : undefined)
     : refused.length
       ? { command: `${base} --apply`, reason: "Retries the refused playlists; the ones already moved are skipped. Fix what each problem names first." }
-      : undefined;
+      : proposedReviews.length ? reviewNext(proposedReviews[0]!) : undefined;
   const warnings: Warning[] = refused.length
     ? [{ code: "playlists_refused", message: `${count(refused.length, "playlist")} not moved to ${releaseId}: ${refused.map((playlist) => playlist.playlist_id).join(", ")}.` }]
     : [];
+  if (proposedReviews.length) {
+    warnings.push({ code: "pending_review", message: `${count(proposedReviews.length, "playlist move")} waiting for a person to approve: ${proposedReviews.join(", ")}.` });
+  }
   return {
     envelope: jsonBody(response, client.requestId, next ? { next } : undefined, warnings),
     exitCode: ExitCode.Success,

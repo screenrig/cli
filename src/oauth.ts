@@ -249,7 +249,7 @@ export class OAuthClient {
   }
 
   /** Client authentication: a service client by HTTP Basic or a signed assertion, the CLI by its public client_id. */
-  private authenticate(form: URLSearchParams, metadata: Metadata): Record<string, string> {
+  private async authenticate(form: URLSearchParams, metadata: Metadata): Promise<Record<string, string>> {
     const service = this.service;
     if (!service) {
       form.set("client_id", OAUTH_CLIENT_ID);
@@ -260,14 +260,14 @@ export class OAuthClient {
     }
     form.set("client_id", service.clientId);
     form.set("client_assertion_type", CLIENT_ASSERTION_TYPE);
-    form.set("client_assertion", clientAssertion(service, metadata.issuer));
+    form.set("client_assertion", service.method === "client_assertion" ? await service.assertion() : clientAssertion(service, metadata.issuer));
     return {};
   }
 
   private async grant(params: Record<string, string>): Promise<TokenSet> {
     const metadata = await this.discover();
     const form = new URLSearchParams(params);
-    const headers = this.authenticate(form, metadata);
+    const headers = await this.authenticate(form, metadata);
     const response = await this.send("POST", metadata.token_endpoint, form, headers);
     if (response.status !== 200) throw refusal(response, "the token request");
     return tokenSet(response);
@@ -295,7 +295,7 @@ export class OAuthClient {
       ...(options.version ? { version: options.version } : {}),
       ...(options.installSource ? { install_source: options.installSource } : {}),
     });
-    const headers = { ...this.authenticate(form, metadata), ...(options.bearer ? { authorization: `Bearer ${options.bearer}` } : {}) };
+    const headers = { ...await this.authenticate(form, metadata), ...(options.bearer ? { authorization: `Bearer ${options.bearer}` } : {}) };
     const response = await this.send("POST", metadata.device_authorization_endpoint, form, headers);
     if (response.status !== 200) throw refusal(response, "the device sign-in");
     const body = jsonObject(response);
@@ -335,7 +335,7 @@ export class OAuthClient {
     const metadata = await this.discover();
     if (!metadata.revocation_endpoint) throw oauthUnavailable("The authorization server offers no revocation endpoint.");
     const form = new URLSearchParams({ token, token_type_hint: "refresh_token" });
-    const headers = this.authenticate(form, metadata);
+    const headers = await this.authenticate(form, metadata);
     const response = await this.send("POST", metadata.revocation_endpoint, form, headers);
     if (response.status !== 200) throw refusal(response, "the revocation");
   }
@@ -363,7 +363,9 @@ export function clientAssertion(service: Extract<ServiceClientCredentials, { met
 /** How a service client authenticates at the token endpoint. Never printed. */
 export type ServiceClientCredentials =
   | { clientId: string; method: "client_secret_basic"; secret: string }
-  | { clientId: string; method: "private_key_jwt"; key: KeyObject; kid: string; alg: KeyAlgorithm };
+  | { clientId: string; method: "private_key_jwt"; key: KeyObject; kid: string; alg: KeyAlgorithm }
+  /** A token an identity provider issued for this client; `assertion` reads the file again on every token request. */
+  | { clientId: string; method: "client_assertion"; assertion: () => Promise<string> };
 
 /** A JSON Web Key, as read from a key file or sent for registration. */
 export interface Jwk {
@@ -444,13 +446,15 @@ export function readKeyFile(text: string): { publicKey: Jwk; privateKey?: KeyObj
   return { publicKey: { ...publicKey, kid }, ...(privateKey ? { privateKey } : {}), kid, alg };
 }
 
-/** A service client saved by `screenrig login --client-id`: its id and the file holding its key or secret. */
+/** A service client saved by `screenrig login --client-id`: its id and the file holding its key, secret or assertion. */
 export interface StoredServiceClient {
   client_id: string;
   /** Absolute path of the private key (a JWK or PEM), for private_key_jwt. */
   key_file?: string;
   /** Absolute path of a file holding the client secret, for HTTP Basic. */
   secret_file?: string;
+  /** Absolute path of a file holding a token an identity provider issued for the client, sent as the client assertion. */
+  assertion_file?: string;
 }
 
 /**
@@ -460,18 +464,34 @@ export interface StoredServiceClient {
 export async function serviceCredentialsFromConfig(stored: StoredServiceClient, readText: (file: string) => Promise<string>): Promise<ServiceClientCredentials> {
   const clientId = stored.client_id;
   if (!isServiceClientId(clientId)) throw credentialsError("The saved service client id is not a service client id (scl_...); run screenrig login --client-id again.");
-  if (Boolean(stored.key_file) === Boolean(stored.secret_file)) throw credentialsError("The saved service client needs exactly one of a key file or a secret file; run screenrig login --client-id again.");
-  const file = (stored.key_file ?? stored.secret_file)!;
-  let text: string;
-  try {
-    text = await readText(file);
-  } catch {
-    throw credentialsError(`The service client's ${stored.key_file ? "key" : "secret"} file ${file} cannot be read.`);
+  const files = [stored.key_file, stored.secret_file, stored.assertion_file].filter(Boolean);
+  if (files.length !== 1) throw credentialsError("The saved service client needs exactly one of a key file, a secret file or an assertion file; run screenrig login --client-id again.");
+  const file = files[0]!;
+  const kind = stored.key_file ? "key" : stored.secret_file ? "secret" : "assertion";
+  const readTrimmed = async (): Promise<string> => {
+    let text: string;
+    try {
+      text = await readText(file);
+    } catch {
+      throw credentialsError(`The service client's ${kind} file ${file} cannot be read.`);
+    }
+    return text.trim();
+  };
+  if (stored.assertion_file) {
+    // The job writes a fresh single-use token before each command; read it again for every token request.
+    if (!await readTrimmed()) throw credentialsError(`The service client's assertion file ${file} is empty.`);
+    return {
+      clientId, method: "client_assertion", assertion: async () => {
+        const assertion = await readTrimmed();
+        if (!assertion) throw credentialsError(`The service client's assertion file ${file} is empty.`);
+        return assertion;
+      },
+    };
   }
+  const text = await readTrimmed();
   if (stored.secret_file) {
-    const secret = text.trim();
-    if (!secret) throw credentialsError(`The service client's secret file ${file} is empty.`);
-    return { clientId, method: "client_secret_basic", secret };
+    if (!text) throw credentialsError(`The service client's secret file ${file} is empty.`);
+    return { clientId, method: "client_secret_basic", secret: text };
   }
   const key = readKeyFile(text);
   if (!key.privateKey) throw credentialsError(`The service client's key file ${file} must hold the private key; the server keeps only the public one.`);

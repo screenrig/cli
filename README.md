@@ -132,7 +132,10 @@ against the origin it was issued for, so keep one profile per environment.
 - CI uses a service client: `screenrig --config PATH login --client-id scl_...
   --client-key-file KEY.pem` (or `--client-secret-file FILE`) saves it in that
   config, and every command with that config signs in as the client, reading
-  the key or secret file each time. See `screenrig service-client --help`.
+  the key or secret file each time. A CI job whose identity provider issues the
+  credential (a GitHub Actions OIDC token for a GitHub trust) uses
+  `--client-assertion-file FILE` instead: the job writes a fresh single-use token
+  to the file before each command. See `screenrig service-client --help`.
 
 Writes persist an idempotency key before sending. After an ambiguous failure,
 rerun the same command with unchanged input and it reuses the key.
