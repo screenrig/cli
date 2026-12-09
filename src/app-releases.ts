@@ -36,7 +36,6 @@ export interface ApplicationReleaseUse {
     playlist_name: string;
     placements: number;
     screen_count: number;
-    // `proposed` (a Propose credential's per-playlist review) is wider than the vendored OpenAPI enum until it syncs.
     outcome: "would_change" | "applied" | "proposed" | "unchanged" | "refused";
     revision?: number;
     review_id?: string;
