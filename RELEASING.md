@@ -26,11 +26,15 @@ the same SHA reuses the tag, and a failed job does not tag.
 2. To publish to npm, publish a non-prerelease GitHub release on that existing
    tag. Do not retag. `npm-release.yml` rejects any other tag shape and skips
    a version npm already has.
-3. The Linux, macOS and Windows clean-install jobs must pass: each installs the
+3. npm stages the version until a maintainer of `screenrig` approves it on
+   npmjs.com; the package shows a `0.0.0-stage` placeholder until then. The
+   `live` job waits up to three hours for the approval. After a longer wait,
+   approve it and rerun the failed jobs: the publish is not repeated.
+4. The Linux, macOS and Windows clean-install jobs must pass: each installs the
    exact registry version on Node 22.23.4 and runs `screenrig --json version`
    and `screenrig --json help playlist validate`.
-4. The last job attaches the archive and its SHA-256 file to the release.
-5. Confirm the npm page shows provenance before announcing.
+5. The last job attaches the archive and its SHA-256 file to the release.
+6. Confirm the npm page shows provenance before announcing.
 
 To publish a tag by hand (a failed publish, or a tag without a release), run
 the workflow on an existing tag. It runs every job above and creates the tag's

@@ -141,6 +141,7 @@ def check_public_tree(errors: list[str]) -> None:
             "github.event.release.prerelease == false",
             "workflow_dispatch:",
             "group: npm-publish-",
+            "needs: [publish, live]",
             "id-token: write",
             "npm install --global npm@11.21.3",
             "node scripts/check-release-tag.mjs",

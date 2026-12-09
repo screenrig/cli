@@ -70,8 +70,27 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_PUBLISH_TOKEN }}
         run: npm publish --access public
 
-  clean-install:
+  # npm stages a token publish until a maintainer approves it on npmjs.com (the
+  # package shows a 0.0.0-stage placeholder until then). Wait for the version to
+  # go live; after a longer wait, approve it and rerun the failed jobs.
+  live:
     needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions: {}
+    steps:
+      - name: Wait until npm serves the published version
+        env:
+          VERSION: ${{ needs.publish.outputs.version }}
+        run: |
+          printf '::notice::Approve the staged screenrig@%s on npmjs.com; this job waits up to three hours.\n' "${VERSION}"
+          until npm view "screenrig@${VERSION}" version --prefer-online >/dev/null 2>&1; do
+            sleep 60
+          done
+          printf 'screenrig@%s is live\n' "${VERSION}"
+
+  clean-install:
+    needs: [publish, live]
     strategy:
       fail-fast: false
       matrix:
