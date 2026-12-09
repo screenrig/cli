@@ -49,6 +49,16 @@ paths = ['''^src/transport/fake\.ts$''']
 regexTarget = "secret"
 regexes = ['''^sr_live_tokidA+_A+$''']
 
+# A made-up secret in the glued-provider-prefix redaction test; the commit is in history.
+[[allowlists]]
+description = "glued provider prefix redaction fixture"
+condition = "AND"
+targetRules = ["generic-api-key"]
+commits = ["f0feb3b861e481e7693c3872e75b0504afcfa369"]
+paths = ['''^src/redact\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^Zq9Xk2LmN8pRt5Vw3Yb7Cd1Fg4Hj6Ks0QaUe8Io2Pl7$''']
+
 # screenRIG credential rules (19 issued prefixes, 6 opaque shapes, and 7 JWT header prefixes)
 
 [[rules]]
