@@ -1,4 +1,19 @@
-# screenRIG CLI
+<h1 align="center">
+  <a href="https://screenrig.ai?utm_source=npm&amp;utm_medium=package&amp;utm_campaign=tof-libs">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://screenrig.ai/static-resources/logos/wordmark/screenrig-wordmark-51cfc42f.svg">
+      <img alt="screenRIG CLI" src="https://screenrig.ai/static-resources/logos/wordmark/screenrig-wordmark-black-25780201.svg" width="360">
+    </picture>
+  </a>
+</h1>
+
+<p align="center">Signage and kiosk infrastructure for AI agents, from the command line.</p>
+
+<p align="center">
+  <a href="https://screenrig.ai?utm_source=npm&amp;utm_medium=package&amp;utm_campaign=tof-libs">Website</a> •
+  <a href="https://screenrig.ai/docs/?utm_source=npm&amp;utm_medium=package&amp;utm_campaign=tof-libs">Documentation</a> •
+  <a href="https://screenrig.ai/docs/cli?utm_source=npm&amp;utm_medium=package&amp;utm_campaign=tof-libs">CLI reference</a>
+</p>
 
 Noninteractive control-plane CLI and deterministic web-application packer for
 [screenRIG](https://screenrig.ai?utm_source=npm&utm_medium=package&utm_campaign=tof-libs). Full command reference:
@@ -12,6 +27,16 @@ Agents use the CLI bundled by the
 plugin's launcher. For development from this repository, see
 [AGENTS.md](https://github.com/screenrig/cli/blob/main/AGENTS.md) for the
 source layout, build and verification commands.
+
+## Table of contents
+
+- [Install](#install)
+- [Output](#output)
+- [Discover commands](#discover-commands)
+- [Choose a content path](#choose-a-content-path)
+- [Object context](#object-context)
+- [Configuration](#configuration)
+- [Develop](#develop)
 
 ## Install
 
