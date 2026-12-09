@@ -1,11 +1,10 @@
 # Releasing the screenRIG CLI
 
-The public npm package is `screenrig`. Every green commit on `main` publishes
-as the CalVer its `main` job tags: `ci.yml` calls
-`.github/workflows/npm-release.yml` once the source, secret-scan and
-three-platform install gates pass. That is the only publication path; never
-publish from a laptop. A tag pushed with the workflow token starts no workflow,
-so publishing runs inside the tagging run rather than on a tag push.
+The public npm package is `screenrig`. Publishing a stable GitHub release in
+[`screenrig/cli`](https://github.com/screenrig/cli) on an existing tag
+publishes it, through `.github/workflows/npm-release.yml`; the same workflow
+publishes an existing tag by hand. That workflow is the only publication path;
+never publish from a laptop or the ordinary `main` workflow.
 
 The publish step authenticates with the repository Actions secret
 `NPM_PUBLISH_TOKEN`, a granular npm token with publish rights on `screenrig`;
@@ -23,25 +22,23 @@ the same SHA reuses the tag, and a failed job does not tag.
 ## Procedure
 
 1. Merge the reviewed commit to `main`. The `main` job tags `vYY.MM.N` and uploads
-   the stamped `screenrig-cli.tgz`.
-2. The `npm` job then publishes `screenrig@YY.MM.N`. A rerun of the same commit
-   reuses its tag and skips a version npm already has.
+   the stamped `screenrig-cli.tgz`. Tagging does not publish.
+2. To publish to npm, publish a non-prerelease GitHub release on that existing
+   tag. Do not retag. `npm-release.yml` rejects any other tag shape and skips
+   a version npm already has.
 3. The Linux, macOS and Windows clean-install jobs must pass: each installs the
    exact registry version on Node 22.23.4 and runs `screenrig --json version`
    and `screenrig --json help playlist validate`.
-4. The last job creates the tag's GitHub release when it has none and attaches
-   the archive and its SHA-256 file.
+4. The last job attaches the archive and its SHA-256 file to the release.
 5. Confirm the npm page shows provenance before announcing.
 
-To publish a tag by hand (a failed publish, or a tag from before automatic
-publishing), run the same workflow on an existing tag:
+To publish a tag by hand (a failed publish, or a tag without a release), run
+the workflow on an existing tag. It runs every job above and creates the tag's
+GitHub release when it has none:
 
 ```sh
 gh workflow run npm-release.yml -R screenrig/cli -f version=YY.MM.N
 ```
-
-It runs every job above, and skips the publish when npm already has that
-version.
 
 npm versions are immutable: never move a tag or replace a published version, and
 never verify against a mutable `latest`. The archive is what the plugin bundles

@@ -112,8 +112,6 @@ def check_public_tree(errors: list[str]) -> None:
             "node scripts/calver.mjs tag",
             "SCREENRIG_VERSION",
             "github.ref == 'refs/heads/main'",
-            "uses: ./.github/workflows/npm-release.yml",
-            "needs: [distribute, secrets, npm-install]",
         ):
             if fact not in workflow:
                 errors.append(f"public CI is missing required gate: {fact}")
@@ -139,9 +137,10 @@ def check_public_tree(errors: list[str]) -> None:
     else:
         npm_release = npm_release_path.read_text(encoding="utf-8")
         for fact in (
-            "workflow_call:",
+            "types: [published]",
+            "github.event.release.prerelease == false",
             "workflow_dispatch:",
-            "group: npm-publish-${{ inputs.version }}",
+            "group: npm-publish-",
             "id-token: write",
             "npm install --global npm@11.21.3",
             "node scripts/check-release-tag.mjs",
