@@ -73,7 +73,7 @@ jobs:
         run: node scripts/check-npm-install.mjs --spec "screenrig@${{ needs.publish.outputs.version }}"
 
   github-release-artifact:
-    needs: clean-install
+    if: github.repository == 'screenrig/cli' && github.event.release.prerelease == false
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -89,6 +89,10 @@ jobs:
           package-manager-cache: false
       - name: Use an npm CLI that enforces devEngines and allowScripts
         run: npm install --global npm@11.21.3
+      - name: Verify immutable release identity
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: node scripts/check-release-tag.mjs "${RELEASE_TAG}"
       - run: npm ci
       - run: npm run build
       - name: Build stable offline CLI archive and checksum

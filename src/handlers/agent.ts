@@ -98,7 +98,7 @@ export function enrollmentSetupCode(value: string | undefined): string | undefin
 export const handleAgentStatus = commandHandler(agentStatus, false);
 
 export const handleLogin = commandHandler(async (args, runtime, resolved) => {
-  if (flagString(args.flags, "client-id") !== undefined || flagString(args.flags, "client-key-file") !== undefined || flagString(args.flags, "client-secret-file") !== undefined) {
+  if (["client-id", "client-key-file", "client-secret-file", "client-assertion-file"].some((flag) => flagString(args.flags, flag) !== undefined)) {
     return loggerOf(runtime).withLocal({ op: "login", message: "login service client" }, () => serviceLogin(args, runtime, resolved));
   }
   return loggerOf(runtime).withLocal({ op: "login", message: "login" }, () => {

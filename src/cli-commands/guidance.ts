@@ -130,7 +130,7 @@ export const GUIDANCE_EXAMPLES: Record<string, string[]> = {
       '--email operator@example.com --organization "Lobby" --data-region ca',
     ],
     "agent status": [""],
-    "login": ["", "--access read", "--access propose", "--project prj_PROJECT --no-wait", "--resume login_HANDLE"],
+    "login": ["", "--access read", "--access propose", "--project prj_PROJECT --no-wait", "--resume login_HANDLE", "--client-id scl_CLIENT --client-assertion-file oidc-token.txt"],
     "logout": [""],
     "service-client list": [""], "service-client show": ["scl_CLIENT"],
     "service-client create": ['--name "CI deploy" --key-file ci-key.pub.jwk', '--name "Reports" --access read --capability reports --secret-file reports.secret', '--name "Agency agent" --uploader --folder-id mfd_FOLDER --playlist-id pl_PLAYLIST --secret-file agency.secret'],
