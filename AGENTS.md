@@ -39,7 +39,8 @@ Players, backend services or the site.
   imports their handlers from `src/handlers/`; `src/commands.ts` keeps what
   bundles share. A new registration module joins a bundle there (the catalog
   test fails otherwise); help guidance loads only for help.
-- `npm-release.yml` is the only npm publication path (`RELEASING.md`).
+- `npm-release.yml`, called by `ci.yml` for every tagged `main` commit, is the
+  only npm publication path (`RELEASING.md`): landing on `main` publishes.
 
 ## Application dev harness
 

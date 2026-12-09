@@ -11,7 +11,8 @@ permissions:
 
 concurrency:
   group: public-cli-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A main run tags and publishes to npm; never cancel it halfway.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   verify:
@@ -53,6 +54,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,8 +72,10 @@ jobs:
       - name: Build
         run: npm run build
       - name: Tag this commit and stamp the distributing artifact
+        id: tag
         run: |
           version="$(node scripts/calver.mjs tag)"
+          printf 'version=%s\n' "${version}" >> "${GITHUB_OUTPUT}"
           export SCREENRIG_VERSION="${version}"
           bash scripts/package-release.sh "${RUNNER_TEMP}/screenrig-cli.tgz"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -79,6 +84,17 @@ jobs:
           path: ${{ runner.temp }}/screenrig-cli.tgz
           if-no-files-found: error
           retention-days: 14
+
+  npm:
+    needs: [distribute, secrets, npm-install]
+    permissions:
+      contents: write
+      id-token: write
+    uses: ./.github/workflows/npm-release.yml
+    with:
+      version: ${{ needs.distribute.outputs.version }}
+    secrets:
+      NPM_PUBLISH_TOKEN: ${{ secrets.NPM_PUBLISH_TOKEN }}
 
   secrets:
     runs-on: ubuntu-24.04

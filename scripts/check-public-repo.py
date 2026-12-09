@@ -112,6 +112,8 @@ def check_public_tree(errors: list[str]) -> None:
             "node scripts/calver.mjs tag",
             "SCREENRIG_VERSION",
             "github.ref == 'refs/heads/main'",
+            "uses: ./.github/workflows/npm-release.yml",
+            "needs: [distribute, secrets, npm-install]",
         ):
             if fact not in workflow:
                 errors.append(f"public CI is missing required gate: {fact}")
@@ -137,9 +139,7 @@ def check_public_tree(errors: list[str]) -> None:
     else:
         npm_release = npm_release_path.read_text(encoding="utf-8")
         for fact in (
-            "types: [published]",
-            "github.event.release.prerelease == false",
-            "environment: npm",
+            "workflow_call:",
             "id-token: write",
             "npm install --global npm@11.21.3",
             "node scripts/check-release-tag.mjs",
@@ -152,11 +152,12 @@ def check_public_tree(errors: list[str]) -> None:
         ):
             if fact not in npm_release:
                 errors.append(f"npm release workflow is missing required gate: {fact}")
-        # The one exception: a short-lived token for the package's first publish.
-        first_publish = "NODE_AUTH_TOKEN: ${{ secrets.NPM_FIRST_PUBLISH_TOKEN }}"
-        without_first_publish = npm_release.replace(first_publish, "", 1)
-        if "NODE_AUTH_TOKEN" in without_first_publish or "NPM_TOKEN" in without_first_publish:
-            errors.append("npm release workflow must use trusted publishing without a long-lived token")
+        # The publish step reads the one repository secret; no other token appears.
+        publish_token = "NODE_AUTH_TOKEN: ${{ secrets.NPM_PUBLISH_TOKEN }}"
+        if npm_release.count(publish_token) != 1:
+            errors.append(f"npm release workflow must publish with exactly one {publish_token!r}")
+        if "NODE_AUTH_TOKEN" in npm_release.replace(publish_token, "") or "NPM_TOKEN" in npm_release:
+            errors.append("npm release workflow must not read any npm token but NPM_PUBLISH_TOKEN")
 
     for required in (
         "RELEASING.md",

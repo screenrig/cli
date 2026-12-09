@@ -1,18 +1,24 @@
 name: publish npm release
 
+# Called by ci.yml after its main job tags the commit vYY.MM.N: every green main
+# commit publishes as that CalVer. A tag pushed with the workflow token starts no
+# workflow, so this runs from the tagging run itself.
 on:
-  release:
-    types: [published]
-
-concurrency:
-  group: npm-release-${{ github.event.release.tag_name }}
-  cancel-in-progress: false
+  workflow_call:
+    inputs:
+      version:
+        description: CalVer the main job tagged (YY.MM.N)
+        required: true
+        type: string
+    secrets:
+      NPM_PUBLISH_TOKEN:
+        required: true
 
 jobs:
   publish:
-    if: github.repository == 'screenrig/cli' && github.event.release.prerelease == false
+    if: github.repository == 'screenrig/cli'
     runs-on: ubuntu-24.04
-    environment: npm
+    timeout-minutes: 20
     permissions:
       contents: read
       id-token: write
@@ -22,39 +28,44 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ github.event.release.tag_name }}
+          ref: v${{ inputs.version }}
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "24.22.1"
           registry-url: https://registry.npmjs.org/
           package-manager-cache: false
-      - name: Use an npm CLI with trusted publishing support
+      - name: Use an npm CLI with provenance support
         run: npm install --global npm@11.21.3
       - name: Verify immutable release identity
         id: package
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: v${{ inputs.version }}
         run: |
           node scripts/check-release-tag.mjs "${RELEASE_TAG}"
-          printf 'version=%s\n' "$(node scripts/calver.mjs from-tag "${RELEASE_TAG}")" >> "${GITHUB_OUTPUT}"
+          version="$(node scripts/calver.mjs from-tag "${RELEASE_TAG}")"
+          printf 'version=%s\n' "${version}" >> "${GITHUB_OUTPUT}"
+          if npm view "screenrig@${version}" version >/dev/null 2>&1; then
+            printf 'published=true\n' >> "${GITHUB_OUTPUT}"
+          fi
       - name: Install exact dependencies without a release cache
+        if: steps.package.outputs.published != 'true'
         run: npm ci
       - name: Run complete public package gates
+        if: steps.package.outputs.published != 'true'
         run: |
           npm run check:public
           npm run check
           npm run smoke:mock
           npm run pack:dry
       - name: Stamp CalVer onto the npm package
+        if: steps.package.outputs.published != 'true'
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: v${{ inputs.version }}
         run: node scripts/calver.mjs stamp --root . --version "$(node scripts/calver.mjs from-tag "${RELEASE_TAG}")"
-      - name: Publish the exact public package with trusted OIDC
+      - name: Publish the exact public package with provenance
+        if: steps.package.outputs.published != 'true'
         env:
-          # First publish only: npm attaches a trusted publisher to an existing
-          # package. npm tries OIDC first and falls back to this token; an unset
-          # secret leaves OIDC alone. Remove with the secret (RELEASING.md).
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_FIRST_PUBLISH_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_PUBLISH_TOKEN }}
         run: npm publish --access public
 
   clean-install:
@@ -64,12 +75,13 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: v${{ inputs.version }}
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "22.23.4"
@@ -80,12 +92,13 @@ jobs:
   github-release-artifact:
     needs: clean-install
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: v${{ inputs.version }}
           fetch-depth: 0
           fetch-tags: true
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -100,8 +113,12 @@ jobs:
         run: |
           npm run pack:release
           sha256sum screenrig-cli.tgz > screenrig-cli.tgz.sha256
-      - name: Attach stable artifacts to the existing GitHub release
+      - name: Attach stable artifacts to the tag's GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "${RELEASE_TAG}" screenrig-cli.tgz screenrig-cli.tgz.sha256
+          RELEASE_TAG: v${{ inputs.version }}
+        run: |
+          gh release view "${RELEASE_TAG}" >/dev/null 2>&1 ||
+            gh release create "${RELEASE_TAG}" --verify-tag --title "${RELEASE_TAG}" \
+              --notes "screenrig@${RELEASE_TAG#v} on npm: npm install -g screenrig@${RELEASE_TAG#v}"
+          gh release upload "${RELEASE_TAG}" screenrig-cli.tgz screenrig-cli.tgz.sha256 --clobber
