@@ -32,7 +32,14 @@ async function dev(f: Awaited<ReturnType<typeof fixture>>, argv: string[], trans
     argv, settings: f.fs.settings, stdout, stderr, fs: f.fs, homedir: f.fs.homedir, cwd: () => f.configDir, transport,
     now: () => new Date("2026-09-10T00:00:00Z"), sleep: async () => undefined,
   });
-  if (between) await between();
+  if (between) {
+    // The harness serves once it prints its started line, and --timeout counts from
+    // there: wait for that line rather than a fixed delay a slow runner outlasts.
+    let settled = false;
+    finished.then(() => { settled = true; }, () => { settled = true; });
+    while (!out.includes("\n") && !settled) await new Promise((resolve) => setTimeout(resolve, 5));
+    await between();
+  }
   const code = await finished;
   return { code, out, err, lines: out.split("\n").filter(Boolean) };
 }
@@ -90,7 +97,6 @@ test("the command starts, announces its URLs first, streams builds and refusals,
   if (!(await portFree(18890))) return t.skip("port 18890 is in use");
   const f = await fixture(t);
   const json = await dev(f, ["app", "dev", f.appDir, "--timeout", "300"], new FakeTransport(), async () => {
-    await new Promise((resolve) => setTimeout(resolve, 120));
     const harness = await get("play.screenrig.localhost:18890", "/");
     assert.equal(harness.status, 200);
     assert.match(harness.body, /screenRIG app dev/);
@@ -121,7 +127,6 @@ test("a refused directory is reported on start and the command keeps running to 
   const f = await fixture(t);
   await writeFile(path.join(f.appDir, "index.html"), "<!doctype html>\n<body>\n<a href=\"javascript:go()\">x</a>\n</body>");
   const result = await dev(f, ["app", "dev", f.appDir, "--timeout", "250"], new FakeTransport(), async () => {
-    await new Promise((resolve) => setTimeout(resolve, 100));
     const state = JSON.parse((await get("play.screenrig.localhost:18890", "/_dev/state")).body);
     assert.equal(state.refusal.code, "javascript_url");
     assert.equal(state.refusal.line, 3);
@@ -141,7 +146,6 @@ test("--kv-from reads the application's real store through the signed-in CLI and
   await backend.request({ method: "PUT", path: "/api/applications/app_REAL/kv/greeting", headers: {}, body: { value_base64: "aGVsbG8=", content_type: "text/plain" } });
   const transport = new FakeTransport().on("GET", /.*/, (req) => backend.request(req));
   const result = await dev(f, ["app", "dev", f.appDir, "--kv-from", "app_REAL", "--timeout", "400"], transport, async () => {
-    await new Promise((resolve) => setTimeout(resolve, 150));
     const view = JSON.parse((await get("play.screenrig.localhost:18890", "/_dev/kv")).body);
     assert.deepEqual(view.items, [{ key: "greeting", revision: 1, content_type: "text/plain", bytes: 5, preview: "hello" }]);
     assert.deepEqual([view.mode, view.location], ["remote", "app_REAL"]);
