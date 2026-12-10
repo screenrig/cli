@@ -80,14 +80,14 @@ jobs:
   live:
     needs: publish
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 10
     permissions: {}
     steps:
       - name: Wait until npm serves the published version
         env:
           VERSION: ${{ needs.publish.outputs.version }}
         run: |
-          printf '::notice::Approve the staged screenrig@%s on npmjs.com; this job waits up to three hours.\n' "${VERSION}"
+          printf '::notice::Approve the staged screenrig@%s on npmjs.com; this job waits up to ten minutes.\n' "${VERSION}"
           # Only the version itself means it is live: npm view answers an unknown
           # version of a known package with no output and exit 0.
           until [ "$(npm view "screenrig@${VERSION}" version --prefer-online 2>/dev/null)" = "${VERSION}" ]; do
