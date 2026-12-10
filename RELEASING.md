@@ -28,7 +28,8 @@ the same SHA reuses the tag, and a failed job does not tag.
    a version npm already has.
 3. npm stages the version until a maintainer of `screenrig` approves it on
    npmjs.com; the package shows a `0.0.0-stage` placeholder until then. The
-   `live` job waits up to three hours for the approval. After a longer wait,
+   `live` job waits up to three hours for the approval and then for the
+   tarball, which downloads a few minutes after the version is listed. After a longer wait,
    approve it and rerun the failed jobs: the publish is not repeated.
 4. The Linux, macOS and Windows clean-install jobs must pass: each installs the
    exact registry version on Node 22.23.4 and runs `screenrig --json version`

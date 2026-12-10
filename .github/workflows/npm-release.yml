@@ -93,7 +93,13 @@ jobs:
           until [ "$(npm view "screenrig@${VERSION}" version --prefer-online 2>/dev/null)" = "${VERSION}" ]; do
             sleep 60
           done
-          printf 'screenrig@%s is live\n' "${VERSION}"
+          # The registry lists an approved version minutes before its tarball
+          # downloads (404 until then): wait for the tarball the installs fetch.
+          tarball="$(npm view "screenrig@${VERSION}" dist.tarball --prefer-online)"
+          until curl --fail --silent --head --output /dev/null "${tarball}"; do
+            sleep 20
+          done
+          printf 'screenrig@%s is live: %s\n' "${VERSION}" "${tarball}"
 
   clean-install:
     needs: [publish, live]
