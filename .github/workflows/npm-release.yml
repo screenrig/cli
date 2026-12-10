@@ -21,9 +21,11 @@ jobs:
     if: github.repository == 'screenrig/cli' && (github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # A manual run and a release never publish the same version at once.
+    # A manual run and a release never publish the same version at once: both
+    # name the group by the vYY.MM.N tag (the env context is not available here;
+    # the first step rejects a version that is not CalVer).
     concurrency:
-      group: npm-publish-${{ github.event.release.tag_name || inputs.version }}
+      group: npm-publish-${{ github.event.release.tag_name || format('v{0}', inputs.version) }}
       cancel-in-progress: false
     permissions:
       contents: read
