@@ -2735,8 +2735,30 @@ test("billing usage shows storage against its limit, the agent requests a minute
   assert.match(human.stdout, /^agent_requests_per_minute: 30$/m);
   assert.match(human.stdout, /^live_agents: 1$/m);
   assert.match(human.stdout, /^people: 1$/m);
-  assert.match(human.stdout, /^api_keys: -1$/m);
+  assert.match(human.stdout, /^api_keys: none$/m);
   assert.doesNotMatch(human.stdout, /credit|\$|per GB|month/i);
+});
+
+test("billing usage formats zero caps as unlimited in human output and keeps raw zero in JSON", async () => {
+  const transport = new FakeTransport();
+  transport.on("GET", "/api/billing/usage", () => ({
+    status: 200,
+    headers: { "cache-control": "private, no-store" },
+    body: {
+      period: "2026-11", stored_bytes: "100",
+      allowance: { storage_bytes: "10000000000000", requests_per_hour: "10000", requests_per_minute: "300", agents: "0", members: "0", api_keys: "0" },
+    },
+  }));
+  const json = await withTokenConfig(transport, ["--json", "billing", "usage"]);
+  assert.equal(json.code, 0, json.stdout);
+  const data = (JSON.parse(json.stdout) as { data: { allowance: Record<string, string> } }).data;
+  assert.equal(data.allowance.agents, "0");
+  assert.equal(data.allowance.api_keys, "0");
+  const human = await withTokenConfig(transport, ["--human", "billing", "usage"]);
+  assert.equal(human.code, 0, human.stdout);
+  assert.match(human.stdout, /^live_agents: unlimited$/m);
+  assert.match(human.stdout, /^people: unlimited$/m);
+  assert.match(human.stdout, /^api_keys: unlimited$/m);
 });
 
 test("billing usage tolerates a server that has not sent the request or agent limits", async () => {
@@ -2795,7 +2817,7 @@ test("billing statement prints each entry in dollars and keeps the raw JSON", as
   const transport = new FakeTransport();
   transport.on("GET", "/api/billing/statement", () => ({
     status: 200,
-    headers: {},
+    headers: { "cache-control": "private, no-store" },
     body: {
       entries: [
         { sequence: 7, journal_id: "j7", kind: "ad_spend", amount_mcr: "-12345678", amount_credits: "-1234.5678", amount_usd: "1.2345678", occurred_at: "2026-11-10T12:00:00Z" },
@@ -2811,6 +2833,20 @@ test("billing statement prints each entry in dollars and keeps the raw JSON", as
   assert.match(human.stdout, /7  2026-11-10T12:00:00Z  ad_spend  -\$1\.2345678/);
   assert.match(human.stdout, /8  2026-11-10T13:00:00Z  ad_earning  \$1\.00  ads/);
   assert.doesNotMatch(human.stdout, /credit|mcr|wallet/i);
+});
+
+test("billing statement refuses a response without private, no-store", async () => {
+  const transport = new FakeTransport();
+  transport.on("GET", "/api/billing/statement", () => ({
+    status: 200,
+    headers: {},
+    body: { entries: [], next_cursor: "" },
+  }));
+  const result = await withTokenConfig(transport, ["--json", "billing", "statement"]);
+  assert.notEqual(result.code, 0);
+  const envelope = JSON.parse(result.stdout) as { ok: boolean; error: { code: string; detail: string } };
+  assert.equal(envelope.ok, false);
+  assert.match(envelope.error.detail, /Billing statement response/);
 });
 
 test("ads reports print dollars for the money members and keep the raw members in JSON", async () => {

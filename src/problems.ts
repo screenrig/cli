@@ -287,7 +287,7 @@ export function normalizeProblem(
   const uploadScope = uploadScopeOf(rec?.upload_scope);
   const screenScope = screenScopeOf(rec?.screen_scope);
   const display = code === "screenshot_unavailable" ? reportedDisplayOf(rec?.display) : undefined;
-  const feature = planIdOf(rec?.feature), plan = planIdOf(rec?.plan), requiredPlan = planIdOf(rec?.required_plan);
+  const feature = planIdOf(rec?.feature), plan = planIdOf(rec?.plan), requiredPlan = planIdOf(rec?.required_plan), pack = planIdOf(rec?.pack);
   return {
     type: asString(rec?.type) ?? problemType(code),
     title,
@@ -307,6 +307,7 @@ export function normalizeProblem(
     ...(feature ? { feature } : {}),
     ...(plan ? { plan } : {}),
     ...(requiredPlan ? { required_plan: requiredPlan } : {}),
+    ...(pack ? { pack } : {}),
     ...(retryable !== undefined ? { retryable } : {}),
     errors,
     // A valid server next action wins over local guidance; asNext drops any that is not a plain screenrig command.
@@ -380,6 +381,9 @@ export function renderProblem(problem: NormalizedProblem): string {
   }
   if (problem.required_plan) {
     lines.push(`required_plan: ${problem.required_plan}`);
+  }
+  if (problem.pack) {
+    lines.push(`pack: ${problem.pack}`);
   }
   if (typeof problem.retryable === "boolean") {
     lines.push(`retryable: ${problem.retryable}`);
@@ -521,7 +525,7 @@ export function withPaymentGuidance(problem: NormalizedProblem): NormalizedProbl
 }
 
 /** The policy names of the organization's request caps, a minute and an hour, in RateLimit-Policy and RateLimit. */
-export const ORG_REQUEST_POLICIES = ["api-request-org-minute", "api-request-org"] as const;
+const ORG_REQUEST_POLICIES = ["api-request-org-minute", "api-request-org"] as const;
 
 /**
  * A 429 from the organization's request cap, the minute's or the hour's, is a

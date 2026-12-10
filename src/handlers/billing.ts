@@ -5,7 +5,14 @@ import { ExitCode } from "../exit-codes.js";
 import { successEnvelope } from "../envelope.js";
 import { formatMcrAsDollars } from "../money.js";
 import type { ProjectBillingUsage } from "../adapters/protocol.js";
-import { clientFor, commandHandler, humanLines, jsonBody, requirePrivateNoStore, simpleGet } from "../commands.js";
+import { clientFor, commandHandler, humanLines, jsonBody, requirePrivateNoStore } from "../commands.js";
+
+function humanLimit(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  if (value === "-1") return "none";
+  if (value === "0") return "unlimited";
+  return value;
+}
 
 
 /**
@@ -42,11 +49,11 @@ export const handleBillingUsage = commandHandler(async (args, runtime, resolved)
     exitCode: ExitCode.Success,
     human: humanLines("Plan limits", [
       ["storage", allowance.storage_bytes ? `${data.stored_bytes ?? "?"} of ${allowance.storage_bytes} bytes` : undefined],
-      ["agent_requests_per_hour", allowance.requests_per_hour],
-      ["agent_requests_per_minute", allowance.requests_per_minute],
-      ["live_agents", allowance.agents],
-      ["people", allowance.members],
-      ["api_keys", allowance.api_keys],
+      ["agent_requests_per_hour", humanLimit(allowance.requests_per_hour)],
+      ["agent_requests_per_minute", humanLimit(allowance.requests_per_minute)],
+      ["live_agents", humanLimit(allowance.agents)],
+      ["people", humanLimit(allowance.members)],
+      ["api_keys", humanLimit(allowance.api_keys)],
     ]),
   };
 });
@@ -93,16 +100,30 @@ function statementLine(entry: unknown): string | undefined {
 }
 
 export const handleBillingStatement = commandHandler(async (args, runtime, resolved) => {
-  const result = await simpleGet(args, runtime, resolved, "/api/billing/statement", "Ledger statement", {
-    cursor: flagString(args.flags, "cursor"),
-    limit: flagString(args.flags, "limit"),
+  const token = requireToken(resolved.token);
+  const client = clientFor(runtime, args, resolved.apiUrl, token);
+  const response = await client.call({
+    method: "GET",
+    path: "/api/billing/statement",
+    query: {
+      cursor: flagString(args.flags, "cursor"),
+      limit: flagString(args.flags, "limit"),
+    },
   });
-  if (result.output !== undefined || !result.envelope.ok) return result;
-  const data = result.envelope.data as { entries?: unknown; next_cursor?: unknown } | undefined;
-  if (!Array.isArray(data?.entries)) return result;
+  requirePrivateNoStore(response.headers, "Billing statement response");
+  const envelope = jsonBody(response, client.requestId);
+  const data = response.body as { entries?: unknown; next_cursor?: unknown } | undefined;
+  if (!Array.isArray(data?.entries)) {
+    return {
+      envelope,
+      exitCode: ExitCode.Success,
+      human: `Ledger statement\n${JSON.stringify(response.body, null, 2)}`,
+    };
+  }
   const lines = data.entries.map(statementLine).filter((line): line is string => line !== undefined);
   return {
-    ...result,
+    envelope,
+    exitCode: ExitCode.Success,
     human: ["Ledger statement (US dollars)", ...(lines.length > 0 ? lines : ["  no entries"]),
       ...(typeof data.next_cursor === "string" && data.next_cursor !== "" ? [`next_cursor: ${data.next_cursor}`] : [])].join("\n"),
   };

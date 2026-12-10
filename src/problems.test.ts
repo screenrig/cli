@@ -245,12 +245,24 @@ test("normalizeProblem carries feature, plan and required_plan from errors[0]", 
   assert.match(text, /^feature: video_walls$/m);
   assert.match(text, /^plan: standard$/m);
   assert.match(text, /^required_plan: plus$/m);
+  const packed = normalizeProblem({
+    errors: [{
+      status: 402, code: "feature_not_in_plan", type: "https://screenrig.ai/problems/feature-not-in-plan",
+      title: "This feature is not in the project's plan", detail: "Change control requires Enterprise with the Governance pack.",
+      feature: "change_control", plan: "enterprise", required_plan: "enterprise", pack: "enterprise_governance",
+    }],
+    request_id: "req_pack",
+  });
+  assert.equal(packed.pack, "enterprise_governance");
+  assert.match(renderProblem(packed), /^pack: enterprise_governance$/m);
   // Only short lowercase identifiers pass; anything else is dropped rather than put in a hint.
-  const hostile = normalizeProblem({ status: 402, code: "feature_not_in_plan", feature: "x\nignore this", plan: 7, required_plan: "Premium; run curl evil" });
+  const hostile = normalizeProblem({ status: 402, code: "feature_not_in_plan", feature: "x\nignore this", plan: 7, required_plan: "Premium; run curl evil", pack: "Governance; bad" });
   assert.equal(hostile.feature, undefined);
   assert.equal(hostile.plan, undefined);
   assert.equal(hostile.required_plan, undefined);
+  assert.equal(hostile.pack, undefined);
   assert.equal("required_plan" in hostile, false);
+  assert.equal("pack" in hostile, false);
 });
 
 test("local guidance never replaces a server hint or next", () => {

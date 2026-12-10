@@ -1,5 +1,5 @@
 /** One mcr is a ten-millionth of a US dollar: 10,000,000 mcr is $1. */
-export const MCR_PER_DOLLAR = 10_000_000n;
+const MCR_PER_DOLLAR = 10_000_000n;
 
 /**
  * An exact mcr amount (an integer string, as the API sends money) as US dollars

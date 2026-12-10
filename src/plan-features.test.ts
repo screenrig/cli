@@ -81,6 +81,7 @@ const CAPABILITIES = {
       { id: "sso", enabled: false, required_plan: "premium" },
       { id: "audit_log", enabled: false, required_plan: "premium" },
       { id: "scim", enabled: false, required_plan: "enterprise" },
+      { id: "change_control", enabled: false, required_plan: "enterprise", pack: "enterprise_governance" },
     ],
   },
   limits: { screens: 0, members: 25, video_bytes: 1_000_000_000, event_retention_days: 7 },
@@ -156,7 +157,7 @@ test("a refused download gets the same plan guidance", async () => {
 const GATED: Array<{ argv: string[]; method: string; path: RegExp; feature: string; required_plan: string; download?: boolean }> = [
   { argv: ["screen", "takeover", "set", "scr_1", "--playlist-id", "pl_1"], method: "POST", path: /^\/api\/screens\/scr_1\/takeover$/, feature: "takeover", required_plan: "plus" },
   { argv: ["screen", "takeover", "set", "--tag", "Lobby", "--playlist-id", "pl_1"], method: "POST", path: /^\/api\/screens\/actions$/, feature: "takeover", required_plan: "plus" },
-  { argv: ["screen", "live", "start", "scr_1"], method: "POST", path: /^\/api\/screens\/scr_1\/live$/, feature: "live_view", required_plan: "premium" },
+  { argv: ["screen", "live", "start", "scr_1"], method: "POST", path: /^\/api\/screens\/scr_1\/live$/, feature: "live_view", required_plan: "enterprise" },
   { argv: ["playback", "totals"], method: "GET", path: /^\/api\/playback\/totals$/, feature: "play_totals", required_plan: "plus" },
   { argv: ["playback", "completeness"], method: "GET", path: /^\/api\/playback\/completeness$/, feature: "play_totals", required_plan: "plus" },
   { argv: ["playback", "list"], method: "GET", path: /^\/api\/playback$/, feature: "play_totals", required_plan: "plus" },
@@ -164,7 +165,7 @@ const GATED: Array<{ argv: string[]; method: string; path: RegExp; feature: stri
   { argv: ["alerts", "list", "--format", "xlsx"], method: "GET", path: /^\/api\/alerts$/, feature: "log_exports", required_plan: "premium", download: true },
   { argv: ["screen", "health-history", "scr_1", "--format", "pdf"], method: "GET", path: /^\/api\/screens\/scr_1\/health\/history$/, feature: "log_exports", required_plan: "premium", download: true },
   { argv: ["triggers", "create", "--name", "Sirens", "--tag", "Lobby"], method: "POST", path: /^\/api\/triggers$/, feature: "cap_alerts", required_plan: "premium" },
-  { argv: ["notifications", "create", "--pagerduty", "0123456789abcdef0123456789abcdef", "--conditions", "screen_offline"], method: "POST", path: /^\/api\/notifications$/, feature: "alert_paging", required_plan: "premium" },
+  { argv: ["notifications", "create", "--pagerduty", "0123456789abcdef0123456789abcdef", "--conditions", "screen_offline"], method: "POST", path: /^\/api\/notifications$/, feature: "alert_paging", required_plan: "enterprise" },
 ];
 
 for (const gated of GATED) {
@@ -180,7 +181,7 @@ for (const gated of GATED) {
     assert.equal(error.feature, gated.feature);
     assert.equal(error.required_plan, gated.required_plan);
     assert.equal(error.next.command, "screenrig project capabilities");
-    assert.match(error.hint, new RegExp(gated.required_plan === "plus" ? "Plus" : "Premium"));
+    assert.match(error.hint, new RegExp(gated.required_plan === "plus" ? "Plus" : gated.required_plan === "premium" ? "Premium" : "Enterprise"));
   });
 }
 
@@ -201,7 +202,7 @@ test("project capabilities shows the featuresets and which plan features are on 
   assert.match(result.stdout, /^plan_id: standard$/m);
   assert.match(result.stdout, /^featuresets: founding$/m);
   assert.match(result.stdout, /^plan_features_on: video_walls, reports, campaigns$/m);
-  assert.match(result.stdout, /^plan_features_off: direct_campaigns \(premium\), sso \(premium\), audit_log \(premium\), scim \(enterprise\)$/m);
+  assert.match(result.stdout, /^plan_features_off: direct_campaigns \(premium\), sso \(premium\), audit_log \(premium\), scim \(enterprise\), change_control \(enterprise, enterprise_governance\)$/m);
   assert.match(result.stdout, /^limits: screens=none members=25 video_bytes=1000000000 event_retention_days=7$/m);
 });
 

@@ -39,7 +39,7 @@ export function planFeatureFields(capabilities: ProjectCapabilities): Array<[str
   const off: string[] = [];
   for (const feature of features) {
     if (feature.enabled) on.push(feature.id);
-    else off.push(`${feature.id} (${feature.required_plan})`);
+    else off.push(feature.pack ? `${feature.id} (${feature.required_plan}, ${feature.pack})` : `${feature.id} (${feature.required_plan})`);
   }
   return [
     ["featuresets", featuresets.join(", ") || "(none)"],

@@ -27,7 +27,7 @@ export function registerBiCommands(root: Command, bind: CommandActionBinder): vo
     "  workspace, one view of a Tableau site, or a public link that needs no",
     "  connection (a Grafana public dashboard, a Power BI Publish to web link, a",
     "  Tableau Public viz). A view plays through an iframe primitive that shows its",
-    "  embed_url. BI dashboards need the Premium plan: creating a connection or a",
+    "  embed_url. BI dashboards need the Enterprise plan: creating a connection or a",
     "  view, changing a view, or changing a connection beyond its credentials answers",
     "  feature_not_in_plan (exit 8) without it; views set up before keep playing.",
     "  Grafana: the server draws the dashboard as a PNG through the Image Renderer,",

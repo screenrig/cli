@@ -95,10 +95,8 @@ export interface ProjectFeatures {
   screens: boolean;
 }
 
-/** `GET /api/billing/usage`: the plan's limits. Requests are never charged; both allowances are limits of the organization's plan. */
+/** `GET /api/billing/usage`: the plan's limits. Requests are never charged; all allowances are limits of the organization's plan. */
 export interface BillingUsageAllowance {
-  /** Retired: always "0". */
-  api_events: string;
   /** Live agents the plan allows across the organization's projects (decimal string; "0" is no cap). Absent from a server that predates the limit. */
   agents?: string;
   /** People the plan allows the organization: distinct project members and outstanding invitations (decimal string; "0" is no cap). Absent from a server that predates the limit. */
@@ -111,8 +109,6 @@ export interface BillingUsageAllowance {
   requests_per_minute?: string;
   /** Storage limit in bytes, a hard limit on every plan. */
   storage_bytes: string;
-  /** Retired: always "0". */
-  storage_mcr_per_gb_month: string;
 }
 
 export interface ProjectBillingUsage {
@@ -126,19 +122,22 @@ export interface ProjectBillingUsage {
 export interface ProjectPlanFeature {
   enabled: boolean;
   id:
-    | "video_walls" | "alert_routing" | "reports" | "media_sync" | "uploaders" | "campaigns" | "weighted_rotation" | "takeover" | "play_totals"
+    | "video_walls" | "alert_routing" | "reports" | "media_sync" | "uploaders" | "api_keys" | "campaigns" | "weighted_rotation" | "takeover" | "play_totals"
     | "bi_dashboards" | "connectors" | "screen_scope" | "data_conditions" | "alert_paging" | "live_view" | "approvals" | "cap_alerts" | "log_exports"
     | "direct_campaigns" | "library" | "playlist_templates" | "sso" | "audit_log" | "schedule_import" | "schedule_calendar" | "playlist_revisions" | "keyed_data" | "screen_map"
-    | "protected_folders" | "scim" | "change_control" | "momentus" | "large_walls";
+    | "protected_folders" | "scim" | "change_control" | "momentus" | "large_walls"
+    | "agent_controls" | "security_controls" | "data_export" | "player_releases";
   /** The lowest sold plan that includes the feature. */
   required_plan: "plus" | "premium" | "enterprise";
+  /** The Enterprise pack that also sells the feature, when it is sold in one. */
+  pack?: "enterprise_governance" | "enterprise_venue";
 }
 
 /** The plan features of the authenticated project, in catalog order (`ProjectPlanFeatures`). */
 export interface ProjectPlanFeatures {
   features: ProjectPlanFeature[];
-  /** The featuresets the account holds beyond its plan's own (founding). */
-  featuresets: Array<"all" | "education" | "enterprise" | "founding" | "plus" | "premium">;
+  /** The featuresets the account holds beyond its plan's own (founding, or a set granted to the organization). */
+  featuresets: Array<"all" | "education" | "enterprise" | "enterprise_governance" | "enterprise_venue" | "founding" | "legacy" | "plus" | "premium">;
 }
 
 /** The project's effective plan limits (`ProjectPlanLimits`). A limit of 0 is no plan cap. */

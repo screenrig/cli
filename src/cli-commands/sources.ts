@@ -53,7 +53,7 @@ export function registerSourceCommands(root: Command, bind: CommandActionBinder)
     "  only the key filled from its own fields. A failed storage write can leave a",
     "  partial batch; refresh again to resume. A key_template (and a room_key_prefix",
     "  or area_key_prefix) is per-screen keyed data, which needs the",
-    "  Premium plan: source create or update that sets one the source does not hold",
+    "  Enterprise plan: source create or update that sets one the source does not hold",
     "  answers feature_not_in_plan (exit 8); keeping or clearing it stays open.",
     "  A microsoft365 or google_calendar source reads meeting-room calendars into a room",
     "  or room-board card with your own Microsoft Entra app (--secret client_secret=@FILE)",
