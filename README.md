@@ -2,7 +2,7 @@
   <a href="https://screenrig.ai?utm_source=npm&amp;utm_medium=package&amp;utm_campaign=tof-libs">
     <img alt="" src="https://screenrig.ai/static-resources/logos/logomark/screenrig-logomark-1ec1638c.svg" width="112">
     <br>
-    <img alt="screenRIG CLI" src="https://raw.githubusercontent.com/screenrig/cli/main/.github/readme/screenrig-wordmark.png" width="380">
+    <img alt="screenRIG CLI" src="https://screenrig.ai/static-resources/logos/wordmark/screenrig-wordmark-d8c4e165.png" width="360">
   </a>
 </h1>
 
