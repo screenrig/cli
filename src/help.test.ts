@@ -639,6 +639,10 @@ test("every operational command has examples that parse and stdin help matches i
     assert.ok(commandHelp(["playlist", action]).arguments.some(argument => argument.description.includes("stdin")), action);
   }
   assert.match(commandHelp(["screen", "publish"]).usage, /does not update an existing playlist/);
+  const softwareUpdate = commandHelp(["screen", "update-software"]);
+  assert.match(softwareUpdate.usage, /newest release/i);
+  assert.match(softwareUpdate.notes.join("\n"), /Google Play or the Amazon Appstore/);
+  assert.match(softwareUpdate.notes.join("\n"), /device\s+administrator to update managed or sideloaded installs/);
 });
 
 test("notifications help, JSON help and preflight agree on option relationships and write scope", () => {

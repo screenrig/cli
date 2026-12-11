@@ -500,7 +500,10 @@ test("clear-cache, restart-app and update-software refused for a Player without 
     assert.equal(refused.envelope.error?.code, "command_unsupported");
     assert.match(refused.envelope.error!.detail, new RegExp(`Nothing was sent\\. A Player that does not declare the ${item.type} capability in its host report \\(screen show lists host capabilities\\)`));
     assert.equal(refused.envelope.error?.next?.command, `screenrig screen show ${PLAIN}`);
-    assert.match(refused.envelope.error?.next?.reason ?? "", new RegExp(`screen ${item.name} reaches only a Player that declares ${item.type}`));
+    if (item.name === "update-software") {
+      assert.match(refused.envelope.error?.next?.reason ?? "", /Google Play or the Amazon Appstore/);
+      assert.doesNotMatch(refused.envelope.error?.next?.reason ?? "", /screen reload/);
+    } else assert.match(refused.envelope.error?.next?.reason ?? "", new RegExp(`screen ${item.name} reaches only a Player that declares ${item.type}`));
     const shown = await cli(["--json", "screen", "show", PLAIN], transport, env);
     assert.equal(shown.envelope.data.commands, undefined, "a refused command is never recorded");
 

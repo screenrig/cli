@@ -180,7 +180,10 @@ export function commandLines(screen: Screen | undefined): string[] {
 export function maintenanceProblem(error: unknown, id: string, spec: MaintenanceSpec): unknown {
   if (!(error instanceof CliError) || error.problem.next) return error;
   if (error.problem.code === "command_unsupported") {
-    return guided(error, { command: `screenrig screen show ${id}`, reason: `Check the host capabilities. screen ${spec.name} reaches only a Player that declares ${spec.type}; to refresh content on any screen run screen reload.` },
+    const reason = spec.type === "update"
+      ? "Check the host capabilities. For Android store installs, check Google Play or the Amazon Appstore for updates; ask the device administrator to update managed or sideloaded installs."
+      : `Check the host capabilities. screen ${spec.name} reaches only a Player that declares ${spec.type}; to refresh content on any screen run screen reload.`;
+    return guided(error, { command: `screenrig screen show ${id}`, reason },
       `${error.problem.detail} Nothing was sent. A Player that does not declare the ${spec.type} capability in its host report (screen show lists host capabilities) cannot do this; this device's Player did not.`);
   }
   if (error.problem.code === "resource_conflict") {
