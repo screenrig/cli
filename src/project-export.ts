@@ -1,8 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream } from "node:fs";
 import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
+import type { PlaybackAggregate, PlaybackPlay } from "./adapters/protocol.js";
+import { AGGREGATE_CSV_COLUMNS, PLAY_CSV_COLUMNS, PLAYS_LIMIT_MAX, aggregateCsvRecord, csvRecord, playCsvRecord, walkAggregatePages } from "./playback-export.js";
 import { CliError } from "./problems.js";
+import { REPORT_MAX_ROWS, appendReportTable, isReportTable, renderReportCsv, tableFromJson, type ReportTable } from "./report-format.js";
 
 /**
  * `project export DIR`: project data in open formats with section outcomes, composed
@@ -30,8 +33,6 @@ export interface ExportApi {
   get(pathName: string, query?: Record<string, string | undefined>): Promise<unknown>;
   /** GET a cursor-paged list whole: every page's items. */
   list(pathName: string, query?: Record<string, string | undefined>): Promise<unknown[]>;
-  /** GET a file (a CSV report) to target. */
-  file(pathName: string, query: Record<string, string | undefined>, target: string, contentType: string): Promise<void>;
   /** GET the bytes from `offset` on (a Range request) and append them to target. */
   append(pathName: string, offset: number, target: string): Promise<void>;
 }
@@ -91,13 +92,14 @@ function resolveExportPath(root: string, relative: string): string {
   return resolved;
 }
 
-/** Write text whole through a unique temp file beside the target, so an interrupted run leaves the earlier copy. */
-async function writeAtomic(target: string, text: string): Promise<void> {
+/** Write text or bytes whole through a unique temp file beside the target, so an interrupted run leaves the earlier copy. */
+async function writeAtomic(target: string, content: string | Uint8Array): Promise<void> {
   await mkdir(path.dirname(target), { recursive: true });
   const temp = `${target}.${randomBytes(8).toString("hex")}.part`;
   const handle = await open(temp, "wx", 0o600);
   try {
-    await handle.writeFile(text, "utf8");
+    if (typeof content === "string") await handle.writeFile(content, "utf8");
+    else await handle.writeFile(content);
     await handle.sync();
   } catch (error) {
     await handle.close().catch(() => undefined);
@@ -177,29 +179,6 @@ const EXTENSIONS: Record<string, string> = {
   "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "image/avif": "avif",
   "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov", "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/wav": "wav", "audio/ogg": "ogg",
 };
-
-/** Append a CSV file to target, without its header line unless it is the first. */
-async function appendCsv(target: string, source: string, first: boolean): Promise<void> {
-  await mkdir(path.dirname(target), { recursive: true });
-  const output = createWriteStream(target, { flags: first ? "w" : "a", mode: 0o600 });
-  let skipping = !first;
-  await new Promise<void>((resolve, reject) => {
-    output.on("error", reject);
-    const input = createReadStream(source);
-    input.on("error", reject);
-    input.on("data", (chunk: string | Buffer) => {
-      let buffer = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
-      if (skipping) {
-        const newline = buffer.indexOf(0x0a);
-        if (newline < 0) return;
-        buffer = buffer.subarray(newline + 1);
-        skipping = false;
-      }
-      if (buffer.length > 0) output.write(buffer);
-    });
-    input.on("end", () => output.end(resolve));
-  });
-}
 
 export async function runProjectExport(api: ExportApi, options: ExportOptions): Promise<ExportResult> {
   const root = path.resolve(options.directory);
@@ -466,17 +445,8 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
     return 2;
   });
 
-  const csv = async (relative: string, pathName: string, query: Record<string, string | undefined>): Promise<void> => {
-    const target = resolveExportPath(root, relative);
-    await mkdir(path.dirname(target), { recursive: true });
-    const temp = `${target}.${randomBytes(8).toString("hex")}.part`;
-    try {
-      await api.file(pathName, { ...query, format: "csv" }, temp, "text/csv");
-      await rename(temp, target);
-    } catch (error) {
-      await rm(temp, { force: true }).catch(() => undefined);
-      throw error;
-    }
+  const localCsv = async (relative: string, table: ReportTable): Promise<void> => {
+    await writeAtomic(resolveExportPath(root, relative), renderReportCsv(table));
     written.add(relative);
   };
   const today = dayOf(options.now);
@@ -490,31 +460,73 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
   // Uptime is a report, in every plan; the plays and alerts files are log exports
   // (Premium), so a plan without them skips that section and keeps the uptime files.
   await section("uptime", async () => {
-    await csv("data/uptime-daily.csv", "/api/uptime/daily", { day_from: uptimeFrom, day_to: today });
-    await csv("data/uptime-by-screen.csv", "/api/reports/uptime", { group_by: "screen", from: uptimeFrom, to: today });
+    const dailyBody = await api.get("/api/uptime/daily", { day_from: uptimeFrom, day_to: today });
+    await localCsv("data/uptime-daily.csv", tableFromJson("uptime_daily", "Daily uptime", dailyBody, options.now));
+    const byScreenBody = await api.get("/api/reports/uptime", { group_by: "screen", from: uptimeFrom, to: today });
+    const byScreen = isReportTable(byScreenBody) ? byScreenBody : tableFromJson("uptime", "Uptime", byScreenBody, options.now);
+    await localCsv("data/uptime-by-screen.csv", byScreen);
     return 2;
   });
 
   await section("plays and alerts", async () => {
-    await csv("data/alerts.csv", "/api/alerts", { state: "all" });
-    await csv("data/play-aggregates.csv", "/api/playback", { day_from: uptimeFrom, day_to: today });
-    // Plays: one request per window of at most 31 days, joined under one header.
-    const playsTarget = path.join(root, "data/plays.csv");
-    await rm(playsTarget, { force: true });
-    let first = true;
-    for (let start = Date.parse(`${since}T00:00:00Z`); start < options.now.getTime(); start += PLAYS_WINDOW_DAYS * DAY_MS) {
-      const end = Math.min(start + PLAYS_WINDOW_DAYS * DAY_MS, options.now.getTime() - 5_000);
-      if (end <= start) break;
-      const piece = `${playsTarget}.${randomBytes(8).toString("hex")}.window`;
-      try {
-        await api.file("/api/playback/plays", { from: new Date(start).toISOString(), to: new Date(end).toISOString(), format: "csv" }, piece, "text/csv");
-        await appendCsv(playsTarget, piece, first);
-        first = false;
-      } finally {
-        await rm(piece, { force: true });
+    // Aggregates: walk GET /api/playback JSON pages and write RFC 4180 CSV locally.
+    const fetchAggregates = async (query: { day_from?: string; day_to?: string }): Promise<PlaybackAggregate[]> =>
+      asArray(asRecord(await api.get("/api/playback", query)).items) as unknown as PlaybackAggregate[];
+    const firstAggregates = await fetchAggregates({ day_from: uptimeFrom, day_to: today });
+    const aggregateRows: string[] = [csvRecord(AGGREGATE_CSV_COLUMNS)];
+    for await (const batch of walkAggregatePages({ day_from: uptimeFrom, day_to: today }, firstAggregates, fetchAggregates)) {
+      for (const row of batch) aggregateRows.push(aggregateCsvRecord(row));
+    }
+    await writeAtomic(resolveExportPath(root, "data/play-aggregates.csv"), aggregateRows.join(""));
+    written.add("data/play-aggregates.csv");
+    // Plays: paginate GET /api/playback/plays JSON across <=31-day windows into one atomic CSV file.
+    const playsTarget = resolveExportPath(root, "data/plays.csv");
+    await mkdir(path.dirname(playsTarget), { recursive: true });
+    const playsTemp = `${playsTarget}.${randomBytes(8).toString("hex")}.part`;
+    const handle = await open(playsTemp, "wx", 0o600);
+    let closed = false;
+    try {
+      await handle.write(csvRecord(PLAY_CSV_COLUMNS));
+      for (let start = Date.parse(`${since}T00:00:00Z`); start < options.now.getTime(); start += PLAYS_WINDOW_DAYS * DAY_MS) {
+        const end = Math.min(start + PLAYS_WINDOW_DAYS * DAY_MS, options.now.getTime() - 5_000);
+        if (end <= start) break;
+        let cursor: string | undefined;
+        for (;;) {
+          const page = asRecord(await api.get("/api/playback/plays", {
+            from: new Date(start).toISOString(),
+            to: new Date(end).toISOString(),
+            limit: String(PLAYS_LIMIT_MAX),
+            ...(cursor ? { cursor } : {}),
+          }));
+          const items = asArray(page.items) as unknown as PlaybackPlay[];
+          if (items.length > 0) await handle.write(items.map(playCsvRecord).join(""));
+          const next = typeof page.next_cursor === "string" && page.next_cursor !== "" ? page.next_cursor : undefined;
+          if (!next || (items.length === 0 && next === cursor)) break;
+          cursor = next;
+        }
       }
+      await handle.sync();
+      await handle.close();
+      closed = true;
+      await rename(playsTemp, playsTarget);
+    } catch (error) {
+      if (!closed) await handle.close().catch(() => undefined);
+      await rm(playsTemp, { force: true }).catch(() => undefined);
+      throw error;
     }
     written.add("data/plays.csv");
+    let alertsTable: ReportTable | undefined;
+    let before: string | undefined;
+    for (let page = 0; page < 60; page++) {
+      const body = await api.get("/api/alerts", { state: "all", limit: "200", ...(before ? { before } : {}) });
+      const part = tableFromJson("alerts_list", "Alerts", body, options.now);
+      if (!alertsTable) alertsTable = part;
+      else appendReportTable(alertsTable, part);
+      const next = body && typeof body === "object" && !Array.isArray(body) ? (body as { next_cursor?: unknown }).next_cursor : undefined;
+      if (typeof next !== "string" || next === "" || alertsTable.rows.length >= REPORT_MAX_ROWS) break;
+      before = next;
+    }
+    await localCsv("data/alerts.csv", alertsTable ?? tableFromJson("alerts_list", "Alerts", { items: [] }, options.now));
     return 3;
   });
 

@@ -10,6 +10,14 @@ import { ExitCode } from "./exit-codes.js";
 import { isValidIdempotencyKey } from "./ids.js";
 import { CliError, usageError } from "./problems.js";
 import type { CliRuntime } from "./runtime.js";
+import {
+  buildTemplateCsv,
+  buildTemplateXlsx,
+  parseScheduleCsv,
+  parseScheduleXlsx,
+  SCHEDULE_IMPORT_TEMPLATE,
+  SheetParseError,
+} from "./schedule-sheet.js";
 import type { TransportResponse } from "./transport/types.js";
 
 /** The backend reads a sheet of at most 8 MiB and 5,000 rows. */
@@ -19,9 +27,6 @@ export const SCHEDULE_IMPORT_NAME_MAX = 80;
 const SOURCE_MAX = 200;
 const PREVIEW_PATH = "/api/schedule/imports/preview";
 const COMMIT_PATH = "/api/schedule/imports";
-const TEMPLATE_PATH = "/api/schedule/imports/template";
-const CSV_TYPE = "text/csv";
-const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 /** A preview or commit reads and checks every row against the project, which can outlast the default request timeout. */
 const IMPORT_TIMEOUT_MS = 120_000;
 /** A preview whose rows have errors: the closest existing code is the one a refused request with HTTP 422 earns. */
@@ -75,15 +80,14 @@ export interface ImportPreview {
 }
 export interface ImportCommitted { preview: ImportPreview; applied: ImportSummary }
 
-/** How the sheet reaches the API: raw CSV or XLSX bytes with query parameters, or JSON rows. */
+/** A parsed schedule sheet ready to post as JSON rows. */
 export interface ImportSheet {
   kind: "csv" | "xlsx" | "json";
   /** The file's base name; absent for stdin. */
   source?: string;
   /** The name `--name` defaults to. */
   defaultName?: string;
-  bytes?: Uint8Array;
-  rows?: Array<Record<string, unknown>>;
+  rows: Array<Record<string, unknown>>;
 }
 
 /** --name: 1 to 80 characters after trimming, no control characters. */
@@ -174,30 +178,29 @@ export async function readImportSheet(file: string, runtime: CliRuntime): Promis
   const source = base ? [...base].slice(0, SOURCE_MAX).join("") : undefined;
   const defaultName = base ? path.basename(base, path.extname(base)) : undefined;
   if (kind === "json") return { kind, source, defaultName, rows: importRowsFromJson(bytes.toString("utf8").replace(/^\uFEFF/, "")) };
-  return { kind, source, defaultName, bytes };
+  try {
+    const rows = kind === "xlsx" ? await parseScheduleXlsx(bytes) : parseScheduleCsv(bytes);
+    return { kind, source, defaultName, rows };
+  } catch (error) {
+    if (error instanceof SheetParseError) throw usageError(error.message);
+    throw error;
+  }
 }
 
 interface ImportParameters { name?: string; timezone?: string; codeField?: string }
 
-/** The request that previews, and with a fingerprint commits, one sheet. */
-export function importRequest(sheet: ImportSheet, parameters: ImportParameters, fingerprint?: string): { body: unknown; headers: Record<string, string>; query?: Record<string, string | undefined> } {
-  if (sheet.kind === "json") {
-    return {
-      headers: { "content-type": "application/json" },
-      body: {
-        ...(parameters.name ? { name: parameters.name } : {}),
-        ...(sheet.source ? { source: sheet.source } : {}),
-        ...(parameters.timezone ? { timezone: parameters.timezone } : {}),
-        ...(parameters.codeField ? { code_field: parameters.codeField } : {}),
-        ...(fingerprint ? { fingerprint } : {}),
-        rows: sheet.rows,
-      },
-    };
-  }
+/** The JSON request that previews, and with a fingerprint commits, one sheet. */
+export function importRequest(sheet: ImportSheet, parameters: ImportParameters, fingerprint?: string): { body: unknown; headers: Record<string, string> } {
   return {
-    headers: { "content-type": sheet.kind === "xlsx" ? XLSX_TYPE : CSV_TYPE },
-    body: sheet.bytes,
-    query: { name: parameters.name, timezone: parameters.timezone, source: sheet.source, code_field: parameters.codeField, fingerprint },
+    headers: { "content-type": "application/json" },
+    body: {
+      ...(parameters.name ? { name: parameters.name } : {}),
+      ...(sheet.source ? { source: sheet.source } : {}),
+      ...(parameters.timezone ? { timezone: parameters.timezone } : {}),
+      ...(parameters.codeField ? { code_field: parameters.codeField } : {}),
+      ...(fingerprint ? { fingerprint } : {}),
+      rows: sheet.rows,
+    },
   };
 }
 
@@ -483,32 +486,35 @@ async function writeOutputBytes(output: string, bytes: Uint8Array, overwrite: bo
   }
 }
 
-export const handleScheduleTemplate = commandHandler(async (args: ParsedArgs, runtime: CliRuntime, resolved): Promise<CommandResult> => {
+export const handleScheduleTemplate = commandHandler(async (args: ParsedArgs, runtime: CliRuntime): Promise<CommandResult> => {
   const format = flagString(args.flags, "format") ?? "csv";
   const outputFlag = flagString(args.flags, "output");
   const overwrite = flagBool(args.flags, "overwrite");
   if (format === "xlsx" && !outputFlag) throw usageError("--format xlsx writes a workbook: give --output FILE.");
   const output = outputFlag ? path.resolve(runtime.cwd(), outputFlag) : undefined;
   if (output) await assertOutputAvailable(output, overwrite);
-  const client = clientFor(runtime, args, resolved.apiUrl, requireToken(resolved.token));
-  const response = await client.call({
-    method: "GET", path: TEMPLATE_PATH, query: { format }, binary: true,
-    headers: { accept: `${CSV_TYPE}, ${XLSX_TYPE};q=0.9, */*;q=0.1` },
-  });
-  const bytes = response.body instanceof Uint8Array ? response.body : new TextEncoder().encode(String(response.body ?? ""));
-  const requestId = response.headers["x-request-id"] ?? client.requestId;
-  if (!output) {
-    const content = new TextDecoder().decode(bytes);
+  if (format === "csv") {
+    const content = buildTemplateCsv(SCHEDULE_IMPORT_TEMPLATE);
+    if (!output) {
+      return {
+        envelope: successEnvelope({ format, content }),
+        exitCode: ExitCode.Success,
+        human: content.trimEnd(),
+      };
+    }
+    const bytes = new TextEncoder().encode(content);
+    await writeOutputBytes(output, bytes, overwrite);
     return {
-      envelope: successEnvelope({ format, content }, { request_id: requestId }),
+      envelope: successEnvelope({ format, output, bytes: bytes.length, next: { command: `screenrig schedule import ${shellWord(output)}`, reason: "Fill one row per screen and file, then preview the sheet." } }),
       exitCode: ExitCode.Success,
-      human: content.trimEnd(),
+      human: `Wrote the CSV template to ${output}. Fill one row per screen and file, then run: screenrig schedule import ${shellWord(output)}`,
     };
   }
-  await writeOutputBytes(output, bytes, overwrite);
+  const bytes = buildTemplateXlsx(SCHEDULE_IMPORT_TEMPLATE);
+  await writeOutputBytes(output!, bytes, overwrite);
   return {
-    envelope: successEnvelope({ format, output, bytes: bytes.length, next: { command: `screenrig schedule import ${shellWord(output)}`, reason: "Fill one row per screen and file, then preview the sheet." } }, { request_id: requestId }),
+    envelope: successEnvelope({ format, output, bytes: bytes.length, next: { command: `screenrig schedule import ${shellWord(output!)}`, reason: "Fill one row per screen and file, then preview the sheet." } }),
     exitCode: ExitCode.Success,
-    human: `Wrote the ${format.toUpperCase()} template to ${output}. Fill one row per screen and file, then run: screenrig schedule import ${shellWord(output)}`,
+    human: `Wrote the XLSX template to ${output}. Fill one row per screen and file, then run: screenrig schedule import ${shellWord(output!)}`,
   };
-});
+}, false);

@@ -120,14 +120,31 @@ test("audit head prints the anchor to keep", () => {
   assert.equal(auditId(ENTRY_ID, "show"), ENTRY_ID);
 });
 
-test("audit export writes the renderer's file with the chain head and requires a file format", async () => {
+test("audit export builds CSV and XLSX locally with the chain head, downloads PDF, and requires a file format", async () => {
   const env = await enrolled();
-  const csv = Buffer.from(`Time,Actor\n2026-10-29,Claude\nChain head: seq 12, hash ${HASH}.\n`);
-  const transport = new FakeTransport().onDownload("GET", "/api/audit", () => file("text/csv; charset=utf-8", csv));
+  const entry = {
+    id: ENTRY_ID, at: "2026-10-29T10:00:00Z", source: "cli", action: "playlist.update",
+    actor: { kind: "agent", id: "agt_1", name: "Claude" }, resource: { type: "playlist", id: "pl_1", name: "Main" },
+    changes: [{ path: "/name", before: "Old", after: "Main" }], seq: 12, hash: HASH,
+  };
+  const head = { scope: "prj_1", seq: 12, hash: HASH, floor_seq: 1, floor_hash: "c".repeat(64), unsealed: 0, oldest_retained_seq: 1 };
+  const transport = new FakeTransport()
+    .on("GET", "/api/audit", () => json({ items: [entry], next_cursor: null }))
+    .on("GET", "/api/audit/head", () => json(head))
+    .onDownload("GET", "/api/audit", () => file("application/pdf", Buffer.from("%PDF-1.7\n%%EOF\n")));
   const result = await cli(["--json", "audit", "export", "--format", "csv", "--output", "audit.csv", "--since", "2026-07-01T00:00:00Z", "--resource-type", "playlist"], transport, env);
   assert.equal(result.code, ExitCode.Success, result.stdout);
-  assert.deepEqual(JSON.parse(JSON.stringify(transport.calls[0]!.query)), { resource_type: "playlist", since: "2026-07-01T00:00:00Z", format: "csv" });
-  assert.equal((await readFile(path.join(env.cwd, "audit.csv"))).toString("utf8"), csv.toString("utf8"));
+  assert.deepEqual(JSON.parse(JSON.stringify(transport.calls[0]!.query)), { resource_type: "playlist", since: "2026-07-01T00:00:00Z", limit: "200" });
+  const csvText = await readFile(path.join(env.cwd, "audit.csv"), "utf8");
+  assert.ok(csvText.includes("Claude"));
+  assert.ok(csvText.includes("/name"));
+  assert.ok(csvText.includes(HASH));
+  const xlsx = await cli(["--json", "audit", "export", "--format", "xlsx", "--output", "audit.xlsx"], transport, env);
+  assert.equal(xlsx.code, ExitCode.Success, xlsx.stdout);
+  assert.deepEqual([...(await readFile(path.join(env.cwd, "audit.xlsx"))).subarray(0, 4)], [0x50, 0x4b, 0x03, 0x04]);
+  const pdf = await cli(["--json", "audit", "export", "--format", "pdf", "--output", "audit.pdf"], transport, env);
+  assert.equal(pdf.code, ExitCode.Success, pdf.stdout);
+  assert.equal(await readFile(path.join(env.cwd, "audit.pdf"), "utf8"), "%PDF-1.7\n%%EOF\n");
   assert.equal((await cli(["audit", "export"], transport, env)).code, ExitCode.Usage);
   assert.equal((await cli(["audit", "export", "--format", "json"], transport, env)).code, ExitCode.Usage);
 });

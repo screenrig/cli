@@ -19,7 +19,6 @@ import type { HttpMethod } from "../transport/types.js";
 import type { CliRuntime } from "../runtime.js";
 import { formatBytes } from "../media/progress.js";
 import { runProjectExport, type ExportApi } from "../project-export.js";
-import { downloadToFile } from "../report-export.js";
 import { accessibleProjects, clientFor, commandHandler, humanLines, identityForCommand, jsonBody, missingCredentialError, oauthSessionFor, requireFlagValue, requirePrivateNoStore, simpleGet, simpleList, uptimeDays, type CommandResult, type ResolvedCommandConfig } from "../commands.js";
 
 
@@ -254,9 +253,6 @@ export const handleProjectExport = commandHandler(async (args, runtime, resolved
       const response = await client.listAll(pathName, query, { uncapped: true });
       const items = (response.body as { items?: unknown[] } | undefined)?.items;
       return Array.isArray(items) ? items : [];
-    },
-    file: async (pathName, query, target, contentType) => {
-      await downloadToFile(client, { path: pathName, query, target, contentType, what: pathName });
     },
     append: async (pathName, offset, target) => {
       const response = await client.download({ method: "GET", path: pathName, headers: offset > 0 ? { range: `bytes=${offset}-` } : undefined });

@@ -3,16 +3,17 @@ import { isResourceID } from "../generated/resource-ids.js";
 import { screenTag } from "../screen-fleet.js";
 import { formatResultContext } from "../project-context.js";
 import { normalizeInstant } from "../screen-control.js";
-import { AGGREGATE_MAX_DAYS, CsvStreamFailure, PLAYBACK_CSV_IDLE_TIMEOUT_MS, PLAYS_SETTLE_MS, unusedPath, PLAYS_ALL_MAX_PAGES, PLAYS_LIMIT_MAX, playbackExportBudget, playsCursor, playsLimit, playsRange, requireCsvResponse, writeCsvFile, writeCsvStdout } from "../playback-export.js";
+import { AGGREGATE_CSV_COLUMNS, AGGREGATE_MAX_DAYS, CsvStreamFailure, PLAY_CSV_COLUMNS, PLAYS_ALL_MAX_PAGES, PLAYS_LIMIT_MAX, PLAYS_SETTLE_MS, aggregateCsvRecord, csvRecord, playCsvRecord, playbackExportBudget, playsCursor, playsLimit, playsRange, unusedPath, walkAggregatePages, writeCsvFile, writeCsvStdout } from "../playback-export.js";
 import { shellQuote } from "../temp-file.js";
-import { type PlaybackPlay, type PlaybackPlayList } from "../adapters/protocol.js";
-import { flagBool, flagNumber, flagString, type ParsedArgs } from "../command-input.js";
+import { type PlaybackAggregate, type PlaybackAggregateList, type PlaybackPlay, type PlaybackPlayList } from "../adapters/protocol.js";
+import { flagBool, flagString, type ParsedArgs } from "../command-input.js";
 import { ApiClient, requireToken } from "../client.js";
 import { resolveConfig } from "../config.js";
 import { successEnvelope, type ProblemNext, type Warning } from "../envelope.js";
 import { ExitCode } from "../exit-codes.js";
-import { CliError, networkError, usageError } from "../problems.js";
+import { CliError, makeProblem, unexpectedResponseError, usageError } from "../problems.js";
 import type { CliRuntime } from "../runtime.js";
+import type { TransportByteStream } from "../transport/types.js";
 import { PLAYBACK_DAY_PATTERN, aggregateDays, clientFor, commandHandler, humanLines, playbackFormat, reportFileOf, requireFlagValue, resolveDownloadOutput, simpleGet, type CommandResult } from "../commands.js";
 
 
@@ -52,9 +53,7 @@ export async function playbackList(
   const aggregateFile = await reportFileOf(args, runtime, resolved, "/api/playback", query, "play-aggregates", "playback aggregates", true);
   if (aggregateFile) return aggregateFile;
   if (playbackFormat(args, "playback list") === "csv") {
-    return playbackCsvExport(args, runtime, resolved, {
-      path: "/api/playback", query, what: "playback aggregates", defaultFile: "./playback-aggregates.csv",
-    });
+    return playbackAggregatesCsvExport(args, runtime, resolved, query);
   }
   return simpleGet(args, runtime, resolved, "/api/playback", "Playback", query);
 }
@@ -92,11 +91,11 @@ export async function playbackPlays(
   const reported = { from: range.from, to: Date.parse(range.to) > now - PLAYS_SETTLE_MS ? new Date(now - PLAYS_SETTLE_MS).toISOString().replace(/\.000Z$/, "Z") : range.to };
 
   if (format === "csv") {
-    if (limit !== undefined) throw usageError("--limit is JSON-only; --format csv streams the whole range in one request.");
-    if (all) throw usageError("--all is JSON-only; --format csv already streams the whole range in one request.");
-    return playbackCsvExport(args, runtime, resolved, {
-      path: "/api/playback/plays", query: { ...query, cursor }, what: "playback plays", defaultFile: "./playback-plays.csv",
-      range: reported, filters,
+    if (limit !== undefined) throw usageError("--limit is JSON-only; --format csv pages through the whole range at 1000 rows per request.");
+    if (all) throw usageError("--all is JSON-only; --format csv already pages through the whole range.");
+    return playbackPlaysCsvExport(args, runtime, resolved, {
+      query: { ...query, cursor },
+      range: reported,
     });
   }
 
@@ -229,65 +228,198 @@ export function playsNextArgv(
 }
 
 /**
- * One CSV stream (one request) into a file via temp + rename, or to
- * stdout only with an explicit --output -. The envelope reports the path,
- * bytes, rows, and SHA-256, never the CSV itself. A stream that fails after
- * the 200 never lands on the target path.
+ * Local CSV export from GET /api/playback/plays JSON pages (up to 1000 rows per
+ * request) into a private temp file renamed into place on completion, or to
+ * stdout only with --output -. A failure on page 2+ keeps the complete rows
+ * received in FILE.partial and emits a --cursor continuation command.
  */
-export async function playbackCsvExport(
+async function playbackPlaysCsvExport(
   args: ParsedArgs,
   runtime: CliRuntime,
   resolved: Awaited<ReturnType<typeof resolveConfig>>,
   spec: {
-    path: string; query: Record<string, string | undefined>; what: string; defaultFile: string;
-    range?: { from: string; to: string }; filters?: { screen_id?: string; media_id?: string; tag?: string };
+    query: Record<string, string | undefined>;
+    range: { from: string; to: string };
   },
 ): Promise<CommandResult> {
+  const what = "playback plays";
   const toStdout = flagString(args.flags, "output") === "-";
-  const outputPath = toStdout ? undefined : await resolveDownloadOutput(runtime.cwd(), spec.defaultFile, args.flags);
+  const outputPath = toStdout ? undefined : await resolveDownloadOutput(runtime.cwd(), "./playback-plays.csv", args.flags);
   const client = clientFor(runtime, args, resolved.apiUrl, requireToken(resolved.token));
-  // No whole-transfer deadline: the stream fails after --timeout (default 60 s) without a byte.
-  const idle = flagNumber(args.flags, "timeout") ?? PLAYBACK_CSV_IDLE_TIMEOUT_MS;
-  const response = await client.download({
-    method: "GET", path: spec.path, query: { ...spec.query, format: "csv" }, timeout_ms: 0, idle_timeout_ms: idle, label: "Playback export",
-  });
-  try {
-    requireCsvResponse(response.headers, spec.what, client.requestId);
-    if (!response.body) throw networkError(`The ${spec.what} export returned no body.`, client.requestId);
-  } catch (error) {
-    await response.body?.cancel?.();
-    throw error;
-  }
-  // The same export again, flag for query parameter (format and cursor included).
-  const rerun = (output: string, from?: string): ProblemNext => {
-    const query: Record<string, string | undefined> = { ...spec.query, ...(from ? { from, cursor: undefined } : {}) };
+
+  const fetchPage = async (cursor: string | undefined) => {
+    const response = await client.call({
+      method: "GET",
+      path: "/api/playback/plays",
+      query: { ...spec.query, limit: String(PLAYS_LIMIT_MAX), ...(cursor ? { cursor } : { cursor: undefined }) },
+      omitResponseBody: true,
+    });
+    const body = response.body;
+    if (!body || typeof body !== "object" || !Array.isArray((body as Partial<PlaybackPlayList>).items)) {
+      throw unexpectedResponseError(`The ${what} export returned an unexpected JSON response.`, client.requestId);
+    }
+    const page = body as PlaybackPlayList;
+    return {
+      items: page.items,
+      nextCursor: typeof page.next_cursor === "string" && page.next_cursor !== "" ? page.next_cursor : null,
+      headers: response.headers,
+    };
+  };
+
+  // Validate and fetch the first page before opening a temp file or writing stdout.
+  const firstPage = await fetchPage(spec.query.cursor);
+  let nextCursor = firstPage.nextCursor;
+  let lastHeaders = firstPage.headers;
+  let resumeCursor: string | undefined = nextCursor ?? undefined;
+  const encoder = new TextEncoder();
+  const body: TransportByteStream = {
+    async *[Symbol.asyncIterator]() {
+      yield encoder.encode(csvRecord(PLAY_CSV_COLUMNS));
+      if (firstPage.items.length > 0) {
+        yield encoder.encode(firstPage.items.map(playCsvRecord).join(""));
+      }
+      while (nextCursor !== null) {
+        const budget = playbackExportBudget(lastHeaders.ratelimit);
+        if (budget !== undefined && budget.remaining === 0) {
+          throw new CliError(
+            makeProblem(
+              "rate_limited",
+              "Too many requests",
+              429,
+              `The playback export budget is spent for ${budget.resetSeconds} s.`,
+              { retry_after_seconds: budget.resetSeconds },
+            ),
+            ExitCode.RateLimited,
+          );
+        }
+        const page = await fetchPage(nextCursor);
+        if (page.items.length > 0) {
+          yield encoder.encode(page.items.map(playCsvRecord).join(""));
+        }
+        nextCursor = page.nextCursor;
+        lastHeaders = page.headers;
+        resumeCursor = nextCursor ?? undefined;
+      }
+    },
+  };
+
+  const buildArgv = (overrides: Record<string, string | undefined>, output: string): string[] => {
+    const merged: Record<string, string | undefined> = { ...spec.query, ...overrides };
     const argv = [...args.command];
-    for (const [key, value] of Object.entries(query)) {
+    for (const [key, value] of Object.entries(merged)) {
       if (value !== undefined && key !== "format") argv.push(`--${key.replaceAll("_", "-")}`, value);
     }
     argv.push("--format", "csv", "--output", output);
-    return from
-      ? { command: `screenrig ${shellQuote(argv)}`, argv, reason: `Export the rest of the range from ${from}, the last received_at received. Rows received at that instant appear in both files; drop the repeats when joining them.` }
-      : { command: `screenrig ${shellQuote(argv)}`, argv, reason: "Rerun the same export; nothing was written." };
+    return argv;
   };
-  // A plays export resumes from the last received_at it wrote (inclusive, so
-  // rows at that instant repeat). Aggregates have no cursor: rerun the command.
+  const rerun = (output: string): ProblemNext => {
+    const argv = buildArgv({}, output);
+    return { command: `screenrig ${shellQuote(argv)}`, argv, reason: "Rerun the same export; nothing was written." };
+  };
   const resume = (failure: CsvStreamFailure, output: string): ProblemNext => {
+    if (resumeCursor !== undefined) {
+      const argv = buildArgv({ cursor: resumeCursor }, output);
+      return {
+        command: `screenrig ${shellQuote(argv)}`,
+        argv,
+        reason: `Continue the export from cursor ${resumeCursor} without repeating earlier rows.`,
+      };
+    }
     const index = failure.header.indexOf("received_at");
     const last = index >= 0 ? failure.lastRow?.[index] : undefined;
-    const from = spec.range && last !== undefined ? normalizeInstant(last) : undefined;
-    return rerun(output, from);
+    const from = last !== undefined ? normalizeInstant(last) : undefined;
+    if (from !== undefined) {
+      const argv = buildArgv({ from, cursor: undefined }, output);
+      return {
+        command: `screenrig ${shellQuote(argv)}`,
+        argv,
+        reason: `Export the rest of the range from ${from}, the last received_at received. Rows received at that instant appear in both files; drop the repeats when joining them.`,
+      };
+    }
+    return rerun(output);
   };
-  if (toStdout) {
+
+  return finishCsvExport({
+    runtime, client, body, toStdout, outputPath, what, keepPartial: true, range: spec.range, rerun, resume,
+  });
+}
+
+/**
+ * Local CSV export from GET /api/playback JSON (walking day_to backward when
+ * a page hits the 200-row JSON cap), written atomically or streamed to stdout.
+ */
+async function playbackAggregatesCsvExport(
+  args: ParsedArgs,
+  runtime: CliRuntime,
+  resolved: Awaited<ReturnType<typeof resolveConfig>>,
+  query: { screen_id?: string; media_id?: string; day?: string; day_from?: string; day_to?: string },
+): Promise<CommandResult> {
+  const what = "playback aggregates";
+  const toStdout = flagString(args.flags, "output") === "-";
+  const outputPath = toStdout ? undefined : await resolveDownloadOutput(runtime.cwd(), "./playback-aggregates.csv", args.flags);
+  const client = clientFor(runtime, args, resolved.apiUrl, requireToken(resolved.token));
+
+  const fetchPage = async (dayQuery: { day?: string; day_from?: string; day_to?: string }): Promise<PlaybackAggregate[]> => {
+    const response = await client.call({
+      method: "GET",
+      path: "/api/playback",
+      query: { screen_id: query.screen_id, media_id: query.media_id, ...dayQuery },
+      omitResponseBody: true,
+    });
+    const body = response.body;
+    if (!body || typeof body !== "object" || !Array.isArray((body as Partial<PlaybackAggregateList>).items)) {
+      throw unexpectedResponseError(`The ${what} export returned an unexpected JSON response.`, client.requestId);
+    }
+    return (body as PlaybackAggregateList).items;
+  };
+
+  const firstItems = await fetchPage({ day: query.day, day_from: query.day_from, day_to: query.day_to });
+  const encoder = new TextEncoder();
+  const body: TransportByteStream = {
+    async *[Symbol.asyncIterator]() {
+      yield encoder.encode(csvRecord(AGGREGATE_CSV_COLUMNS));
+      for await (const batch of walkAggregatePages(query, firstItems, fetchPage)) {
+        yield encoder.encode(batch.map(aggregateCsvRecord).join(""));
+      }
+    },
+  };
+
+  const rerun = (output: string): ProblemNext => {
+    const argv = [...args.command];
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined) argv.push(`--${key.replaceAll("_", "-")}`, value);
+    }
+    argv.push("--format", "csv", "--output", output);
+    return { command: `screenrig ${shellQuote(argv)}`, argv, reason: "Rerun the same export; nothing was written." };
+  };
+
+  return finishCsvExport({
+    runtime, client, body, toStdout, outputPath, what, keepPartial: false, rerun, resume: (_failure, output) => rerun(output),
+  });
+}
+
+async function finishCsvExport(spec: {
+  runtime: CliRuntime;
+  client: ApiClient;
+  body: TransportByteStream;
+  toStdout: boolean;
+  outputPath: string | undefined;
+  what: string;
+  keepPartial: boolean;
+  range?: { from: string; to: string };
+  rerun: (output: string) => ProblemNext;
+  resume: (failure: CsvStreamFailure, output: string) => ProblemNext;
+}): Promise<CommandResult> {
+  if (spec.toStdout) {
     try {
-      if (formatResultContext(runtime)) runtime.stderr.write(`${formatResultContext(runtime)}\n`);
-      await writeCsvStdout(response.body, runtime.stdout, spec.what, client.requestId);
+      if (formatResultContext(spec.runtime)) spec.runtime.stderr.write(`${formatResultContext(spec.runtime)}\n`);
+      await writeCsvStdout(spec.body, spec.runtime.stdout, spec.what, spec.client.requestId);
     } catch (error) {
       // CSV bytes may already be on stdout; the error goes to stderr instead of an envelope.
       const lines = [`error: ${error instanceof CliError ? error.problem.detail : `the ${spec.what} CSV could not be written to stdout.`} stdout holds an incomplete export.`];
-      if (error instanceof CsvStreamFailure) lines.push(`next: ${resume(error, "-").command}`);
+      if (error instanceof CsvStreamFailure) lines.push(`next: ${spec.resume(error, "-").command}`);
       try {
-        runtime.stderr.write(`${lines.join("\n")}\n`);
+        spec.runtime.stderr.write(`${lines.join("\n")}\n`);
       } catch {
         // stderr may be gone too; the exit code still reports the failure.
       }
@@ -297,19 +429,19 @@ export async function playbackCsvExport(
   }
   let file: Awaited<ReturnType<typeof writeCsvFile>>;
   try {
-    file = await writeCsvFile(response.body, outputPath!, spec.what, client.requestId, spec.range !== undefined);
+    file = await writeCsvFile(spec.body, spec.outputPath!, spec.what, spec.client.requestId, spec.keepPartial);
   } catch (error) {
     if (!(error instanceof CsvStreamFailure)) throw error;
     const kept = error.partialPath
-      ? ` The ${error.rows} complete rows received are in ${error.partialPath}; ${outputPath} was not written.`
-      : ` Nothing was written to ${outputPath}.`;
+      ? ` The ${error.rows} complete rows received are in ${error.partialPath}; ${spec.outputPath} was not written.`
+      : ` Nothing was written to ${spec.outputPath}.`;
     const next = error.partialPath
-      ? resume(error, await unusedPath(`${outputPath!.replace(/\.csv$/i, "")}-rest.csv`, ".csv"))
-      : rerun(outputPath!);
+      ? spec.resume(error, await unusedPath(`${spec.outputPath!.replace(/\.csv$/i, "")}-rest.csv`, ".csv"))
+      : spec.rerun(spec.outputPath!);
     throw new CliError(
       {
         ...error.problem,
-        detail: `The ${spec.what} CSV stream failed after the export started: ${error.problem.detail}${kept}`,
+        detail: `The ${spec.what} CSV export failed after the export started: ${error.problem.detail}${kept}`,
         hint: error.partialPath
           ? "Run the next command to export the rows that were not received; the complete rows already received stay in the partial file."
           : "Run the next command to start the export again.",
@@ -331,7 +463,7 @@ export async function playbackCsvExport(
     ...(lastReceivedAt ? { last_received_at: lastReceivedAt } : {}),
   };
   return {
-    envelope: successEnvelope(data, { request_id: client.requestId }),
+    envelope: successEnvelope(data, { request_id: spec.client.requestId }),
     exitCode: ExitCode.Success,
     human: humanLines(`${spec.what[0]!.toUpperCase()}${spec.what.slice(1)} exported`, [
       ["path", file.path],

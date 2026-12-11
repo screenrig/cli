@@ -66,8 +66,7 @@ async function main(): Promise<void> {
       response.body = { ...(response.body as Record<string, unknown>), upload_url: `${apiUrl}/signed-upload` };
     }
     res.writeHead(response.status, { "content-type": response.body === undefined ? "text/plain" : "application/json", ...response.headers });
-    const csv = (response.headers["content-type"] ?? "").startsWith("text/csv");
-    res.end(response.body === undefined ? "" : csv ? String(response.body) : JSON.stringify(response.body));
+    res.end(response.body === undefined ? "" : JSON.stringify(response.body));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();

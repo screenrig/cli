@@ -196,11 +196,8 @@ test("playback plays --format csv streams to a file atomically and reports path,
   assert.doesNotMatch(ok.stdout, /scr_PAIRING|hero/, "CSV never reaches the envelope");
   assert.deepEqual((await readdir(path.join(env.cwd, "exports"))).sort(), ["plays.csv"], "no temp file left");
   const call = playsCalls(transport).at(-1)!;
-  assert.equal(call.query?.format, "csv");
-  assert.equal(call.query?.limit, undefined);
-  assert.equal(call.timeout_ms, 0, "no whole-transfer deadline");
-  assert.equal(call.idle_timeout_ms, 60_000);
-  assert.equal(call.label, "Playback export");
+  assert.equal(call.query?.format, undefined);
+  assert.equal(call.query?.limit, "1000");
   assert.ok(events.length > 0);
   assert.doesNotMatch(JSON.stringify(events), /hero|scr_PAIRING/, "CSV bytes stay out of the operation log");
 
@@ -211,33 +208,26 @@ test("playback plays --format csv streams to a file atomically and reports path,
   assert.equal(empty.envelope.data.last_received_at, undefined);
 });
 
-test("a CSV stream that ends mid-row or is not CSV leaves the existing file untouched", async () => {
+test("a CSV export whose first page fails or is unexpected JSON leaves the existing file untouched", async () => {
   const env = await enrolled();
   const target = path.join(env.cwd, "plays.csv");
   await writeFile(target, "previous export\r\n");
-  const truncated = new FakeTransport().onDownload("GET", "/api/playback/plays", () => ({
-    status: 200,
-    headers: { "content-type": "text/csv; charset=utf-8" },
-    body: { async *[Symbol.asyncIterator]() { yield Buffer.from(`${PLAY_HEADER}\r\nscr_A,pl_A,page`); } },
-  }));
-  const cut = await cli(["--json", "playback", "plays", ...DAY, "--format", "csv", "--output", "plays.csv"], truncated, env);
-  assert.equal(cut.code, ExitCode.Network, cut.stdout);
-  assert.match(cut.envelope.error!.detail, /middle of a row/);
-  assert.equal(await readFile(target, "utf8"), "previous export\r\n");
-  assert.deepEqual(await readdir(env.cwd), ["plays.csv"]);
 
-  const html = new FakeTransport().onDownload("GET", "/api/playback/plays", () => ({
-    status: 200, headers: { "content-type": "text/html" }, body: { async *[Symbol.asyncIterator]() { yield Buffer.from("<html>"); } },
+  const unexpected = new FakeTransport().on("GET", "/api/playback/plays", () => ({
+    status: 200,
+    headers: { "content-type": "application/json" },
+    body: { not_items: true },
   }));
-  const wrong = await cli(["--json", "playback", "plays", ...DAY, "--format", "csv", "--output", "plays.csv"], html, env);
+  const wrong = await cli(["--json", "playback", "plays", ...DAY, "--format", "csv", "--output", "plays.csv"], unexpected, env);
   assert.equal(wrong.code, ExitCode.Unexpected, wrong.stdout);
   assert.equal(wrong.envelope.error?.code, "unexpected_response");
   assert.equal(await readFile(target, "utf8"), "previous export\r\n");
+  assert.deepEqual(await readdir(env.cwd), ["plays.csv"]);
 
-  const refused = new FakeTransport().onDownload("GET", "/api/playback/plays", () => ({
+  const refused = new FakeTransport().on("GET", "/api/playback/plays", () => ({
     status: 400,
     headers: { "content-type": "application/problem+json" },
-    problem: { type: "https://screenrig.ai/problems/invalid_request", title: "Invalid request", status: 400, code: "invalid_request", detail: "the range from to to must be at most 31 days" },
+    body: { type: "https://screenrig.ai/problems/invalid_request", title: "Invalid request", status: 400, code: "invalid_request", detail: "the range from to to must be at most 31 days" },
   }));
   const problem = await cli(["--json", "playback", "plays", ...DAY, "--format", "csv", "--output", "plays.csv"], refused, env);
   assert.equal(problem.envelope.error?.code, "invalid_request");
@@ -252,18 +242,29 @@ test("--output - writes only the CSV to stdout", async () => {
   assert.equal(piped.stdout, `${PLAY_HEADER}\r\nscr_LOBBYBBBBBBBBBBBBBBBBBB,pl_AAAAAAAAAAAAAAAAAAAAAAAA,poster,,med_BBBBBBBBBBBBBBBBBBBBBBBB,image,,2026-08-14T16:30:00Z,man_PUBLISHED,7\r\n`);
   assert.deepEqual(await readdir(env.cwd), []);
 
-  const truncated = new FakeTransport().onDownload("GET", "/api/playback/plays", () => ({
-    status: 200,
-    headers: { "content-type": "text/csv" },
-    body: { async *[Symbol.asyncIterator]() { yield Buffer.from(`${PLAY_HEADER}\r\nscr_A`); } },
-  }));
-  const cut = await cli(["--json", "playback", "plays", ...DAY, "--format", "csv", "--output", "-"], truncated, env);
+  let page = 0;
+  const cutTransport = new FakeTransport().on("GET", "/api/playback/plays", (): TransportResponse => {
+    page += 1;
+    if (page === 1) {
+      return {
+        status: 200,
+        headers: {},
+        body: {
+          items: [{ screen_id: "scr_A", playlist_id: "pl_A", page_id: "clip", media_id: "med_A", primitive: "video", received_at: "2026-08-14T16:00:00Z" }],
+          next_cursor: "pc_1",
+        },
+      };
+    }
+    throw networkError("connection reset");
+  });
+  const cut = await cli(["--json", "playback", "plays", ...DAY, "--format", "csv", "--output", "-"], cutTransport, env);
   assert.equal(cut.code, ExitCode.Network);
-  assert.equal(cut.stdout, `${PLAY_HEADER}\r\nscr_A`, "no envelope is appended to partial CSV");
+  assert.equal(cut.stdout, `${PLAY_HEADER}\r\nscr_A,pl_A,clip,,med_A,video,,2026-08-14T16:00:00Z,,\r\n`, "no envelope is appended to partial CSV");
   assert.match(cut.stderr, /incomplete export/);
+  assert.match(cut.stderr, /next: screenrig playback plays .*--cursor pc_1 .*--output -$/m);
 });
 
-test("playback list --format csv exports the daily aggregates", async () => {
+test("playback list --format csv exports the daily aggregates and walks past the 200-row JSON cap", async () => {
   const env = await enrolled();
   const transport = memoryBackend({ now: () => NOW });
   const result = await cli(["--json", "playback", "list", "--screen-id", "scr_PAIRINGAAAAAAAAAAAAAAAA", "--format", "csv", "--output", "daily.csv"], transport, env);
@@ -273,12 +274,105 @@ test("playback list --format csv exports the daily aggregates", async () => {
   assert.equal(result.envelope.data.from, undefined);
   const text = await readFile(path.join(env.cwd, "daily.csv"), "utf8");
   assert.ok(text.startsWith("screen_id,media_id,filename,primitive,day,play_count,"));
-  const call = transport.calls.find((item) => item.path === "/api/playback" && item.query?.format === "csv");
+  const call = transport.calls.find((item) => item.path === "/api/playback");
+  assert.equal(call?.query?.format, undefined);
   assert.equal(call?.query?.screen_id, "scr_PAIRINGAAAAAAAAAAAAAAAA");
   const refused = await cli(["--json", "playback", "list", "--output", "daily.csv"], transport, env);
   assert.equal(refused.code, ExitCode.Usage);
   const json = await cli(["--json", "playback", "list", "--format", "json"], transport, env);
   assert.equal(json.envelope.data.items.length, 1);
+
+  // Multi-page aggregate walk across the 200-row JSON cap with boundary-day deduplication.
+  const allRows = [
+    ...Array.from({ length: 199 }, (_, index) => ({
+      screen_id: `scr_${String(index).padStart(3, "0")}`, media_id: "med_A", filename: index === 0 ? "=cmd.mp4" : "clip.mp4",
+      primitive: "video", day: "2026-08-14", play_count: 1, last_page_id: "clip", last_manifest_revision: "1",
+      first_started_at: "2026-08-14T10:00:00Z", last_started_at: "2026-08-14T11:00:00Z",
+    })),
+    {
+      screen_id: "scr_000", media_id: "med_A", filename: "clip.mp4", primitive: "video", day: "2026-08-13", play_count: 2,
+      last_page_id: "clip", last_manifest_revision: "1", first_started_at: "2026-08-13T10:00:00Z", last_started_at: "2026-08-13T11:00:00Z",
+    },
+    {
+      screen_id: "scr_001", media_id: "med_A", filename: "clip.mp4", primitive: "video", day: "2026-08-13", play_count: 4,
+      last_page_id: "clip", last_manifest_revision: "1", first_started_at: "2026-08-13T12:00:00Z", last_started_at: "2026-08-13T13:00:00Z",
+    },
+  ];
+  const paged = new FakeTransport().on("GET", "/api/playback", (req) => {
+    const filtered = allRows.filter((row) => (!req.query?.day_from || row.day >= req.query.day_from) && (!req.query?.day_to || row.day <= req.query.day_to));
+    return { status: 200, headers: {}, body: { items: filtered.slice(0, 200) } };
+  });
+  const big = await cli(["--json", "playback", "list", "--day-from", "2026-08-10", "--day-to", "2026-08-14", "--format", "csv", "--output", "big.csv"], paged, env);
+  assert.equal(big.code, ExitCode.Success, big.stdout);
+  assert.equal(big.envelope.data.rows, 201);
+  assert.equal(paged.calls.length, 2);
+  assert.equal(paged.calls[1]?.query?.day_to, "2026-08-13");
+  const bigCsv = await readFile(path.join(env.cwd, "big.csv"), "utf8");
+  assert.match(bigCsv, /,'=cmd\.mp4,/, "formula-guarded aggregate cell");
+});
+
+function readStoreZip(zip: Uint8Array): Map<string, string> {
+  const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  const decoder = new TextDecoder();
+  const files = new Map<string, string>();
+  let offset = 0;
+  while (offset + 30 <= zip.length && view.getUint32(offset, true) === 0x04034b50) {
+    assert.equal(view.getUint16(offset + 8, true), 0);
+    const size = view.getUint32(offset + 18, true);
+    const nameLen = view.getUint16(offset + 26, true);
+    const extraLen = view.getUint16(offset + 28, true);
+    const name = decoder.decode(zip.subarray(offset + 30, offset + 30 + nameLen));
+    const start = offset + 30 + nameLen + extraLen;
+    files.set(name, decoder.decode(zip.subarray(start, start + size)));
+    offset = start + size;
+  }
+  return files;
+}
+
+test("playback list --format xlsx walks past the 200-row JSON cap and writes every aggregate row", async () => {
+  const env = await enrolled();
+  const allRows = [
+    ...Array.from({ length: 199 }, (_, index) => ({
+      screen_id: `scr_${String(index).padStart(3, "0")}`, media_id: "med_A", filename: index === 0 ? "first-page.mp4" : "clip.mp4",
+      primitive: "video", day: "2026-08-14", play_count: 1, last_page_id: "clip", last_manifest_revision: "1",
+      first_started_at: "2026-08-14T10:00:00Z", last_started_at: "2026-08-14T11:00:00Z",
+    })),
+    {
+      screen_id: "scr_000", media_id: "med_A", filename: "second-page-a.mp4", primitive: "video", day: "2026-08-13", play_count: 2,
+      last_page_id: "clip", last_manifest_revision: "1", first_started_at: "2026-08-13T10:00:00Z", last_started_at: "2026-08-13T11:00:00Z",
+    },
+    {
+      screen_id: "scr_001", media_id: "med_A", filename: "second-page-b.mp4", primitive: "video", day: "2026-08-13", play_count: 4,
+      last_page_id: "clip", last_manifest_revision: "1", first_started_at: "2026-08-13T12:00:00Z", last_started_at: "2026-08-13T13:00:00Z",
+    },
+    {
+      screen_id: "scr_002", media_id: "med_B", filename: "second-page-c.mp4", primitive: "image", day: "2026-08-12", play_count: 7,
+      last_page_id: "poster", last_manifest_revision: "2", first_started_at: "2026-08-12T08:00:00Z", last_started_at: "2026-08-12T09:00:00Z",
+    },
+  ];
+  const paged = new FakeTransport().on("GET", "/api/playback", (req) => {
+    assert.equal(req.query?.format, undefined, "XLSX export reads JSON only");
+    const filtered = allRows.filter((row) => (!req.query?.day_from || row.day >= req.query.day_from) && (!req.query?.day_to || row.day <= req.query.day_to));
+    return { status: 200, headers: {}, body: { items: filtered.slice(0, 200) } };
+  });
+  const result = await cli(["--json", "playback", "list", "--day-from", "2026-08-10", "--day-to", "2026-08-14", "--format", "xlsx", "--output", "big.xlsx"], paged, env);
+  assert.equal(result.code, ExitCode.Success, result.stdout);
+  assert.equal(result.envelope.data.format, "xlsx");
+  assert.equal(paged.calls.length, 2, "walks past the 200-row JSON cap");
+  assert.equal(paged.calls[1]?.query?.day_to, "2026-08-13");
+  const xlsxBytes = new Uint8Array(await readFile(path.join(env.cwd, "big.xlsx")));
+  assert.deepEqual([...xlsxBytes.subarray(0, 4)], [0x50, 0x4b, 0x03, 0x04]);
+  const entries = readStoreZip(xlsxBytes);
+  const strings = entries.get("xl/sharedStrings.xml") ?? "";
+  const sheet = entries.get("xl/worksheets/sheet1.xml") ?? "";
+  assert.ok(strings.includes("first-page.mp4"), "includes page 1 rows");
+  assert.ok(strings.includes("second-page-a.mp4"), "includes boundary day rows without truncation");
+  assert.ok(strings.includes("second-page-b.mp4"), "includes rows beyond the 200-row cap");
+  assert.ok(strings.includes("second-page-c.mp4"), "includes earlier day rows");
+  // Title, date range, generated timestamp, header row = 4 non-empty rows before the 202 data rows.
+  const rowCount = (sheet.match(/<row r="/g) ?? []).length;
+  assert.equal(rowCount, 4 + allRows.length, `expected 4 metadata/header rows + ${allRows.length} data rows, got ${rowCount}`);
+  assert.ok(sheet.includes(`ref="A5:J${5 + allRows.length}"`), "autoFilter spans all 202 data rows");
 });
 
 test("playback help names the request rule and the CSV output contract", async () => {
@@ -290,63 +384,70 @@ test("playback help names the request rule and the CSV output contract", async (
   assert.match(help.stdout, /31 days/);
 });
 
-test("a CSV stream that fails partway keeps the complete rows beside the target and says how to resume", async () => {
+test("a CSV export that fails partway keeps complete rows beside the target and resumes by cursor", async () => {
   const env = await enrolled();
   const target = path.join(env.cwd, "plays.csv");
   await writeFile(target, "previous export\r\n");
   await writeFile(`${target}.partial`, "older partial\r\n");
   await writeFile(path.join(env.cwd, "plays-rest.csv"), "older rest\r\n");
-  const rows = [
-    "scr_A,pl_A,clip,,med_A,video,,2026-08-14T16:00:00Z",
-    "scr_A,pl_A,poster,,med_B,image,,2026-08-14T16:10:00.250Z",
+  const pageItems = [
+    { screen_id: "scr_A", playlist_id: "pl_A", page_id: "clip", media_id: "med_A", primitive: "video", received_at: "2026-08-14T16:00:00Z" },
+    { screen_id: "scr_A", playlist_id: "pl_A", page_id: "poster", media_id: "med_B", primitive: "image", received_at: "2026-08-14T16:10:00.250Z" },
   ];
-  const aborted = new FakeTransport().onDownload("GET", "/api/playback/plays", () => ({
-    status: 200,
-    headers: { "content-type": "text/csv; charset=utf-8" },
-    body: {
-      async *[Symbol.asyncIterator]() {
-        yield Buffer.from(`${PLAY_HEADER}\r\n${rows[0]}\r\n${rows[1]}\r\nscr_A,pl_`);
-        throw networkError("Playback export stream failed");
-      },
-    },
-  }));
+  const expectedRows = [
+    "scr_A,pl_A,clip,,med_A,video,,2026-08-14T16:00:00Z,,",
+    "scr_A,pl_A,poster,,med_B,image,,2026-08-14T16:10:00.250Z,,",
+  ];
+  let pageCalls = 0;
+  const aborted = new FakeTransport().on("GET", "/api/playback/plays", (): TransportResponse => {
+    pageCalls += 1;
+    if (pageCalls === 1) return { status: 200, headers: {}, body: { items: pageItems, next_cursor: "pc_2" } };
+    throw networkError("Playback export page failed");
+  });
   const failed = await cli(["--json", "playback", "plays", ...DAY, "--tag", "Lobby", "--format", "csv", "--output", "plays.csv"], aborted, env);
   assert.equal(failed.code, ExitCode.Network, failed.stdout);
-  assert.equal(await readFile(target, "utf8"), "previous export\r\n", "the target is never replaced by a partial stream");
+  assert.equal(await readFile(target, "utf8"), "previous export\r\n", "the target is never replaced by a partial export");
   assert.equal(await readFile(`${target}.partial`, "utf8"), "older partial\r\n", "an earlier partial is never overwritten");
-  assert.equal(await readFile(`${target}.partial-2`, "utf8"), `${PLAY_HEADER}\r\n${rows[0]}\r\n${rows[1]}\r\n`, "only complete rows are kept");
+  assert.equal(await readFile(`${target}.partial-2`, "utf8"), `${PLAY_HEADER}\r\n${expectedRows[0]}\r\n${expectedRows[1]}\r\n`, "only complete rows are kept");
   assert.deepEqual((await readdir(env.cwd)).sort(), ["plays-rest.csv", "plays.csv", "plays.csv.partial", "plays.csv.partial-2"]);
   const error = failed.envelope.error as { detail: string; next?: { argv?: string[]; reason: string } };
   assert.match(error.detail, /2 complete rows received are in .*plays\.csv\.partial-2/);
-  assert.match(error.detail, /Playback export stream failed/);
+  assert.match(error.detail, /Playback export page failed/);
   assert.deepEqual(error.next?.argv, [
-    "playback", "plays", "--from", "2026-08-14T16:10:00.250Z", "--to", "2026-08-15T00:00:00Z", "--tag", "Lobby",
-    "--format", "csv", "--output", path.join(env.cwd, "plays-rest-2.csv"),
+    "playback", "plays", "--from", "2026-08-14T00:00:00Z", "--to", "2026-08-15T00:00:00Z", "--tag", "Lobby",
+    "--cursor", "pc_2", "--format", "csv", "--output", path.join(env.cwd, "plays-rest-2.csv"),
   ]);
-  assert.match(error.next!.reason, /drop the repeats/);
+  assert.match(error.next!.reason, /pc_2/);
 
-  const headerOnly = new FakeTransport().onDownload("GET", "/api/playback", () => ({
+  // Budget exhaustion mid-export stops cleanly before a 429 and preserves rows in a partial file.
+  const budgetTransport = new FakeTransport().on("GET", "/api/playback/plays", (): TransportResponse => ({
     status: 200,
-    headers: { "content-type": "text/csv" },
-    body: { async *[Symbol.asyncIterator]() { yield Buffer.from("screen_id,media_id\r\n"); throw networkError("stream failed"); } },
+    headers: { ratelimit: '"playback-export-project";r=0;t=45' },
+    body: { items: pageItems, next_cursor: "pc_2" },
   }));
-  const daily = await cli(["--json", "playback", "list", "--day-from", "2026-08-01", "--format", "csv", "--output", "daily.csv"], headerOnly, env);
+  const limited = await cli(["--json", "playback", "plays", ...DAY, "--format", "csv", "--output", "limited.csv"], budgetTransport, env);
+  assert.equal(limited.code, ExitCode.RateLimited, limited.stdout);
+  assert.equal(budgetTransport.calls.length, 1, "no doomed request is sent into a 429");
+  assert.equal((limited.envelope.error as { retry_after_seconds?: number }).retry_after_seconds, 45);
+  assert.equal(await readFile(path.join(env.cwd, "limited.csv.partial"), "utf8"), `${PLAY_HEADER}\r\n${expectedRows[0]}\r\n${expectedRows[1]}\r\n`);
+  assert.deepEqual((limited.envelope.error as { next?: { argv?: string[] } }).next?.argv?.slice(-4), ["--cursor", "pc_2", "--format", "csv", "--output", path.join(env.cwd, "limited-rest.csv")].slice(-4));
+
+  let aggregateCalls = 0;
+  const fullDay = Array.from({ length: 200 }, (_, index) => ({
+    screen_id: `scr_${index}`, media_id: "med_A", filename: "clip.mp4", primitive: "video", day: "2026-08-14", play_count: 1,
+  }));
+  const brokenAggregates = new FakeTransport().on("GET", "/api/playback", (): TransportResponse => {
+    aggregateCalls += 1;
+    if (aggregateCalls === 1) return { status: 200, headers: {}, body: { items: fullDay } };
+    throw networkError("aggregate page failed");
+  });
+  const daily = await cli(["--json", "playback", "list", "--day-from", "2026-08-01", "--format", "csv", "--output", "daily.csv"], brokenAggregates, env);
   assert.equal(daily.code, ExitCode.Network, daily.stdout);
   assert.deepEqual((daily.envelope.error as { next?: { argv?: string[] } }).next?.argv, [
     "playback", "list", "--day-from", "2026-08-01", "--format", "csv", "--output", path.join(env.cwd, "daily.csv"),
   ]);
-  assert.deepEqual((await readdir(env.cwd)).sort(), ["plays-rest.csv", "plays.csv", "plays.csv.partial", "plays.csv.partial-2"], "nothing kept without a complete row");
-
-  const piped = new FakeTransport().onDownload("GET", "/api/playback/plays", () => ({
-    status: 200,
-    headers: { "content-type": "text/csv" },
-    body: { async *[Symbol.asyncIterator]() { yield Buffer.from(`${PLAY_HEADER}\r\n${rows[0]}\r\n`); throw networkError("stream failed"); } },
-  }));
-  const stdout = await cli(["--json", "playback", "plays", ...DAY, "--format", "csv", "--output", "-"], piped, env);
-  assert.equal(stdout.code, ExitCode.Network);
-  assert.equal(stdout.stdout, `${PLAY_HEADER}\r\n${rows[0]}\r\n`);
-  assert.match(stdout.stderr, /incomplete export/);
-  assert.match(stdout.stderr, /next: screenrig playback plays --from 2026-08-14T16:00:00Z .*--output -$/m);
+  await assert.rejects(stat(path.join(env.cwd, "daily.csv")), /ENOENT/);
+  await assert.rejects(stat(path.join(env.cwd, "daily.csv.partial")), /ENOENT/);
 });
 
 test("--all stops before the playback export budget runs out and a 429 keeps its retry hint", async () => {

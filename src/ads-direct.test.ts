@@ -316,8 +316,8 @@ test("goal_overbooked is rendered with the server hint and a next command", asyn
   });
 });
 
-test("csvRecord quotes commas, quotes and line breaks", () => {
-  assert.equal(csvRecord(["a", 1, undefined, null, "b,c", "d\"e", "f\ng"]), "a,1,,,\"b,c\",\"d\"\"e\",\"f\ng\"\r\n");
+test("csvRecord quotes commas, quotes and line breaks and guards formulas", () => {
+  assert.equal(csvRecord(["a", 1, undefined, null, "b,c", "d\"e", "f\ng", "=SUM(A1)", "+1", "-2", "@cmd"]), "a,1,,,\"b,c\",\"d\"\"e\",\"f\ng\",'=SUM(A1),'+1,'-2,'@cmd\r\n");
 });
 
 test("ads direct help states write scope and the contract", () => {

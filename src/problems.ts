@@ -40,6 +40,7 @@ export function makeProblem(
     request_id: extras?.request_id,
     operation_id: extras?.operation_id,
     current_revision: extras?.current_revision,
+    ...(extras?.retry_after_seconds !== undefined ? { retry_after_seconds: extras.retry_after_seconds } : {}),
     ...(extras?.display ? { display: extras.display } : {}),
     errors: extras?.errors ?? [],
     next: extras?.next,

@@ -93,13 +93,19 @@ test("a report file lands in the working directory with a default name, atomical
   assert.deepEqual((await readdir(env.cwd)).sort(), ["fleet-health-2026-10-28.pdf"], "nothing is left behind by a refused download");
 });
 
-test("the existing report commands take --format and ask the server for the file", async () => {
+test("the existing report commands take --format: PDF downloads from the server and CSV/XLSX build locally from JSON", async () => {
   const env = await enrolled();
   const asked: string[] = [];
-  const transport = new FakeTransport().onDownload("GET", /^\/api\//, (req) => {
-    asked.push(`${req.path}?${new URLSearchParams(req.query as Record<string, string>).toString()}`);
-    return file(req.query?.format === "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", Buffer.from("x"));
-  });
+  const transport = new FakeTransport()
+    .on("GET", /^\/api\//, (req) => {
+      asked.push(`json:${req.path}?${new URLSearchParams(req.query as Record<string, string>).toString()}`);
+      return json({ items: [{ id: "row_1", count: 3 }], next_cursor: null });
+    })
+    .onDownload("GET", /^\/api\//, (req) => {
+      asked.push(`bin:${req.path}?${new URLSearchParams(req.query as Record<string, string>).toString()}`);
+      assert.equal(req.query?.format, "pdf");
+      return file("application/pdf", Buffer.from("%PDF-1.7\n%%EOF\n"));
+    });
   for (const argv of [
     ["project", "uptime", "--format", "xlsx", "--output", "a.xlsx"], ["project", "health-trend", "--format", "pdf", "--output", "b.pdf"],
     ["alerts", "list", "--state", "all", "--format", "xlsx", "--output", "c.xlsx"], ["playback", "totals", "--format", "pdf", "--output", "d.pdf"],
@@ -108,9 +114,13 @@ test("the existing report commands take --format and ask the server for the file
     const result = await cli(["--json", ...argv], transport, env);
     assert.equal(result.code, ExitCode.Success, `${argv.join(" ")}: ${result.stdout}`);
   }
-  assert.deepEqual(asked.map((line) => line.split("&")[0]!.split("?")[0]), ["/api/uptime/daily", "/api/health/trend", "/api/alerts", "/api/playback/totals", "/api/playback/plays"]);
+  assert.deepEqual(
+    asked.map((line) => line.split("?")[0]),
+    ["json:/api/uptime/daily", "bin:/api/health/trend", "json:/api/alerts", "bin:/api/playback/totals", "json:/api/playback/plays"],
+  );
   assert.match(asked[2]!, /state=all/);
   assert.deepEqual((await readdir(env.cwd)).sort(), ["a.xlsx", "b.pdf", "c.xlsx", "d.pdf", "e.xlsx"]);
+  assert.deepEqual([...(await readFile(path.join(env.cwd, "a.xlsx"))).subarray(0, 4)], [0x50, 0x4b, 0x03, 0x04]);
   const stray = await cli(["--json", "project", "uptime", "--output", "x.csv"], transport, env);
   assert.equal(stray.code, ExitCode.Usage, "--output without a file format is refused");
 });
@@ -118,9 +128,10 @@ test("the existing report commands take --format and ask the server for the file
 for (const format of ["xlsx", "pdf"] as const) {
   test(`playback plays ${format} exports preserve continuation cursors and filters`, async () => {
     const env = await enrolled();
-    const contentType = format === "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-    const bytes = Buffer.from(`export-${format}`);
-    const transport = new FakeTransport().onDownload("GET", "/api/playback/plays", () => file(contentType, bytes));
+    const bytes = Buffer.from("%PDF-1.7\n%%EOF\n");
+    const transport = new FakeTransport()
+      .on("GET", "/api/playback/plays", () => json({ items: [{ id: "ply_1", screen_id: "scr_PAIRINGAAAAAAAAAAAAAAAA" }], next_cursor: null }))
+      .onDownload("GET", "/api/playback/plays", () => file("application/pdf", bytes));
     for (const cursor of [undefined, "pc_NEXT"]) {
       const output = `${cursor ? "remaining" : "all"}.${format}`;
       const result = await cli([
@@ -133,10 +144,13 @@ for (const format of ["xlsx", "pdf"] as const) {
       assert.deepEqual(JSON.parse(JSON.stringify(transport.calls.at(-1)!.query)), {
         from: "2026-10-28T00:00:00Z", to: "2026-10-29T00:00:00Z",
         screen_id: "scr_PAIRINGAAAAAAAAAAAAAAAA", media_id: "med_AAAAAAAAAAAAAAAAAAAAAA", tag: "Lobby",
-        ...(cursor ? { cursor } : {}), format,
+        ...(cursor ? { cursor } : {}),
+        ...(format === "pdf" ? { format: "pdf" } : { limit: "1000" }),
       });
       assert.equal(result.envelope.data.path, path.join(env.cwd, output));
-      assert.deepEqual(await readFile(path.join(env.cwd, output)), bytes);
+      const written = await readFile(path.join(env.cwd, output));
+      if (format === "pdf") assert.deepEqual(written, bytes);
+      else assert.deepEqual([...written.subarray(0, 4)], [0x50, 0x4b, 0x03, 0x04]);
     }
     assert.equal(transport.calls.length, 2);
   });

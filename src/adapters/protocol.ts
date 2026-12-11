@@ -1777,12 +1777,15 @@ export interface FeedbackList {
  * only when the Player reported them.
  */
 export interface PlaybackPlay {
+  manifest_revision?: string;
   media_id: string;
   page_id: string;
   playlist_id?: string;
-  primitive: "image" | "video";
+  playlist_revision?: number;
+  primitive: "image" | "video" | "application";
   primitive_id?: string;
   received_at: string;
+  release_id?: string;
   screen_id: string;
   started_at?: string;
 }
@@ -1790,6 +1793,23 @@ export interface PlaybackPlay {
 export interface PlaybackPlayList {
   items: PlaybackPlay[];
   next_cursor: string | null;
+}
+
+export interface PlaybackAggregate {
+  day: string;
+  filename?: string;
+  first_started_at?: string;
+  last_manifest_revision?: string;
+  last_page_id?: string;
+  last_started_at?: string;
+  media_id: string;
+  play_count: number;
+  primitive?: string;
+  screen_id: string;
+}
+
+export interface PlaybackAggregateList {
+  items: PlaybackAggregate[];
 }
 
 export const TEMPORARY_PROTOCOL_VERSION = "screenrig.cli.adapter/0";

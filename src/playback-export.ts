@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { rename, rm, stat } from "node:fs/promises";
 import type { Writable } from "node:stream";
-import { CliError, fileError, networkError, unexpectedResponseError, usageError } from "./problems.js";
+import type { PlaybackAggregate, PlaybackPlay } from "./adapters/protocol.js";
+import { CliError, fileError, networkError, usageError } from "./problems.js";
 import { openTempFile } from "./temp-file.js";
 import { normalizeInstant } from "./screen-control.js";
 import type { TransportByteStream } from "./transport/types.js";
@@ -13,16 +14,43 @@ export const PLAYS_DEFAULT_RANGE_MS = 86_400_000;
 export const PLAYS_LIMIT_MAX = 1000;
 /** GET /api/playback day_from to day_to spans at most 366 days (PlaybackDayFrom). */
 export const AGGREGATE_MAX_DAYS = 366;
+/** GET /api/playback returns at most 200 aggregate rows per JSON request. */
+export const AGGREGATE_PAGE_LIMIT = 200;
+/** Default lookback window when walking multi-page aggregates without --day-from. */
+export const AGGREGATE_DEFAULT_DAYS = 31;
 /** --all follows next_cursor for at most this many pages (each one a request). */
 export const PLAYS_ALL_MAX_PAGES = 50;
 export const PLAYS_CURSOR_PATTERN = /^pc_[A-Za-z0-9_-]{1,512}$/;
-/**
- * A CSV stream fails after this long without a byte (headers included), not
- * after a whole-transfer deadline; the global --timeout overrides it.
- */
-export const PLAYBACK_CSV_IDLE_TIMEOUT_MS = 60_000;
 /** The server holds back the newest plays: effective to is at most now - 5 s. */
 export const PLAYS_SETTLE_MS = 5_000;
+
+/** Stable CSV columns matching screenRIG's plays export format. */
+export const PLAY_CSV_COLUMNS = [
+  "screen_id",
+  "playlist_id",
+  "page_id",
+  "primitive_id",
+  "media_id",
+  "primitive",
+  "started_at",
+  "received_at",
+  "manifest_revision",
+  "playlist_revision",
+] as const;
+
+/** Stable CSV columns matching screenRIG's daily playback aggregates format. */
+export const AGGREGATE_CSV_COLUMNS = [
+  "screen_id",
+  "media_id",
+  "filename",
+  "primitive",
+  "day",
+  "play_count",
+  "last_page_id",
+  "last_manifest_revision",
+  "first_started_at",
+  "last_started_at",
+] as const;
 
 const RELATIVE = /^(\d{1,4})([dhm])$/;
 const UNIT_MS = { d: 86_400_000, h: 3_600_000, m: 60_000 } as const;
@@ -101,13 +129,124 @@ export function csvCells(record: string): string[] {
   return cells;
 }
 
-/** One CSV record with its CRLF line ending, quoting a cell that holds a comma, quote or line break. */
+/**
+ * One CSV record with its CRLF line ending, quoting a cell that holds a comma,
+ * quote or line break, and neutralizing spreadsheet formula prefixes on strings.
+ */
 export function csvRecord(cells: readonly (string | number | boolean | null | undefined)[]): string {
   const text = (cell: string | number | boolean | null | undefined): string => {
-    const value = cell === null || cell === undefined ? "" : String(cell);
+    let value = cell === null || cell === undefined ? "" : String(cell);
+    if (typeof cell === "string" && /^[=+\-@\t\r]/.test(value)) value = `'${value}`;
     return /[",\r\n]/.test(value) ? `"${value.replaceAll("\"", "\"\"")}"` : value;
   };
   return `${cells.map(text).join(",")}\r\n`;
+}
+
+/** One plays CSV record with the fixed PLAY_CSV_COLUMNS layout. */
+export function playCsvRecord(play: Partial<PlaybackPlay>): string {
+  const playlistRevision = typeof play.playlist_revision === "number" && play.playlist_revision > 0
+    ? String(play.playlist_revision)
+    : "";
+  return csvRecord([
+    play.screen_id ?? "",
+    play.playlist_id ?? "",
+    play.page_id ?? "",
+    play.primitive_id ?? "",
+    play.media_id ?? "",
+    play.primitive ?? "",
+    play.started_at ?? "",
+    play.received_at ?? "",
+    play.manifest_revision ?? "",
+    playlistRevision,
+  ]);
+}
+
+/** One daily aggregate CSV record with the fixed AGGREGATE_CSV_COLUMNS layout. */
+export function aggregateCsvRecord(row: Partial<PlaybackAggregate>): string {
+  return csvRecord([
+    row.screen_id ?? "",
+    row.media_id ?? "",
+    row.filename ?? "",
+    row.primitive ?? "",
+    row.day ?? "",
+    row.play_count === undefined || row.play_count === null ? "" : String(row.play_count),
+    row.last_page_id ?? "",
+    row.last_manifest_revision ?? "",
+    row.first_started_at ?? "",
+    row.last_started_at ?? "",
+  ]);
+}
+
+/** UTC YYYY-MM-DD calendar day prior to `day`. */
+export function previousUtcDay(day: string): string {
+  return new Date(Date.parse(`${day}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+}
+
+/** UTC YYYY-MM-DD calendar day shifted by `days` (negative walks backward). */
+export function shiftUtcDay(day: string, days: number): string {
+  return new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+}
+
+/**
+ * Walk GET /api/playback JSON pages from newest day backward when a page hits
+ * the 200-row JSON cap, deduplicating by (day, screen_id, media_id).
+ */
+export async function* walkAggregatePages(
+  bounds: { day?: string; day_from?: string; day_to?: string },
+  firstItems: readonly PlaybackAggregate[],
+  fetchPage: (query: { day_from?: string; day_to?: string }) => Promise<PlaybackAggregate[]>,
+): AsyncGenerator<PlaybackAggregate[]> {
+  const seen = new Set<string>();
+  const unseen = (rows: readonly PlaybackAggregate[]): PlaybackAggregate[] => {
+    const out: PlaybackAggregate[] = [];
+    for (const row of rows) {
+      const key = `${row.day}|${row.screen_id}|${row.media_id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(row);
+    }
+    return out;
+  };
+  let items = [...firstItems];
+  if (bounds.day !== undefined || items.length < AGGREGATE_PAGE_LIMIT) {
+    const fresh = unseen(items);
+    if (fresh.length > 0) yield fresh;
+    return;
+  }
+  const newestDay = items[0]?.day;
+  const floorDay = bounds.day_from ?? (newestDay ? shiftUtcDay(newestDay, -(AGGREGATE_DEFAULT_DAYS - 1)) : undefined);
+  let cursorDayTo = bounds.day_to;
+  for (;;) {
+    let oldestDay = items[0]?.day ?? "";
+    for (const row of items) {
+      if (row.day && (!oldestDay || row.day < oldestDay)) oldestDay = row.day;
+    }
+    if (!oldestDay || (floorDay !== undefined && oldestDay <= floorDay)) {
+      const fresh = unseen(floorDay === undefined ? items : items.filter((row) => row.day >= floorDay));
+      if (fresh.length > 0) yield fresh;
+      return;
+    }
+    let nextDayTo: string;
+    if (cursorDayTo !== undefined && oldestDay === cursorDayTo) {
+      // Every row of this page shares cursorDayTo; emit all of them and move to the prior day.
+      const fresh = unseen(items);
+      if (fresh.length > 0) yield fresh;
+      nextDayTo = previousUtcDay(oldestDay);
+    } else {
+      // oldestDay may have been cut off mid-day by the 200-row cap; refetch from oldestDay downward.
+      const fresh = unseen(items.filter((row) => row.day > oldestDay));
+      if (fresh.length > 0) yield fresh;
+      nextDayTo = oldestDay;
+    }
+    if (floorDay !== undefined && nextDayTo < floorDay) return;
+    cursorDayTo = nextDayTo;
+    items = await fetchPage({ ...(floorDay !== undefined ? { day_from: floorDay } : {}), day_to: cursorDayTo });
+    if (items.length < AGGREGATE_PAGE_LIMIT) {
+      const fresh = unseen(items);
+      if (fresh.length > 0) yield fresh;
+      return;
+    }
+  }
 }
 
 /** A CSV already in memory as a byte stream, so it goes through the same writers as a streamed export. */
@@ -200,12 +339,6 @@ export class CsvStreamFailure extends CliError {
 
 function endedMidRow(what: string, requestId: string | undefined): CliError {
   return networkError(`The ${what} CSV stream ended in the middle of a row.`, requestId);
-}
-
-/** Refuse a success that is not the CSV the contract names (a proxy page, JSON). */
-export function requireCsvResponse(headers: Record<string, string>, what: string, requestId?: string): void {
-  const type = (headers["content-type"] ?? "").split(";", 1)[0]!.trim().toLowerCase();
-  if (type !== "text/csv") throw unexpectedResponseError(`The ${what} export answered ${type || "without a Content-Type"}, not text/csv.`, requestId);
 }
 
 /**

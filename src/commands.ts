@@ -513,11 +513,11 @@ const REPORT_FILE_COMMANDS: Record<string, string> = {
 };
 
 /**
- * `--format csv|xlsx|pdf` of a report command: the server writes the file (the
- * route's format member, every page of it) and this saves it to --output, by
- * default ./<name>.<format>; - is not accepted for a binary file. json (the
- * default) stays the command envelope. nativeCsv leaves csv to a command that
- * streams its own.
+ * `--format csv|xlsx|pdf` of a report command: CSV and XLSX fetch JSON pages
+ * from the origin and render locally, while PDF downloads an edge-rendered
+ * file (`format=pdf`), saved atomically to --output (default ./<name>.<format>);
+ * - is not accepted here. json (the default) stays the command envelope.
+ * nativeCsv leaves csv to a command that streams its own.
  */
 export async function reportFileOf(
   args: ParsedArgs,
@@ -537,7 +537,7 @@ export async function reportFileOf(
   }
   if (flagString(args.flags, "output") === "-") throw usageError("--output - writes only a CSV stream; give a file path.");
   const client = clientFor(runtime, args, resolved.apiUrl, requireToken(resolved.token));
-  const file = await downloadReportFile(client, { path: pathName, query, format, output: flagString(args.flags, "output"), stem, cwd: runtime.cwd(), what });
+  const file = await downloadReportFile(client, { path: pathName, query, format, output: flagString(args.flags, "output"), stem, cwd: runtime.cwd(), what, now: runtime.now() });
   const result = reportFileResult(file);
   return { envelope: result.envelope, exitCode: ExitCode.Success, human: result.human };
 }

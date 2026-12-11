@@ -39,8 +39,7 @@ test("project export pages K/V, reports unread state and application files, and 
       })
       .on("GET", /^\/api\//, (request) => ({ status: 200, headers: {}, body: request.path.endsWith("/project")
         ? { id: "prj_AAAAAAAAAAAAAAAAAAAAAAAA", name: "Screens", organization_id: "org_AAAAAAAAAAAAAAAAAAAAAAAA", organization_name: "Example organization", created_at: "2026-10-29T00:00:00Z" }
-        : { items: request.path.endsWith("/applications") ? applications : [], next_cursor: null } }))
-      .onDownload("GET", /^\/api\//, () => ({ status: 200, headers: { "content-type": "text/csv" }, body: (async function* () { yield Buffer.from("column\nvalue\n"); })() }));
+        : { items: request.path.endsWith("/applications") ? applications : [], next_cursor: null } }));
     for (const human of [false, true]) {
       let output = "";
       const stdout = new Writable({ write(chunk, _encoding, done) { output += chunk; done(); } });

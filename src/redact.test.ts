@@ -319,21 +319,31 @@ test("redacts Basic auth, form-encoded secrets, PEM private keys with hyphens, U
   const end = "-----" + "END ";
   const mldsaPem = `${begin}ML-DSA-87 PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n${end}ML-DSA-87 PRIVATE KEY-----`;
   const pgpPem = `${begin}PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG\n\nlQOYBGLtestbody\n${end}PGP PRIVATE KEY BLOCK-----`;
+  const truncatedPgpPem = `${begin}PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG\n\nlQOYBGLtestbodySecretCanary1234`;
+  const lowercasePgpPem = `${begin.toLowerCase()}pgp private key block-----\nlQOYBGLlowerPgpCanary\n${end.toLowerCase()}pgp private key block-----`;
   const truncatedPem = `${begin}EC PRIVATE KEY-----\nMHcCAQEEIB1234567890ABCDEF`;
   const lowercasePem = "-----begin rsa private key-----\nlowercasecanary\n-----end rsa private key-----";
   assert.equal(redactText(`key:\n${mldsaPem}\ndone`), "key:\nprivate_key_***\ndone");
   assert.equal(redactText(`pgp:\n${pgpPem}\ndone`), "pgp:\nprivate_key_***\ndone");
+  assert.equal(redactText(`cut ${truncatedPgpPem}`), "cut private_key_***");
+  assert.equal(redactText(truncatedPgpPem).includes("SecretCanary1234"), false);
+  assert.equal(redactText(lowercasePgpPem), "private_key_***");
+  assert.equal(redactText(lowercasePgpPem).includes("lowerPgpCanary"), false);
   assert.equal(redactText(`cut ${truncatedPem}`), "cut private_key_***");
   assert.equal(redactTextDetected("private_key_***").detected, false);
   assert.equal(redactText(lowercasePem), "private_key_***");
   assert.equal(redactText(lowercasePem).includes("lowercasecanary"), false);
 
-  // Scheme-less URL userinfo and all URL fragments
+  // Scheme-less URL userinfo and all URL fragments (including #auth=)
   assert.equal(redactText("://admin:hunter2@db.example.invalid/app"), "://admin:***@db.example.invalid/app");
-  for (const frag of ["fleet", "link", "screen", "token", "provision"]) {
+  for (const frag of ["fleet", "link", "screen", "token", "provision", "auth"]) {
     const url = `https://play.screenrig.ai/player/#${frag}=SecretFrag1234`;
-    assert.equal(redactText(url), `https://play.screenrig.ai/player/#${frag}=***`);
+    const redacted = redactText(url);
+    assert.equal(redacted, `https://play.screenrig.ai/player/#${frag}=***`);
+    assert.equal(isSensitiveValue(url), true, frag);
+    assert.equal(redactTextDetected(redacted).detected, false, `idempotent #${frag}=`);
   }
+  assert.equal(redactText("https://screenrig.ai/dashboard/#AUTH=UpperAuthSecret99"), "https://screenrig.ai/dashboard/#auth=***");
 });
 
 test("redacts JWK private fields in objects and JSON text without clobbering ordinary d/k fields", () => {
@@ -481,10 +491,15 @@ test("redacts BI embed tickets, five-part JWEs, standalone RSA JWK members, and 
 
   const jwe = `eyJ${"A".repeat(20)}.${"K".repeat(22)}.${"I".repeat(16)}.${"C".repeat(24)}.${"T".repeat(20)}`;
   const directJwe = "eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..AA.Qg.AA";
-  for (const value of [jwe, directJwe]) {
+  const directEmptyCiphertextJwe = `eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..${"I".repeat(16)}..${"T".repeat(22)}`;
+  const eyIJwe = `${Buffer.from('{" alg":"dir","enc":"A256GCM"}').toString("base64url")}..${"I".repeat(16)}.${"C".repeat(20)}.${"T".repeat(22)}`;
+  assert.ok(eyIJwe.startsWith("eyI"));
+  for (const value of [jwe, directJwe, directEmptyCiphertextJwe, eyIJwe]) {
     const redacted = redactText(`compact ${value} end`);
-    assert.equal(redacted, "compact jwt_*** end");
-    assert.equal(isSensitiveValue(value), true);
+    assert.equal(redacted, "compact jwt_*** end", value);
+    assert.equal(isSensitiveValue(value), true, value);
+    assert.equal(redactText(`custom_${value}`), "custom_jwt_***", value);
+    assert.equal(redactText(`{"msg":"line\\n${value}"}`), '{"msg":"line\\njwt_***"}', value);
   }
 
   const rsaText = `{"p":"${"P".repeat(24)}","q":"${"Q".repeat(24)}","oth":[{"r":"${"R".repeat(24)}"}]}`;

@@ -12,11 +12,10 @@ import {
   appliedLine, importIdempotencyKey, importRowsFromJson, type ImportCommitted, type ImportPreview, previewLines, rowProblemLine,
   SCHEDULE_IMPORT_NEEDS_CORRECTIONS,
 } from "./schedule-import.js";
+import { buildTemplateCsv, buildTemplateXlsx, parseScheduleXlsx, SCHEDULE_IMPORT_TEMPLATE } from "./schedule-sheet.js";
 import { testTemp } from "./test-temp.js";
 import { FakeTransport } from "./transport/fake.js";
 import type { TransportRequest, TransportResponse } from "./transport/types.js";
-
-const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 interface Envelope {
   ok: boolean;
@@ -33,6 +32,13 @@ function collect(stream: PassThrough): Promise<string> {
     stream.on("finish", () => resolve(Buffer.concat(chunks).toString("utf8")));
     stream.resume();
   });
+}
+
+async function unenrolled(): Promise<Env> {
+  const configDir = await testTemp("schedule-import-anon-");
+  const cwd = await testTemp("schedule-import-cwd-");
+  const fs: ConfigFs = { mkdir, open, rename, rm, chmod, stat, homedir: () => configDir, settings: { XDG_CONFIG_HOME: configDir } };
+  return { fs, cwd, configPath: path.join(configDir, "screenrig", "config.json") };
 }
 
 async function enrolled(): Promise<Env> {
@@ -110,7 +116,6 @@ function invalidPreview(): ImportPreview {
 }
 
 const importCalls = (transport: FakeTransport): TransportRequest[] => transport.calls.filter((call) => call.path.startsWith("/api/schedule/imports"));
-const bytesOf = (body: unknown): string => Buffer.from(body as Uint8Array).toString("utf8");
 
 function backend(preview: ImportPreview = validPreview()): FakeTransport {
   const committed: ImportCommitted = { preview, applied: { ...SUMMARY, rows_with_errors: 0 } };
@@ -120,6 +125,7 @@ function backend(preview: ImportPreview = validPreview()): FakeTransport {
 }
 
 const SHEET = "Screen,File,Start,End\nLOBBY-01,welcome.jpg,2026-11-05 18:00,2026-11-08 02:00\n";
+const PARSED_SHEET_ROWS = [{ row: 2, target: "LOBBY-01", content: "welcome.jpg", start: "2026-11-05 18:00", end: "2026-11-08 02:00" }];
 
 test("a CSV sheet with row errors prints each error by column and exits 8 without writing", async () => {
   const env = await enrolled();
@@ -138,11 +144,9 @@ test("a CSV sheet with row errors prints each error by column and exits 8 withou
 
   const calls = importCalls(transport);
   assert.deepEqual(calls.map((call) => `${call.method} ${call.path}`), ["POST /api/schedule/imports/preview"], "only the preview is called");
-  assert.equal(calls[0]!.headers?.["content-type"], "text/csv");
-  assert.equal(bytesOf(calls[0]!.body), SHEET, "the file goes as raw bytes");
-  assert.equal(calls[0]!.query?.name, "spring", "--name defaults to the file name without its extension");
-  assert.equal(calls[0]!.query?.source, "spring.csv");
-  assert.equal(calls[0]!.query?.fingerprint, undefined);
+  assert.equal(calls[0]!.headers?.["content-type"], "application/json");
+  assert.deepEqual(calls[0]!.body, { name: "spring", source: "spring.csv", rows: PARSED_SHEET_ROWS }, "CSV is parsed locally into JSON rows");
+  assert.equal(calls[0]!.query, undefined);
   assert.equal(calls[0]!.headers?.["idempotency-key"], undefined, "a preview is a read");
 
   const json = await cli(["schedule", "import", "spring.csv"], backend(invalidPreview()), env);
@@ -168,8 +172,7 @@ test("a valid preview prints the levels, removals and calendar, and names the co
   assert.match(human.stdout, /1 screen \(America\/Los_Angeles\): welcome\.jpg plays 2026-11-05 18:00 → 2026-11-08 02:00/);
   assert.equal(human.stdout.trimEnd().split("\n").at(-1), "Valid. Commit with: screenrig schedule import spring.csv --name 'Spring promos' --timezone America/Los_Angeles --commit");
   assert.equal(importCalls(transport).length, 1, "no commit without --commit");
-  assert.equal(importCalls(transport)[0]!.query?.name, "Spring promos");
-  assert.equal(importCalls(transport)[0]!.query?.timezone, "America/Los_Angeles");
+  assert.deepEqual(importCalls(transport)[0]!.body, { name: "Spring promos", source: "spring.csv", timezone: "America/Los_Angeles", rows: PARSED_SHEET_ROWS });
 
   const json = await cli(["schedule", "import", "spring.csv"], backend(), env);
   assert.equal(json.code, 0);
@@ -187,10 +190,9 @@ test("--commit previews, then commits with the preview's fingerprint and a deter
   const calls = importCalls(transport);
   assert.deepEqual(calls.map((call) => `${call.method} ${call.path}`), ["POST /api/schedule/imports/preview", "POST /api/schedule/imports"]);
   const commit = calls[1]!;
-  assert.equal(commit.headers?.["content-type"], "text/csv");
-  assert.equal(bytesOf(commit.body), SHEET);
-  assert.deepEqual({ name: commit.query?.name, fingerprint: commit.query?.fingerprint, code_field: commit.query?.code_field, source: commit.query?.source },
-    { name: "spring", fingerprint: "fp_1234567890abcdef", code_field: "room_id", source: "spring.csv" });
+  assert.equal(commit.headers?.["content-type"], "application/json");
+  assert.deepEqual(commit.body, { name: "spring", source: "spring.csv", code_field: "room_id", fingerprint: "fp_1234567890abcdef", rows: PARSED_SHEET_ROWS });
+  assert.equal(commit.query, undefined);
   const key = commit.headers?.["idempotency-key"];
   assert.equal(key, importIdempotencyKey("spring", "fp_1234567890abcdef"));
   assert.match(key!, /^[A-Za-z0-9._~-]{8,200}$/);
@@ -243,49 +245,48 @@ test("a stale refusal explains that the run previews again", async () => {
   assert.match(invalid.stderr, /screenrig schedule import spring\.csv --name spring(\s|$)/);
 });
 
-test("the template downloads to --output, refuses to overwrite and prints CSV without --output", async () => {
-  const env = await enrolled();
-  const template = "Screen,File,Start,End\nLOBBY-01,welcome-spring.jpg,2026-11-05 18:00,2026-11-08 02:00\n";
-  const transport = new FakeTransport().on("GET", "/api/schedule/imports/template", (req) => ({
-    status: 200,
-    headers: { "content-type": req.query?.format === "xlsx" ? XLSX : "text/csv; charset=utf-8" },
-    body: req.query?.format === "xlsx" ? new Uint8Array([0x50, 0x4b, 3, 4, 9]) : new TextEncoder().encode(template),
-  }));
+test("the template renders CSV and XLSX locally offline without a token or API call, refuses to overwrite and prints CSV without --output", async () => {
+  const env = await unenrolled();
+  const templateCsv = buildTemplateCsv(SCHEDULE_IMPORT_TEMPLATE);
+  const transport = new FakeTransport();
   const saved = await cli(["schedule", "template", "--output", "out/schedule.csv"], transport, env);
   assert.equal(saved.code, 0, saved.stdout);
   const output = path.join(env.cwd, "out", "schedule.csv");
   assert.equal(saved.envelope.data.output, output);
   assert.equal(saved.envelope.data.format, "csv");
-  assert.equal(await readFile(output, "utf8"), template);
-  assert.equal(importCalls(transport)[0]!.query?.format, "csv");
-  assert.equal(importCalls(transport)[0]!.binary, true);
+  assert.equal(await readFile(output, "utf8"), templateCsv);
+  assert.equal(transport.calls.length, 0, "schedule template makes no API call");
 
   await writeFile(output, "mine\n");
-  const calls = importCalls(transport).length;
   const refused = await cli(["schedule", "template", "--output", "out/schedule.csv"], transport, env);
   assert.equal(refused.code, ExitCode.Usage);
   assert.match(refused.envelope.error?.detail ?? "", /already exists/);
   assert.equal(await readFile(output, "utf8"), "mine\n", "the existing file is untouched");
-  assert.equal(importCalls(transport).length, calls, "refused before any request");
 
   const replaced = await cli(["schedule", "template", "--output", "out/schedule.csv", "--overwrite"], transport, env);
   assert.equal(replaced.code, 0);
-  assert.equal(await readFile(output, "utf8"), template);
+  assert.equal(await readFile(output, "utf8"), templateCsv);
 
   const workbook = await cli(["schedule", "template", "--format", "xlsx", "--output", "book.xlsx"], transport, env);
-  assert.equal(workbook.code, 0);
-  assert.deepEqual([...(await readFile(path.join(env.cwd, "book.xlsx")))], [0x50, 0x4b, 3, 4, 9]);
-  assert.equal(importCalls(transport).at(-1)!.query?.format, "xlsx");
+  assert.equal(workbook.code, 0, workbook.stdout);
+  const xlsxBytes = new Uint8Array(await readFile(path.join(env.cwd, "book.xlsx")));
+  assert.deepEqual([...xlsxBytes.subarray(0, 4)], [0x50, 0x4b, 3, 4], "writes a valid OOXML ZIP");
+  const parsedXlsx = await parseScheduleXlsx(xlsxBytes);
+  assert.equal(parsedXlsx.length, SCHEDULE_IMPORT_TEMPLATE.rows.length);
+  assert.equal(parsedXlsx[0]?.target, "LOBBY-01");
+  assert.equal(parsedXlsx[1]?.target, "folder:Casino Floor");
+  assert.equal(parsedXlsx[2]?.target, "tag:elevators");
 
   const bare = await cli(["schedule", "template", "--format", "xlsx"], transport, env);
   assert.equal(bare.code, ExitCode.Usage);
   const printed = await cli(["--human", "schedule", "template"], transport, env);
   assert.equal(printed.code, 0);
-  assert.ok(printed.stdout.endsWith(`${template}`), printed.stdout);
+  assert.ok(printed.stdout.endsWith(`${templateCsv}`), printed.stdout);
   const data = await cli(["schedule", "template"], transport, env);
-  assert.equal(data.envelope.data.content, template);
+  assert.equal(data.envelope.data.content, templateCsv);
   const overwriteOnly = await cli(["schedule", "template", "--overwrite"], transport, env);
   assert.equal(overwriteOnly.code, ExitCode.Usage);
+  assert.equal(transport.calls.length, 0, "no template invocation requires a token or touches the network");
 });
 
 test("a JSON rows file sends its rows as a JSON body with the name, zone and source", async () => {
@@ -314,22 +315,24 @@ test("a JSON rows file sends its rows as a JSON body with the name, zone and sou
   assert.match(bad.envelope.error?.detail ?? "", /JSON row 1, column target/);
 });
 
-test("the content type follows the extension: xlsx workbooks go as raw bytes", async () => {
+test("xlsx workbooks are parsed locally and sent as JSON rows", async () => {
   const env = await enrolled();
-  const workbook = Buffer.concat([Buffer.from("PK\x03\x04", "latin1"), Buffer.from([0, 1, 2, 255, 254])]);
+  const workbook = buildTemplateXlsx({
+    columns: ["Screen", "File", "Start", "End"],
+    rows: [["LOBBY-01", "welcome.jpg", "2026-11-05 18:00", "2026-11-08 02:00"]],
+  });
   await writeFile(path.join(env.cwd, "Spring Promos.XLSX"), workbook);
   const transport = backend();
   const result = await cli(["schedule", "import", "Spring Promos.XLSX"], transport, env);
   assert.equal(result.code, 0, result.stdout);
   const call = importCalls(transport)[0]!;
-  assert.equal(call.headers?.["content-type"], XLSX);
-  assert.deepEqual([...(call.body as Uint8Array)], [...workbook], "binary bytes are not re-encoded");
-  assert.equal(call.query?.name, "Spring Promos");
-  assert.equal(call.query?.source, "Spring Promos.XLSX");
+  assert.equal(call.headers?.["content-type"], "application/json");
+  assert.deepEqual(call.body, { name: "Spring Promos", source: "Spring Promos.XLSX", rows: PARSED_SHEET_ROWS });
+  assert.equal(call.query, undefined);
   assert.match(result.envelope.data.next.command, /^screenrig schedule import 'Spring Promos\.XLSX' --name spring --commit$/);
 });
 
-test("- reads JSON rows or CSV text from stdin", async () => {
+test("- reads JSON rows, CSV text or an XLSX workbook from stdin and posts JSON rows", async () => {
   const env = await enrolled();
   const transport = backend();
   const rows = [{ screen: "LOBBY-01", file: "welcome.jpg", from: "2026-11-05", until: "2026-11-06" }];
@@ -338,12 +341,13 @@ test("- reads JSON rows or CSV text from stdin", async () => {
   assert.deepEqual(importCalls(transport)[0]!.body, { name: "From stdin", rows });
   const csv = await cli(["schedule", "import", "-", "--name", "From stdin"], transport, env, SHEET);
   assert.equal(csv.code, 0, csv.stdout);
-  assert.equal(importCalls(transport)[1]!.headers?.["content-type"], "text/csv");
-  assert.equal(bytesOf(importCalls(transport)[1]!.body), SHEET);
-  assert.equal(importCalls(transport)[1]!.query?.source, undefined);
-  const book = await cli(["schedule", "import", "-", "--name", "Book"], transport, env, Buffer.from("PK\x03\x04abc", "latin1"));
-  assert.equal(book.code, 0);
-  assert.equal(importCalls(transport)[2]!.headers?.["content-type"], XLSX);
+  assert.equal(importCalls(transport)[1]!.headers?.["content-type"], "application/json");
+  assert.deepEqual(importCalls(transport)[1]!.body, { name: "From stdin", rows: PARSED_SHEET_ROWS });
+  const bookBytes = Buffer.from(buildTemplateXlsx(SCHEDULE_IMPORT_TEMPLATE));
+  const book = await cli(["schedule", "import", "-", "--name", "Book"], transport, env, bookBytes);
+  assert.equal(book.code, 0, book.stdout);
+  assert.equal(importCalls(transport)[2]!.headers?.["content-type"], "application/json");
+  assert.equal((importCalls(transport)[2]!.body as { rows: unknown[] }).rows.length, 3);
   const unnamed = await cli(["schedule", "import", "-"], transport, env, SHEET);
   assert.equal(unnamed.envelope.data.next.command, "screenrig schedule import - --name spring --commit", "the preview's name is the one to commit under");
 });

@@ -116,7 +116,7 @@ const SCREENRIG_JWT_PREFIX_RE = new RegExp(
 /** Compact 3-segment JWS/JWTs (eyJ... or eyI...), including after an underscore boundary. */
 const JWT_RE = startingAt(NOT_AFTER_ALNUM, String.raw`ey[JI][A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{8,}`, "g");
 /** Compact JWE (five segments), including direct encryption's empty encrypted-key segment. */
-const JWE_RE = startingAt(NOT_AFTER_ALNUM, String.raw`eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+`, "g");
+const JWE_RE = startingAt(NOT_AFTER_ALNUM, String.raw`ey[JI][A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+`, "g");
 
 /** Form-encoded and query-string secret fields; already-redacted placeholders stay intact. */
 const FORM_SECRET_RE =

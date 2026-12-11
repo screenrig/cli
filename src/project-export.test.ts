@@ -22,7 +22,7 @@ const STANDALONE_DATA = {
   bytes: 60, sha256: "b".repeat(64), revision: 7, created_at: "2026-09-01T00:00:00Z", updated_at: "2026-10-28T12:00:00Z",
 };
 
-interface Calls { gets: string[]; files: string[]; appends: Array<{ path: string; offset: number }> }
+interface Calls { gets: string[]; appends: Array<{ path: string; offset: number }> }
 
 function fakeApi(calls: Calls, overrides: Partial<Record<string, unknown>> = {}): ExportApi {
   const routes: Record<string, unknown> = {
@@ -49,6 +49,13 @@ function fakeApi(calls: Calls, overrides: Partial<Record<string, unknown>> = {})
     "/api/applications": [],
     "/api/triggers": { items: [] },
     "/api/report-subscriptions": { items: [{ id: "rsub_1" }] },
+    "/api/uptime/daily": { items: [{ day: "2026-10-28", online_s: 3600, offline_s: 0 }] },
+    "/api/reports/uptime": {
+      kind: "uptime", title: "Uptime by screen", generated_at: "2026-10-29T12:00:00Z", from: "2026-10-01", to: "2026-10-29",
+      columns: [{ key: "group", label: "Screen", type: "text" }, { key: "availability", label: "Availability %", type: "percent" }],
+      rows: [{ group: "Lobby", availability: 99.5 }], truncated: false,
+    },
+    "/api/alerts": { items: [{ id: "alt_1", condition: "screen_offline", state: "open" }], next_cursor: null },
     "/api/media": [{ id: "med_1", filename: "a.jpg", content_type: "image/jpeg", primitive: "image", bytes: IMAGE.length, sha256: sha(IMAGE), tags: [] }],
     ...overrides,
   };
@@ -60,6 +67,35 @@ function fakeApi(calls: Calls, overrides: Partial<Record<string, unknown>> = {})
         const start = Number(query?.after ?? query?.before ?? 0);
         const items = events.slice(start, start + 2);
         return { items, next_cursor: start + 2 < events.length ? String(start + 2) : null };
+      }
+      if (pathName === "/api/playback") {
+        return {
+          items: [{
+            screen_id: "scr_1", media_id: "med_1", filename: "a.jpg", primitive: "image", day: "2026-10-28",
+            play_count: 4, last_page_id: "p1", last_manifest_revision: "1",
+            first_started_at: "2026-10-28T10:00:00Z", last_started_at: "2026-10-28T12:00:00Z",
+          }],
+        };
+      }
+      if (pathName === "/api/playback/plays") {
+        const day = query?.from?.slice(0, 10) ?? "2026-10-01";
+        if (!query?.cursor) {
+          return {
+            items: [{
+              screen_id: "scr_1", playlist_id: "pl_1", page_id: "p1", primitive_id: "=hero", media_id: "med_1",
+              primitive: "image", started_at: `${day}T01:00:00Z`, received_at: `${day}T01:00:01Z`,
+              manifest_revision: "man_1", playlist_revision: 2,
+            }],
+            next_cursor: "pc_1",
+          };
+        }
+        return {
+          items: [{
+            screen_id: "scr_1", playlist_id: "pl_1", page_id: "p2", media_id: "med_1",
+            primitive: "image", received_at: `${day}T02:00:01Z`,
+          }],
+          next_cursor: null,
+        };
       }
       if (pathName.endsWith("-schedule")) return { entries: [] };
       if (!(pathName in routes)) throw new CliError(makeProblem("not_found", "Not found", 404, `no ${pathName}`));
@@ -73,11 +109,6 @@ function fakeApi(calls: Calls, overrides: Partial<Record<string, unknown>> = {})
       const value = routes[pathName];
       if (value instanceof Error) throw value;
       return (value as unknown[]) ?? [];
-    },
-    async file(pathName, query, target) {
-      calls.files.push(`${pathName} ${query.from ?? query.day_from ?? query.state ?? ""}`);
-      const plays = pathName === "/api/playback/plays";
-      await writeFile(target, plays ? `play_id,screen_id\n${query.from?.slice(0, 7)},scr_1\n` : `col\nrow\n`);
     },
     async append(pathName, offset, target) {
       calls.appends.push({ path: pathName, offset });
@@ -99,7 +130,7 @@ async function inTemp(run: (directory: string) => Promise<void>): Promise<void> 
 
 test("a project exports to open files with a manifest of hashes and no secrets", async () => {
   await inTemp(async (directory) => {
-    const calls: Calls = { gets: [], files: [], appends: [] };
+    const calls: Calls = { gets: [], appends: [] };
     const result = await runProjectExport(fakeApi(calls), { directory, media: true, now: NOW });
     assert.equal(result.failed, 0, JSON.stringify(result.sections.filter((section) => section.status !== "ok")));
     const manifest = JSON.parse(await readFile(path.join(directory, "export.json"), "utf8")) as { format: string; project_id: string; files: Array<{ path: string; sha256: string; bytes: number }> };
@@ -122,9 +153,15 @@ test("a project exports to open files with a manifest of hashes and no secrets",
     const notifications = JSON.parse(await readFile(path.join(directory, "notifications.json"), "utf8")) as Array<Record<string, unknown>>;
     assert.equal(notifications[0]?.url_origin, "https://hooks.invalid");
     assert.equal(notifications[0]?.url, undefined);
-    const plays = (await readFile(path.join(directory, "data/plays.csv"), "utf8")).trim().split("\n");
-    assert.equal(plays[0], "play_id,screen_id", "one header over every window of plays");
-    assert.ok(plays.length > 2, "plays are read in windows of at most 31 days");
+    const plays = (await readFile(path.join(directory, "data/plays.csv"), "utf8")).trim().split("\r\n");
+    assert.equal(plays[0], "screen_id,playlist_id,page_id,primitive_id,media_id,primitive,started_at,received_at,manifest_revision,playlist_revision", "one header over every window of plays");
+    assert.ok(plays.length > 3, "plays are read across windows of at most 31 days and cursors");
+    assert.ok(plays[1]?.includes(",'=hero,"), "formula-guarded cells in plays export");
+    const aggregates = (await readFile(path.join(directory, "data/play-aggregates.csv"), "utf8")).trim().split("\r\n");
+    assert.equal(aggregates[0], "screen_id,media_id,filename,primitive,day,play_count,last_page_id,last_manifest_revision,first_started_at,last_started_at");
+    assert.equal(aggregates.length, 2);
+    assert.match(await readFile(path.join(directory, "data/uptime-by-screen.csv"), "utf8"), /Lobby,99\.50/);
+    assert.match(await readFile(path.join(directory, "data/alerts.csv"), "utf8"), /alt_1/);
     assert.equal((await readdir(path.join(directory, "data"))).some((name) => name.includes(".part") || name.includes(".window")), false);
   });
 });
@@ -132,7 +169,7 @@ test("a project exports to open files with a manifest of hashes and no secrets",
 test("card documents and their metadata survive exports with and without media", async () => {
   for (const media of [true, false]) {
     await inTemp(async (directory) => {
-      const calls: Calls = { gets: [], files: [], appends: [] };
+      const calls: Calls = { gets: [], appends: [] };
       const emptyCard = { ...CARD, id: "crd_empty" };
       const api = fakeApi(calls, {
         "/api/cards": [CARD, emptyCard],
@@ -161,7 +198,7 @@ test("published application files are reported as omitted on exports and refresh
     const firstRevision = { revision: { revision: 1 }, playlist: playlist("rel_1") };
     const latestRevision = { revision: { revision: 2 }, playlist: playlist("rel_2") };
     for (const media of [true, false, true]) {
-      const result = await runProjectExport(fakeApi({ gets: [], files: [], appends: [] }, {
+      const result = await runProjectExport(fakeApi({ gets: [], appends: [] }, {
         "/api/applications": [application],
         "/api/playlists/pl_1": playlist("rel_2"),
         "/api/playlists/pl_1/revisions/1": firstRevision,
@@ -200,7 +237,7 @@ test("application K/V exports recover exact values and metadata in every export 
   ];
   for (const options of [{ media: true }, { media: false }, { media: true, since: "2026-10-29" }]) {
     await inTemp(async (directory) => {
-      const calls: Calls = { gets: [], files: [], appends: [] };
+      const calls: Calls = { gets: [], appends: [] };
       const api = fakeApi(calls, {
         "/api/applications": [{ id: "app_1" }, { id: "app_empty" }],
         "/api/applications/app_1/kv": values.map(({ value_base64: _value, ...metadata }) => metadata),
@@ -234,7 +271,7 @@ test("refresh replaces changed and deleted K/V entries, preserving the last snap
     const read = () => readFile(path.join(directory, "applications/app_1/kv.json"), "utf8");
     const initial = [kvEntry("menu/title", Buffer.from("Old title")), kvEntry("binary", Buffer.from([0, 255]))];
     const updated = [kvEntry("menu/title", Buffer.from("New title"), "text/plain", 2), kvEntry("new-item", Buffer.from("Added"))];
-    const apiFor = (values: typeof initial, failure?: Error): ExportApi => fakeApi({ gets: [], files: [], appends: [] }, {
+    const apiFor = (values: typeof initial, failure?: Error): ExportApi => fakeApi({ gets: [], appends: [] }, {
       "/api/applications": [{ id: "app_1" }],
       "/api/applications/app_1/kv": values.map(({ value_base64: _value, ...metadata }) => metadata),
       ...Object.fromEntries(values.map((entry) => [`/api/applications/app_1/kv/${encodeURIComponent(entry.key)}`, failure ?? entry])),
@@ -256,7 +293,7 @@ test("unreadable application K/V lists or values fail the section instead of sil
   for (const route of ["/api/applications/app_1/kv", "/api/applications/app_1/kv/menu%2Ftitle"]) {
     for (const [code, status] of [["forbidden", 403], ["not_found", 404], ["dependency_unavailable", 503]] as const) {
       await inTemp(async (directory) => {
-        const result = await runProjectExport(fakeApi({ gets: [], files: [], appends: [] }, {
+        const result = await runProjectExport(fakeApi({ gets: [], appends: [] }, {
           "/api/applications": [{ id: "app_1" }],
           "/api/applications/app_1/kv": [entry],
           "/api/applications/app_1/kv/menu%2Ftitle": entry,
@@ -275,7 +312,7 @@ test("unreadable application K/V lists or values fail the section instead of sil
 
 test("an empty application catalog does not hide release files referenced only by a playlist revision", async () => {
   await inTemp(async (directory) => {
-    const api = fakeApi({ gets: [], files: [], appends: [] });
+    const api = fakeApi({ gets: [], appends: [] });
     let result = await runProjectExport(api, { directory, media: false, now: NOW });
     assert.equal(result.failed, 0, "a project without applications needs no application files");
     const get = api.get.bind(api);
@@ -292,7 +329,7 @@ test("a listed card or document that cannot be read fails the section instead of
   for (const route of ["/api/cards/crd_1", "/api/card-data/menu%3Astandalone"]) {
     for (const [code, status] of [["forbidden", 403], ["not_found", 404], ["dependency_unavailable", 503]] as const) {
       await inTemp(async (directory) => {
-        const result = await runProjectExport(fakeApi({ gets: [], files: [], appends: [] }, {
+        const result = await runProjectExport(fakeApi({ gets: [], appends: [] }, {
           [route]: new CliError(makeProblem(code, "Read failed", status, "Document could not be read")),
         }), { directory, media: false, now: NOW });
         const cards = result.sections.find((section) => section.name === "cards");
@@ -310,7 +347,7 @@ test("the exit export carries the audit log oldest first and the chain head it e
   await inTemp(async (directory) => {
     const head = { scope: "prj_1", seq: 3, hash: "a".repeat(64), floor_seq: 0, floor_hash: "b".repeat(64), unsealed: 0 };
     const newestFirst = [{ id: "aud_3", at: "2026-10-03T00:00:00Z", changes: [] }, { id: "aud_2", at: "2026-10-02T00:00:00Z", changes: [] }, { id: "aud_1", at: "2026-10-01T00:00:00Z", changes: [] }];
-    const api = fakeApi({ gets: [], files: [], appends: [] }, { "/api/audit/head": head });
+    const api = fakeApi({ gets: [], appends: [] }, { "/api/audit/head": head });
     const base = api.get.bind(api);
     api.get = async (pathName, query) => {
       if (pathName !== "/api/audit") return base(pathName, query);
@@ -338,7 +375,7 @@ async function listFiles(directory: string): Promise<string[]> {
 
 test("--since bounds the event log to the days from it, oldest first", async () => {
   await inTemp(async (directory) => {
-    const calls: Calls = { gets: [], files: [], appends: [] };
+    const calls: Calls = { gets: [], appends: [] };
     const api = fakeApi(calls);
     const events = [
       { id: "e3", at: "2026-10-28T12:00:00Z" }, { id: "e2", at: "2026-10-27T12:00:00Z" }, { id: "e1", at: "2026-10-01T12:00:00Z" },
@@ -359,10 +396,10 @@ test("--since bounds the event log to the days from it, oldest first", async () 
 
 test("a rerun keeps complete media, continues a partial download and refreshes the rest", async () => {
   await inTemp(async (directory) => {
-    const first: Calls = { gets: [], files: [], appends: [] };
+    const first: Calls = { gets: [], appends: [] };
     await runProjectExport(fakeApi(first), { directory, media: true, now: NOW });
     assert.equal(first.appends.length, 1);
-    const again: Calls = { gets: [], files: [], appends: [] };
+    const again: Calls = { gets: [], appends: [] };
     const second = await runProjectExport(fakeApi(again), { directory, media: true, now: NOW });
     assert.equal(again.appends.length, 0, "a complete file is not downloaded again");
     assert.deepEqual(second.media, { listed: 1, downloaded: 0, kept: 1, failed: 0 });
@@ -371,7 +408,7 @@ test("a rerun keeps complete media, continues a partial download and refreshes t
     const target = path.join(directory, "media/files/med_1.jpg");
     await rm(target);
     await writeFile(`${target}.part`, IMAGE.subarray(0, 700));
-    const resumed: Calls = { gets: [], files: [], appends: [] };
+    const resumed: Calls = { gets: [], appends: [] };
     const third = await runProjectExport(fakeApi(resumed), { directory, media: true, now: NOW });
     assert.deepEqual(resumed.appends, [{ path: "/api/media/med_1/content", offset: 700 }], "the download continues from the bytes it has");
     assert.equal(third.media.downloaded, 1);
@@ -379,7 +416,7 @@ test("a rerun keeps complete media, continues a partial download and refreshes t
 
     // A damaged copy does not match its record: it is fetched again.
     await writeFile(target, Buffer.from("damaged"));
-    const repaired: Calls = { gets: [], files: [], appends: [] };
+    const repaired: Calls = { gets: [], appends: [] };
     await runProjectExport(fakeApi(repaired), { directory, media: true, now: NOW });
     assert.equal(repaired.appends.length, 1);
     assert.equal(sha(await readFile(target)), sha(IMAGE));
@@ -390,7 +427,7 @@ test("a section the credential cannot read is skipped, and a failure is reported
   await inTemp(async (directory) => {
     const forbidden = new CliError(makeProblem("forbidden", "Forbidden", 403, "needs the project capability"));
     const broken = new CliError(makeProblem("dependency_unavailable", "Unavailable", 503, "briefly unavailable"));
-    const result = await runProjectExport(fakeApi({ gets: [], files: [], appends: [] }, { "/api/webhooks": forbidden, "/api/sources": broken }), { directory, media: false, now: NOW });
+    const result = await runProjectExport(fakeApi({ gets: [], appends: [] }, { "/api/webhooks": forbidden, "/api/sources": broken }), { directory, media: false, now: NOW });
     const statuses = Object.fromEntries(result.sections.map((section) => [section.name, section.status]));
     assert.equal(statuses.webhooks, "skipped");
     assert.equal(statuses.sources, "failed");
@@ -425,7 +462,7 @@ test("mapLimit runs a few at a time and keeps the order of the results", async (
 test("an audit log the project's plan does not include is skipped, not a failed copy", async () => {
   await inTemp(async (directory) => {
     const notInPlan = new CliError(makeProblem("feature_not_in_plan", "This feature is not in the project's plan", 402, "The audit log is part of Premium. This account is on Standard."));
-    const result = await runProjectExport(fakeApi({ gets: [], files: [], appends: [] }, { "/api/audit/head": notInPlan }), { directory, media: false, now: NOW });
+    const result = await runProjectExport(fakeApi({ gets: [], appends: [] }, { "/api/audit/head": notInPlan }), { directory, media: false, now: NOW });
     const statuses = Object.fromEntries(result.sections.map((section) => [section.name, section.status]));
     assert.equal(statuses["audit log"], "skipped");
     assert.equal(result.failed, 0);
@@ -434,13 +471,13 @@ test("an audit log the project's plan does not include is skipped, not a failed 
 
 test("log files the plan does not include skip the plays and alerts and keep the uptime files", async () => {
   await inTemp(async (directory) => {
-    const api = fakeApi({ gets: [], files: [], appends: [] });
-    const file = api.file.bind(api);
-    api.file = async (pathName, query, target, type) => {
+    const api = fakeApi({ gets: [], appends: [] });
+    const get = api.get.bind(api);
+    api.get = async (pathName, query) => {
       if (pathName === "/api/alerts" || pathName.startsWith("/api/playback")) {
-        throw new CliError(makeProblem("feature_not_in_plan", "This feature is not in the project's plan", 402, "Exporting logs as files is part of Premium."));
+        throw new CliError(makeProblem("feature_not_in_plan", "This feature is not in the project's plan", 402, "Play aggregates are part of Plus."));
       }
-      return file(pathName, query, target, type);
+      return get(pathName, query);
     };
     const result = await runProjectExport(api, { directory, media: false, now: NOW });
     const sections = Object.fromEntries(result.sections.map((section) => [section.name, section]));
@@ -461,7 +498,7 @@ test("project export rejects API-derived path traversal segments in playlist, re
     ["media id control char", { "/api/media": [{ id: "med_1\n", content_type: "image/jpeg", bytes: IMAGE.length, sha256: sha(IMAGE) }] }],
   ] as const) {
     await inTemp(async (directory) => {
-      const result = await runProjectExport(fakeApi({ gets: [], files: [], appends: [] }, overrides), { directory, media: true, now: NOW });
+      const result = await runProjectExport(fakeApi({ gets: [], appends: [] }, overrides), { directory, media: true, now: NOW });
       assert.ok(result.failed >= 1, `${label}: section should fail`);
       const failedSection = result.sections.find((section) => section.status === "failed");
       assert.match(failedSection?.detail ?? "", /Invalid .* path segment/, label);

@@ -257,10 +257,10 @@ export class ApiClient {
     return headers;
   }
 
-  async call(req: Omit<TransportRequest, "headers"> & { headers?: Record<string, string>; idempotent?: boolean; idempotencyKey?: string; recoverySupersede?: string; recoveryQuery?: Record<string, string>; retainRecoveryOnRefusal?: boolean }): Promise<TransportResponse> {
+  async call(req: Omit<TransportRequest, "headers"> & { headers?: Record<string, string>; idempotent?: boolean; idempotencyKey?: string; recoverySupersede?: string; recoveryQuery?: Record<string, string>; retainRecoveryOnRefusal?: boolean; omitResponseBody?: boolean }): Promise<TransportResponse> {
     // Legacy single-project credentials retain their flat defaults during compatibility.
     req = projectRequest(req, accessClaims(this.token)?.projects ? this.projectId : undefined);
-    const { idempotent, idempotencyKey, recoverySupersede, recoveryQuery, retainRecoveryOnRefusal, ...transportRequest } = req;
+    const { idempotent, idempotencyKey, recoverySupersede, recoveryQuery, retainRecoveryOnRefusal, omitResponseBody, ...transportRequest } = req;
     if (idempotencyKey !== undefined && !isValidIdempotencyKey(idempotencyKey)) {
       throw usageError("Invalid per-request idempotency key.");
     }
@@ -365,7 +365,7 @@ export class ApiClient {
     span.response(response.status, {
       request_id: requestId,
       // Never put these bodies in generic logging fields, even before redaction.
-      ...(hideBodies
+      ...(hideBodies || omitResponseBody
         ? { content_type: response.headers["content-type"] }
         : responseSummary(response.body, req.binary === true, response.headers["content-type"], () => { responseLeak = true; })),
     });
