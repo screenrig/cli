@@ -20,6 +20,7 @@ import { serviceLogin, serviceLogout } from "../service-login.js";
 import { redactText } from "../redact.js";
 import { agentPlatform, validateAgent, validateAgentSelfStatus } from "../agent-identity.js";
 import { selfContextField, selfContextLines } from "../object-context.js";
+import { selfWaitingMessagesField, selfWaitingMessagesLines } from "./messages.js";
 
 const AGENT_SELF_PATH = "/api/agents/self";
 import { CLI_VERSION } from "../version.js";
@@ -282,14 +283,20 @@ export async function agentStatus(
     const agent = self.agent;
     const status = agent.state === "active" ? "active" : agent.state === "revoked" ? "disconnected" : "connecting";
     const context = selfContextField(response.body);
+    const waitingMessages = selfWaitingMessagesField(response.body);
     const levels = accessFields(self);
     return {
       envelope: successEnvelope({
         status, connection_ready: self.connection_ready, ...levels.data,
         ...(self.screen_scope ? { screen_scope: self.screen_scope } : {}),
         ...(self.person_screen_scope ? { person_screen_scope: self.person_screen_scope } : {}),
-        agent: safeAgentSummary(agent), ...(context ? { context } : {}),
-      }, { request_id: client.requestId }),
+        agent: safeAgentSummary(agent),
+        ...(context ? { context } : {}),
+        ...(waitingMessages ? { waiting_messages: waitingMessages } : {}),
+      }, {
+        request_id: client.requestId,
+        ...(response.headers.warning ? { warnings: [{ code: "server_warning", message: response.headers.warning }] } : {}),
+      }),
       exitCode: ExitCode.Success,
       human: [humanLines("Agent", [
         ["status", status],
@@ -304,7 +311,7 @@ export async function agentStatus(
         ["version", agent.version],
         ["connection_ready", self.connection_ready ? "true" : "false"],
         ["last_used_at", agent.last_used_at],
-      ]), ...selfContextLines(context)].join("\n"),
+      ]), ...selfContextLines(context), ...selfWaitingMessagesLines(waitingMessages)].join("\n"),
     };
   } catch (err) {
     if (!(err instanceof CliError) || err.problem.code !== "unauthorized") throw err;

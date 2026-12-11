@@ -59,6 +59,7 @@ export const TOP_LEVEL_COMMANDS: Record<string, CommandBundle> = {
   audit: "integrations",
   feedback: "account",
   support: "account",
+  messages: "account",
   docs: "docs",
   doctor: "account",
   version: "account",

@@ -1769,6 +1769,14 @@
     const style = getComputedStyle(node);
     return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity) !== 0;
   }
+  function snapshotFilter(options, videos, marker) {
+    return (node) => {
+      if (videos.has(node)) return false;
+      if (!(node instanceof Element)) return true;
+      if (options.videoReadback === false && node instanceof HTMLVideoElement) return false;
+      return node.hasAttribute(marker) || visible(node);
+    };
+  }
   async function captureFonts(document2, families) {
     var _a2;
     const rules = [];
@@ -1913,7 +1921,7 @@
         font: { cssText: fontCSS },
         fetchFn: (url) => drawBlobImage(url, width * height),
         features: { restoreScrollPosition: true },
-        filter: (node) => !videos.has(node) && (!(node instanceof Element) || node.hasAttribute(marker) || visible(node)),
+        filter: snapshotFilter(options, videos, marker),
         onCloneNode: (clone) => {
           if (!(clone instanceof Element)) return;
           if (rootDisplay !== void 0 && clone instanceof HTMLElement) clone.style.setProperty("display", rootDisplay);

@@ -11,6 +11,7 @@ import { registerDashboardCommands } from "../cli-commands/dashboard.js";
 import { registerContextCommands } from "../cli-commands/context.js";
 import { registerFeedbackCommands } from "../cli-commands/feedback.js";
 import { registerSupportCommands } from "../cli-commands/support.js";
+import { registerMessagesCommands } from "../cli-commands/messages.js";
 import { registerDoctorCommands } from "../cli-commands/doctor.js";
 import { registerVersionCommands } from "../cli-commands/version.js";
 import { registerStatusCommands } from "../cli-commands/status.js";
@@ -27,6 +28,7 @@ export function register(root: Command, bind: CommandActionBinder): void {
   registerContextCommands(root, bind);
   registerFeedbackCommands(root, bind);
   registerSupportCommands(root, bind);
+  registerMessagesCommands(root, bind);
   registerDoctorCommands(root, bind);
   registerVersionCommands(root, bind);
   registerStatusCommands(root, bind);
