@@ -59,6 +59,16 @@ paths = ['''^src/redact\.test\.ts$''']
 regexTarget = "secret"
 regexes = ['''^Zq9Xk2LmN8pRt5Vw3Yb7Cd1Fg4Hj6Ks0QaUe8Io2Pl7$''']
 
+# Synthetic canary literals in the redaction test; the commit is in history.
+[[allowlists]]
+description = "redaction test synthetic canary fixtures"
+condition = "AND"
+targetRules = ["generic-api-key"]
+commits = ["08d9dae4f08e21ea653960f9e170737c4ce54410"]
+paths = ['''^src/redact\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^(KEEP|APIKEY)_CANARY_1234567890$''']
+
 [[allowlists]]
 description = "quoted assignment fixtures in the redaction test"
 condition = "AND"
