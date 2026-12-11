@@ -320,10 +320,13 @@ test("redacts Basic auth, form-encoded secrets, PEM private keys with hyphens, U
   const mldsaPem = `${begin}ML-DSA-87 PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n${end}ML-DSA-87 PRIVATE KEY-----`;
   const pgpPem = `${begin}PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG\n\nlQOYBGLtestbody\n${end}PGP PRIVATE KEY BLOCK-----`;
   const truncatedPem = `${begin}EC PRIVATE KEY-----\nMHcCAQEEIB1234567890ABCDEF`;
+  const lowercasePem = "-----begin rsa private key-----\nlowercasecanary\n-----end rsa private key-----";
   assert.equal(redactText(`key:\n${mldsaPem}\ndone`), "key:\nprivate_key_***\ndone");
   assert.equal(redactText(`pgp:\n${pgpPem}\ndone`), "pgp:\nprivate_key_***\ndone");
   assert.equal(redactText(`cut ${truncatedPem}`), "cut private_key_***");
   assert.equal(redactTextDetected("private_key_***").detected, false);
+  assert.equal(redactText(lowercasePem), "private_key_***");
+  assert.equal(redactText(lowercasePem).includes("lowercasecanary"), false);
 
   // Scheme-less URL userinfo and all URL fragments
   assert.equal(redactText("://admin:hunter2@db.example.invalid/app"), "://admin:***@db.example.invalid/app");
@@ -466,4 +469,43 @@ test("redactText masks a dotted credential glued to a provider key prefix", () =
     }
   }
   assert.equal(redactText("foo_srr_1." + secret), "foo_srr_1." + secret);
+});
+
+
+test("redacts BI embed tickets, five-part JWEs, standalone RSA JWK members, and quoted assignments", () => {
+  const mac = "M".repeat(24);
+  const biTicket = `https://bi-screenrig.example/v/biv_test#t=v12.scr_123.rev_9.${mac}`;
+  assert.equal(redactText(biTicket), "https://bi-screenrig.example/v/biv_test#t=***");
+  assert.equal(isSensitiveValue(biTicket), true);
+  assert.equal(redactText("https://example.test/#t=ordinary"), "https://example.test/#t=ordinary");
+
+  const jwe = `eyJ${"A".repeat(20)}.${"K".repeat(22)}.${"I".repeat(16)}.${"C".repeat(24)}.${"T".repeat(20)}`;
+  const directJwe = "eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..AA.Qg.AA";
+  for (const value of [jwe, directJwe]) {
+    const redacted = redactText(`compact ${value} end`);
+    assert.equal(redacted, "compact jwt_*** end");
+    assert.equal(isSensitiveValue(value), true);
+  }
+
+  const rsaText = `{"p":"${"P".repeat(24)}","q":"${"Q".repeat(24)}","oth":[{"r":"${"R".repeat(24)}"}]}`;
+  const rsaRedacted = redactText(rsaText);
+  for (const marker of ["P".repeat(24), "Q".repeat(24), "R".repeat(24)]) assert.equal(rsaRedacted.includes(marker), false);
+  assert.equal(redactText(`prefix "p":"${"A".repeat(20)}"`), `prefix "p":"${"A".repeat(20)}"`);
+  assert.equal(redactText(`{"oth":"${"O".repeat(24)}"}`), `{"oth":"${"O".repeat(24)}"}`);
+  assert.equal(redactText(`noncredential="KEEP_CANARY_1234567890"`), `noncredential="KEEP_CANARY_1234567890"`);
+  const structured = redactValueDetected({ p: "P".repeat(24), q: "Q".repeat(24), oth: [{ r: "R".repeat(24) }] });
+  assert.equal(structured.detected, true);
+  assert.deepEqual(structured.value, { p: "***", q: "***", oth: "***" });
+
+  for (const raw of [
+    `"access_token": "ACCESS_TOKEN_CANARY_1234567890"`,
+    `apikey="APIKEY_CANARY_1234567890"`,
+    `'credential': 'CREDENTIAL_CANARY_1234567890'`,
+    `credential=CREDENTIAL_CANARY_1234567890`,
+    `"access_token":"ESCAPED_CANARY_1234567890\\\"TAIL"`,
+  ]) {
+    const redacted = redactText(raw);
+    assert.equal(redacted.includes("CANARY_"), false, raw);
+    assert.equal(isSensitiveValue(raw), true, raw);
+  }
 });

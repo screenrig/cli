@@ -12,7 +12,9 @@ const URL_USERINFO_PASSWORD_RE = /(:\/\/[^\s/:@"'<>]*):(?!\*\*\*@)[^\s/@"'<>]+@/
  * credential, so a link that reaches an error detail, an event, or a message
  * must lose its fragment rather than be echoed back.
  */
-const URL_FRAGMENT_TOKEN_RE = /#(token|link|provision|fleet|screen)=(?!\*\*\*(?=[\s"'<>&#;,)}\]]|$))[^\s"'<>&#]+/gi;
+const URL_FRAGMENT_TOKEN_RE = /#(token|link|provision|fleet|screen|auth)=(?!\*\*\*(?=[\s"'<>&#;,)}\]]|$))[^\s"'<>&#]+/gi;
+/** BI embed tickets have a fixed version/screen/revision/HMAC fragment form. */
+const BI_EMBED_TICKET_RE = /#t=(v[0-9]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{20,})(?![A-Za-z0-9_-])/gi;
 
 /** Signed-URL signatures in a query string; the rest of the URL stays legible. */
 const URL_SIGNATURE_RE = /([?&](?:X-Amz-Signature|X-Goog-Signature|signature|sig)=)(?!\*\*\*(?=[\s"'<>&#;,)}\]]|$))[^&#\s"'<>]+/gi;
@@ -113,15 +115,20 @@ const SCREENRIG_JWT_PREFIX_RE = new RegExp(
 
 /** Compact 3-segment JWS/JWTs (eyJ... or eyI...), including after an underscore boundary. */
 const JWT_RE = startingAt(NOT_AFTER_ALNUM, String.raw`ey[JI][A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{8,}`, "g");
+/** Compact JWE (five segments), including direct encryption's empty encrypted-key segment. */
+const JWE_RE = startingAt(NOT_AFTER_ALNUM, String.raw`eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+`, "g");
 
 /** Form-encoded and query-string secret fields; already-redacted placeholders stay intact. */
 const FORM_SECRET_RE =
-  /(?<![A-Za-z0-9_])(password|passphrase|client_secret|refresh_token|access_token|id_token|code_verifier|device_code|client_assertion|api_key|apikey|private_key|totp_secret|signing_secret|webhook_secret|secret|token)=(?!\*\*\*(?=[\s"'<>&#;,)}\]]|$)|[a-z_]+_\*\*\*(?=[\s"'<>&#;,)}\]]|$))([^\s"'<>&#;,)}\]]+)/gi;
+  /(?<![A-Za-z0-9_])(password|passphrase|client_secret|refresh_token|access_token|id_token|code_verifier|device_code|client_assertion|api_key|apikey|credential|private_key|totp_secret|signing_secret|webhook_secret|secret|token)=(?!\*\*\*(?=[\s"'<>&#;,)}\]]|$)|[a-z_]+_\*\*\*(?=[\s"'<>&#;,)}\]]|$))([^\s"'<>&#;,)}\]]+)/gi;
+/** Quoted JSON/logfmt assignments are common in exception messages and diagnostics. */
+const QUOTED_SECRET_ASSIGNMENT_RE = /(?<![A-Za-z0-9_])(["']?)(access_token|apikey|api[_-]?key|credential)\1(\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&]+)/gi;
 
 /** JSON-serialized JWK detection and private/symmetric member patterns. */
 const JSON_JWK_KTY_RE = /"kty"\s*:/i;
 const JSON_JWK_PRIVATE_MEMBER_RE = /("(?:priv|d|k|p|q|dp|dq|qi)"\s*:\s*")(?!\*\*\*")[^"\\]+(")/gi;
-const JSON_JWK_OTH_RE = /("oth"\s*:\s*)\[[^\]]*\]/gi;
+const JSON_JWK_OTH_RE = /((?:^|[{,]\s*)"oth"\s*:\s*)\[\s*\{[^\]]*\}\s*\]/gi;
+const JSON_RSA_PRIVATE_MEMBER_RE = /((?:^|[{,]\s*)"(?:p|q|dp|dq|qi)"\s*:\s*")(?!\*\*\*")[A-Za-z0-9_-]{20,}(")/gi;
 const JSON_PRIV_MEMBER_RE = /("priv"\s*:\s*")(?!\*\*\*")[^"\\]+(")/gi;
 const JSON_DK_KEY_MEMBER_RE = /("(?:d|k)"\s*:\s*")(?!\*\*\*")[A-Za-z0-9_-]{22,}(")/g;
 
@@ -200,6 +207,7 @@ export function redactTextDetected(value: string): RedactResult<string> {
     .replace(PEM_PRIVATE_KEY_RE, "private_key_***")
     .replace(URL_USERINFO_PASSWORD_RE, "$1:***@")
     .replace(URL_FRAGMENT_TOKEN_RE, (_match, name: string) => `#${name.toLowerCase()}=***`)
+    .replace(BI_EMBED_TICKET_RE, "#t=***")
     .replace(URL_SIGNATURE_RE, "$1***")
     .replace(AUTH_HEADER_RE, "$1***")
     .replace(SCREENRIG_AUTH_SCHEME_RE, "$1 ***")
@@ -214,15 +222,17 @@ export function redactTextDetected(value: string): RedactResult<string> {
     .replace(ISSUED_PREFIX_RE, "$1$2_***")
     .replace(SHORT_ISSUED_PREFIX_RE, "$1$2_***")
     .replace(SCREENRIG_JWT_PREFIX_RE, "jwt_***")
+    .replace(JWE_RE, "$1jwt_***")
     .replace(JWT_RE, "$1jwt_***")
+    .replace(QUOTED_SECRET_ASSIGNMENT_RE, "$1$2$1$3***")
     .replace(FORM_SECRET_RE, "$1=***");
 
   if (JSON_JWK_KTY_RE.test(out)) {
-    out = out
-      .replace(JSON_JWK_PRIVATE_MEMBER_RE, "$1***$2")
-      .replace(JSON_JWK_OTH_RE, '$1"***"');
+    out = out.replace(JSON_JWK_PRIVATE_MEMBER_RE, "$1***$2");
   }
   out = out
+    .replace(JSON_JWK_OTH_RE, '$1"***"')
+    .replace(JSON_RSA_PRIVATE_MEMBER_RE, "$1***$2")
     .replace(JSON_PRIV_MEMBER_RE, "$1***$2")
     .replace(JSON_DK_KEY_MEMBER_RE, "$1***$2");
 
@@ -279,8 +289,13 @@ function isJwkObject(value: Record<string, unknown>): boolean {
   return Object.prototype.hasOwnProperty.call(value, "kty");
 }
 
-function isJwkPrivateField(isJwk: boolean, key: string): boolean {
-  return isJwk && JWK_PRIVATE_FIELDS.has(key.toLowerCase());
+function isJwkPrivateField(isJwk: boolean, key: string, value: unknown): boolean {
+  const lower = key.toLowerCase();
+  if (isJwk && JWK_PRIVATE_FIELDS.has(lower)) return true;
+  if (typeof value === "string" && /^(?:p|q|dp|dq|qi)$/.test(lower)) {
+    return /^[A-Za-z0-9_-]{20,}$/.test(value);
+  }
+  return lower === "oth" && Array.isArray(value) && value.length > 0 && value.every((item) => !!item && typeof item === "object");
 }
 
 export function redactValueDetected(value: unknown): RedactResult<unknown> {
@@ -302,7 +317,7 @@ export function redactValueDetected(value: unknown): RedactResult<unknown> {
     const out: Record<string, unknown> = {};
     let detected = false;
     for (const [key, nested] of Object.entries(record)) {
-      if (isSensitiveKey(key) || isJwkPrivateField(isJwk, key)) {
+      if (isSensitiveKey(key) || isJwkPrivateField(isJwk, key, nested)) {
         if (hasLiveSecretMaterial(nested)) detected = true;
         out[key] = redactSensitive(nested);
         continue;
@@ -348,7 +363,7 @@ export function redactEventDetected(value: unknown): RedactResult<unknown> {
     const out: Record<string, unknown> = {};
     let detected = false;
     for (const [key, nested] of Object.entries(record)) {
-      if (isSensitiveKey(key) || isJwkPrivateField(isJwk, key)) {
+      if (isSensitiveKey(key) || isJwkPrivateField(isJwk, key, nested)) {
         if (hasLiveSecretMaterial(nested)) detected = true;
         continue;
       }
