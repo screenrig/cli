@@ -21484,6 +21484,35 @@ paths:
                 $ref: '#/components/schemas/AgentList'
         default:
           $ref: '#/components/responses/Problem'
+  /api/agents/{id}/name:
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned project dashboard origin
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 200
+    put:
+      operationId: renameDashboardAgent
+      description: >-
+        The person responsible for an active installation can rename it across its projects from the dashboard. Requires active membership of the installation in the session project. Leaves past activity intact.
+      security:
+        - dashboardSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentNameUpdate'
+      responses:
+        '204':
+          description: The installation has this name.
+        default:
+          $ref: '#/components/responses/Problem'
   /api/agents/{id}/events:
     servers:
       - url: https://screenrig.ai
@@ -35170,7 +35199,7 @@ components:
           type: string
           minLength: 1
           maxLength: 80
-          default: Agent
+          description: Defaults to the installation host and operating system when known, otherwise CLI.
         agent_type:
           type: string
           pattern: ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$
@@ -35602,12 +35631,21 @@ components:
           description: Exact-retry redelivery deadline for this credential issuance; ten minutes after first enrollment. Later exact retries return credential_issuance_expired while the permanent token remains valid.
         invitation:
           $ref: '#/components/schemas/EnrollmentInvitation'
-    AgentInput: {type: object, additionalProperties: false, properties: {name: {type: string, minLength: 1, maxLength: 80, default: "Agent"}, agent_type: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$", default: cli}, platform: {type: string, maxLength: 80}, version: {type: string, maxLength: 40}, install_source: {type: string, pattern: "^[a-z][a-z0-9-]{0,31}(/[a-z0-9][a-z0-9._-]{0,63})?$"}}}
+    AgentInput: {type: object, additionalProperties: false, properties: {name: {type: string, minLength: 1, maxLength: 80, description: "Defaults to the installation host and operating system when known, otherwise CLI."}, agent_type: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$", default: cli}, platform: {type: string, maxLength: 80}, version: {type: string, maxLength: 40}, install_source: {type: string, pattern: "^[a-z][a-z0-9-]{0,31}(/[a-z0-9][a-z0-9._-]{0,63})?$"}}}
     AgentCapability:
       type: string
       enum: [screens, content, playlists, advertising, reports, project]
       description: >-
         One agent-credential capability area. Capabilities are fixed when the credential is minted; to change them, connect a new agent and disconnect the old one. Canonical order is this enum order; capability lists never contain duplicates.
+    AgentNameUpdate:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
     Agent:
       type: object
       additionalProperties: false
@@ -35628,6 +35666,13 @@ components:
           type: string
           minLength: 1
           maxLength: 80
+        can_rename:
+          type: boolean
+          description: The dashboard session can rename this installation across its projects.
+        registered_name:
+          type: string
+          maxLength: 80
+          description: Original name when the dashboard distinguishes duplicate or generic labels.
         agent_type:
           type: string
           pattern: ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$
