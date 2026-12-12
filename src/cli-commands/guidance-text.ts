@@ -3,6 +3,18 @@ export const IFRAME_FIELDS_HELP = " An iframe primitive takes optional reload_s 
 
 export const DOCUMENT_LINK_HELP = IFRAME_FIELDS_HELP + " An iframe page whose src or fallback_src is a Google Slides, Docs or Sheets share, Publish to web or embed link, or a Microsoft 365 Embed link (File → Share → Embed in Word, Excel or PowerPoint on OneDrive or SharePoint), is stored rebuilt for the screen: Slides and PowerPoint decks loop, a Slides deck advances on the link's own delay held to the page duration (give the page the time of the whole deck), and Docs, Sheets, Word and Excel reload every 5 minutes. A file that asks viewers to sign in is refused with document_not_shared, whose detail names the sharing setting to change.";
 
+/** A complete four-slot toolbar, in the order the page lists the cards. */
+export const TOOLBAR_EXAMPLE = [
+  { id: "time", primitive: "card", card: "clock", layout: "chip", anchor: "top-right", content_fit: "fill" },
+  { id: "date", primitive: "card", card: "today", layout: "chip", anchor: "top-right", content_fit: "fill" },
+  { id: "month", primitive: "card", card: "month", layout: "corner", anchor: "top-right", content_fit: "fill" },
+];
+
+export const TOOLBAR_HELP = " To group cards in a toolbar, give them the same corner anchor. Each corner has four slots per display. A chip uses one slot and a corner card uses two." +
+  " Chips form a row from the edge inward. Corner cards stack vertically toward the center, clear of the chips, strips and bars." +
+  " The toolbar places alerts and cap-alert cards first, then the other cards, in page order within each group. If a card cannot fit, it skips that card and tries the next." +
+  " Example primitives for the top right are " + JSON.stringify(TOOLBAR_EXAMPLE) + ".";
+
 /** A container primitive that playlist validate accepts on a 1920x1080 page; the help shows it and a test validates it. */
 export const CONTAINER_EXAMPLE = {
   id: "side", primitive: "container", rect: { x: 1440, y: 0, width: 480, height: 1080 }, layer: 1,

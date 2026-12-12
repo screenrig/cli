@@ -3,6 +3,7 @@ import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
+import { TOOLBAR_EXAMPLE } from "./cli-commands/guidance-text.js";
 import { ExitCode } from "./exit-codes.js";
 import { run } from "./main.js";
 import { processRuntime } from "./runtime.js";
@@ -203,6 +204,15 @@ test("a wide card validates without an anchor and shares the page's one full, ce
     const issues = playlistIssues(withCards(wide("w"), wide("o", { layout: other })));
     assert.ok(issues.some((issue) => issue.path === "/pages/0/primitives/1/layout" && issue.message.includes("one full, center or wide card")), other);
   }
+});
+test("a shared anchor accepts a toolbar and overflow candidates while retaining anchor and id checks", () => {
+  const page = playlist().pages[0]!;
+  const validate = (...extra: object[]) => playlistIssues({ name: "Toolbar", pages: [{ ...page, primitives: [...TOOLBAR_EXAMPLE, ...extra] }] });
+  assert.deepEqual(validate(), []);
+  const more = { ...TOOLBAR_EXAMPLE[0], id: "warning", card: "alerts" };
+  assert.deepEqual(validate(more, { ...more, id: "next", card: "cap-alert", layout: "corner" }), []);
+  assert.deepEqual(validate({ ...more, anchor: "top" }).map(issue => issue.path), ["/pages/0/primitives/3/anchor"]);
+  assert.deepEqual(validate({ ...more, id: "time" }).map(issue => issue.path), ["/pages/0/primitives/3/id"]);
 });
 test("a header or footer card validates without an anchor, one per edge, beside a wide card and corner cards", () => {
   const bar = (id: string, layout: string, extra: Record<string, unknown> = {}) => ({ id, primitive: "card", card: "clock", major: 1, params: {}, layout, content_fit: "fill", ...extra });

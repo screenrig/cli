@@ -42,7 +42,7 @@ export const GUIDANCE_EXAMPLES: Record<string, string[]> = {
     "bi view delete": ["biv_VIEW", "biv_VIEW --expect-rev 3"],
     "cards list": ["", "--tag weather", "--category ops"],
     "cards show": ["menu"],
-    "card preview": ["text --params params.json --output card.png", "crd_CARD --output card.png --now 2026-10-20T12:00:00Z --timezone America/Vancouver"],
+    "card preview": ["text --params params.json --output card.png", "clock --layout chip --anchor top-right --output clock.png", "crd_CARD --output card.png --now 2026-10-20T12:00:00Z --timezone America/Vancouver"],
     "card create": ["--type menu --file params.json --context \"Lunch menu for the cafe screens; refreshed each morning from the kitchen sheet.\""],
     "card list": [""],
     "card show": ["crd_CARD"],
