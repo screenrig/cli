@@ -122,6 +122,9 @@ function playlistDocumentIssues(value: unknown): Array<{ path: string; message: 
     return issue ? [{ path: `/pages/${index}/visibility/screens${issue.path.map((key) => `/${key}`).join("")}`, message: issue.message }] : [];
   });
   const semantic = validatePlaylistWriteSemantics(value).filter((issue) => {
+    // Remove this exception when the pinned validator supports shared corner anchors.
+    // Toolbar capacity decides which cards appear on each display, never whether the page is valid.
+    if (issue.message === "a page holds one corner or chip card per corner" && /^\/pages\/\d+\/primitives\/\d+\/anchor$/.test(issue.path)) return false;
     const page = /^\/pages\/(\d+)\/visibility$/.exec(issue.path);
     return !(page && screens[Number(page[1])] !== undefined && issue.message === "an always-visible page must omit visibility");
   });
