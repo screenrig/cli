@@ -201,7 +201,7 @@ test("screen wall help states the contract and carries examples", () => {
   assert.equal(set.examples[0], `screenrig screen wall set scr_SCREEN --outputs HDMI-A-1 --rotation 90`);
   assert.ok(set.options.some((option) => option.name === "--columns" && !option.required));
   const text = set.notes.join("\n");
-  for (const phrase of [/observation\.surfaces/, /two to twelve/, /left to right then top to bottom/, /rows of --columns displays/, /fill a rectangle of the wall/, /90 and 270 are portrait/, /wlr-randr/, /Windows Player/, /wall_unsupported/, /rotates a single screen/, /display\.rotate/, /in every plan/, /1080x1920/, /20 seconds/, /playlist init --screen-id/]) assert.match(text, phrase);
+  for (const phrase of [/observation\.surfaces/, /two to twelve/, /left to right then top to bottom/, /rows of --columns displays/, /fill a rectangle of the wall/, /90 and 270 are portrait/, /wlr-randr/, /Windows Player/, /wall_unsupported/, /rotates a single screen/, /display\.rotate/, /2 or 3 displays needs the Plus plan/, /4 to 12 displays needs Enterprise with the Venue pack/, /Single-screen rotation is in every plan/, /1080x1920/, /20 seconds/, /playlist init --screen-id/]) assert.match(text, phrase);
   assert.deepEqual(commandHelp(["screen", "wall", "clear"], true).examples, [`screenrig screen wall clear scr_SCREEN`, `screenrig screen wall clear scr_SCREEN --expect-rev 5`]);
 });
 
