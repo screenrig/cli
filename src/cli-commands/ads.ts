@@ -24,14 +24,15 @@ export function registerAdsCommands(root: Command, bind: CommandActionBinder): v
   const network = ads.command("network").description("Inspect or configure this project's own seller network");
   network.command("show").description("Inspect this seller project's network")
     .action(bind(handleAdsNetworkShow));
-  network.command("create").description("Create this seller project's network")
+  const networkCreate = network.command("create").description("Create this seller project's network")
     .requiredOption("--name <NAME>", "Network display name")
     .action(bind(handleAdsNetworkCreate));
+  addCommandNotes(networkCreate, "Creating a seller ad network needs the Plus plan (feature_not_in_plan, exit 8).");
   const rate = network.command("rate").description("Set the network default rate per 15 seconds")
     .requiredOption("--rate-mcr-per-15s <MCR>", "Rate per 15 seconds of completed playback, a positive integer in mcr (10,000,000 mcr is $1)", positiveInteger("rate-mcr-per-15s"))
     .requiredOption("--expect-rev <REVISION>", "Current network revision (required)", revision)
     .action(bind(handleAdsNetworkRate));
-  addCommandNotes(rate, "Changing the effective rate for accepted inventory pauses every affected campaign with price_change_pending. Each buyer must accept a fresh quote before delivery resumes; a payment, schedule tick, or ordinary resume cannot supply that consent.");
+  addCommandNotes(rate, "Changing the effective rate for accepted inventory pauses every affected campaign with price_change_pending. Each buyer must accept a fresh quote before delivery resumes; a payment, schedule tick, or ordinary resume cannot supply that consent. Setting the network rate needs the Plus plan (feature_not_in_plan, exit 8).");
 
   const inventory = ads.command("inventory").description("Opt this project's screens in or out of advertising and describe them");
   inventory.command("list").description("List this seller project's advertising inventory")
@@ -58,7 +59,7 @@ export function registerAdsCommands(root: Command, bind: CommandActionBinder): v
     "--audience-tags", "--placement", "--public-description", "--rate-mcr-per-15s", "--clear-rate",
     "--impressions-per-hour", "--clear-impressions-per-hour",
   ]);
-  addCommandNotes(inventoryUpdate, "The stored row is read first, then written as a whole record: flags you omit keep the current opt-in flag, price override, impressions estimate, and public metadata, and the row's current revision is sent as the precondition. When no row exists yet the supplied fields create it (a new row requires --enabled or --disabled) and --expect-rev has nothing to check. --impressions-per-hour sets the screen's estimate of impressions per hour; reports count each completed play as that estimate times the seconds played over 3600 in estimated_impressions, and --clear-impressions-per-hour removes the estimate.");
+  addCommandNotes(inventoryUpdate, "The stored row is read first, then written as a whole record: flags you omit keep the current opt-in flag, price override, impressions estimate, and public metadata, and the row's current revision is sent as the precondition. When no row exists yet the supplied fields create it (a new row requires --enabled or --disabled) and --expect-rev has nothing to check. --impressions-per-hour sets the screen's estimate of impressions per hour; reports count each completed play as that estimate times the seconds played over 3600 in estimated_impressions, and --clear-impressions-per-hour removes the estimate. Opting screens into ads or changing seller inventory needs the Plus plan (feature_not_in_plan, exit 8); opting a screen out (--disabled) stays open after a downgrade.");
 
   const slots = ads.command("slots").description("Manage the reusable ad slots this seller offers");
   slots.command("list").description("List this seller project's slot definitions")
@@ -100,7 +101,7 @@ export function registerAdsCommands(root: Command, bind: CommandActionBinder): v
     .option("--slot-id <IDS>", "Comma-separated allowed slot identifiers (empty means no slot)")
     .requiredOption("--expect-rev <REVISION>", "Current membership revision (required)", revision)
     .action(bind(handleAdsMembershipsUpdate));
-  addCommandNotes(memberships.commands.find((command) => command.name() === "update")!, "The stored membership is read first: an omitted --policy keeps the current review policy, and an omitted scope list keeps the buyer's stored screen and slot access instead of clearing it.");
+  addCommandNotes(memberships.commands.find((command) => command.name() === "update")!, "The stored membership is read first: an omitted --policy keeps the current review policy, and an omitted scope list keeps the buyer's stored screen and slot access instead of clearing it. Updating buyer memberships needs the Plus plan (feature_not_in_plan, exit 8); revoking stays open after a downgrade.");
   memberships.command("revoke").description("Revoke a membership")
     .argument("<membership-id>", "Membership identifier")
     .action(bind(handleAdsMembershipsRevoke));
@@ -229,6 +230,7 @@ export function registerAdsCommands(root: Command, bind: CommandActionBinder): v
   for (const command of [reviewApprove, reviewReject, reviewRequestChanges]) {
     addCommandNotes(command, "Approval covers the exact submitted version only. It does not choose the buyer's budget or grant access to its media library; editing the pixels requires a new version and a new decision.");
   }
+  addCommandNotes(reviewApprove, "Approving buyer creatives needs the Plus plan (feature_not_in_plan, exit 8).");
   addCommandNotes(reviewRequestChanges, "The review becomes changes_requested with the note in reason. The buyer reads it on the creative (ads creatives show), and the campaign's next submission to this network opens a new review that links previous_review_id. Deciding needs Manage, and a person deciding in the dashboard needs to be an approver.");
 
   const reports = ads.command("reports").description("Read delivery and spend for this project");

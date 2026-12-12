@@ -122,7 +122,7 @@ export interface ProjectBillingUsage {
 export interface ProjectPlanFeature {
   enabled: boolean;
   id:
-    | "video_walls" | "alert_routing" | "reports" | "media_sync" | "uploaders" | "api_keys" | "campaigns" | "weighted_rotation" | "takeover" | "play_totals"
+    | "video_walls" | "alert_routing" | "reports" | "media_sync" | "uploaders" | "api_keys" | "campaigns" | "weighted_rotation" | "takeover" | "play_totals" | "health_history" | "ad_network"
     | "bi_dashboards" | "connectors" | "screen_scope" | "data_conditions" | "alert_paging" | "live_view" | "approvals" | "cap_alerts" | "log_exports"
     | "direct_campaigns" | "library" | "playlist_templates" | "sso" | "audit_log" | "schedule_import" | "schedule_calendar" | "playlist_revisions" | "keyed_data" | "screen_map"
     | "protected_folders" | "scim" | "change_control" | "momentus" | "large_walls"
