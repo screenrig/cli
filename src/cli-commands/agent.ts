@@ -9,7 +9,7 @@ export function registerAgentCommands(root: Command, bind: CommandActionBinder):
   const login = root.command("login").description("Sign this installation in with a person's approval in the dashboard")
     .option("--project <ID>", "Suggest the project the person approves")
     .addOption(new Option("--access <LEVEL>", "Ask for Read only, Propose or Manage access (default manage)").choices([...ACCESS_LEVELS]))
-    .option("--name <NAME>", "Set this agent installation name")
+    .option("--name <NAME>", "Name the new installation instead of using the client and short hostname (set SCREENRIG_NO_HOSTNAME=1 to omit the hostname)")
     .option("--no-wait", "Print the sign-in URL and code with a resume handle, and return")
     .option("--resume <ID>", "Continue a pending sign-in by the login_ handle --no-wait printed")
     .option("--client-id <ID>", "Sign this config in as a service client (scl_...) instead of an agent")
@@ -33,7 +33,7 @@ export function registerAgentCommands(root: Command, bind: CommandActionBinder):
     .addOption(dataRegionOption())
     .addOption(new Option("--intent <INTENT>", "Choose the project's purpose: signage (default) or advertising").choices(["signage", "advertising"]))
     .option("--setup-code <CODE>", "Link the new project to the website visit that showed this setup code, such as K7QX-2MPD")
-    .option("--name <NAME>", "Set this agent installation name")
+    .option("--name <NAME>", "Name the new installation instead of using the client and short hostname (set SCREENRIG_NO_HOSTNAME=1 to omit the hostname)")
     .option("--force", "Discard a pending enrollment before enrolling")
     .action(bind(handleAgentEnroll));
   // Mutually exclusive credential sources. A new enrollment must supply exactly

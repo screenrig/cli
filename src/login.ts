@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { preserveLogSocket, readConfigFile, withConfigLock, writeConfigAtomic, type PendingLogin, type ScreenRigConfig } from "./config.js";
+import { installationName } from "./installation-name.js";
 import { ExitCode } from "./exit-codes.js";
 import { accessClaims, OAUTH_CLIENT_ID, SCOPE_IDENTITY, type AccessLevel, type TokenSet } from "./oauth.js";
 import { placeAccessToken, type OAuthSession, type SessionRuntime } from "./oauth-session.js";
@@ -122,10 +123,11 @@ export class DeviceLogin {
   private async start(request: LoginRequest): Promise<PendingLogin> {
     // An installation that already holds identity access extends its grant; anything else starts a new installation.
     const bearer = await this.session.identityToken();
+    const name = request.name ?? (bearer ? undefined : installationName(this.runtime.fs.settings, request.installSource));
     const started = await this.session.oauth.startDevice({
       access: request.access,
       ...(request.project ? { projectId: request.project } : {}),
-      ...(request.name ? { name: request.name } : {}),
+      ...(name ? { name } : {}),
       ...(request.platform ? { platform: request.platform } : {}),
       ...(request.version ? { version: request.version } : {}),
       ...(request.installSource ? { installSource: request.installSource } : {}),

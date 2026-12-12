@@ -8,6 +8,14 @@ import { isResourceID } from "./generated/resource-ids.js";
     import { configError } from "./problems.js";
     import type { HostSettings } from "./host-settings.js";
 
+    /** Captured at first enrollment so a retry survives a change of machine or plugin. */
+    export interface EnrollmentInstallation {
+      name?: string;
+      install_source?: string;
+      platform: string;
+      version: string;
+    }
+
     export interface ScreenRigConfig {
       api_url: string;
       token?: string;
@@ -37,6 +45,7 @@ import { isResourceID } from "./generated/resource-ids.js";
       enrollment?: {
         client_id: string;
         idempotency_key: string;
+        installation?: EnrollmentInstallation;
         /** Exact trimmed contact address retained only until enrollment verifies. */
         email?: string;
         /**

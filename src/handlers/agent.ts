@@ -15,6 +15,7 @@ import { successEnvelope } from "../envelope.js";
 import { ExitCode } from "../exit-codes.js";
 import { CliError, configError, screenScopeText, usageError } from "../problems.js";
 import type { CliRuntime } from "../runtime.js";
+import { installationName } from "../installation-name.js";
 import { installSource } from "../install-source.js";
 import { serviceLogin, serviceLogout } from "../service-login.js";
 import { redactText } from "../redact.js";
@@ -696,7 +697,13 @@ export async function enrollForCommand(
     const organization = organizationFlag !== undefined ? validateDisplayName(organizationFlag, "Organization name") : resolved.enrollment?.organization;
     if (!resolved.token && !resolved.enrollment && !organization) throw usageError("agent enroll requires --organization NAME.");
     const dataRegion = flagString(args.flags, "data-region") as DataRegion | undefined;
+    const source = installSource(runtime.settings);
     return await ensureCredential({
+      enrollmentName: options.name,
+      newInstallation: () => ({
+        name: options.name ?? installationName(runtime.settings, source),
+        install_source: source, platform: agentPlatform(), version: CLI_VERSION,
+      }),
       resolved,
       ...(email !== undefined ? { enrollmentEmail: email } : {}),
       ...(claim !== undefined ? { enrollmentAgentIdClaim: claim } : {}),
@@ -711,7 +718,10 @@ export async function enrollForCommand(
       },
       enroll: async (state) => {
         const client = clientFor(runtime, args, resolved.apiUrl);
-        const source = installSource(runtime.settings);
+        // Older pending enrollments did not save installation details. Keep their original naming behavior.
+        const installation = state.installation ?? {
+          name: options.name, install_source: source, platform: agentPlatform(), version: CLI_VERSION,
+        };
         const request: CLIEnrollmentRequest = {
           client_id: state.clientId,
           credential_format: state.credentialFormat,
@@ -722,9 +732,9 @@ export async function enrollForCommand(
           ...(state.dataRegion !== undefined ? { data_region: state.dataRegion } : {}),
           ...(state.intent ? { intent: state.intent } : {}),
           ...(state.setupCode !== undefined ? { setup_code: state.setupCode } : {}),
-          ...(options.name ? { name: options.name } : {}),
-          ...(options.explicit ? { agent_type: "cli", platform: agentPlatform(), version: CLI_VERSION } : {}),
-          ...(source ? { install_source: source } : {}),
+          ...(installation.name ? { name: installation.name } : {}),
+          ...(options.explicit ? { agent_type: "cli", platform: installation.platform, version: installation.version } : {}),
+          ...(installation.install_source ? { install_source: installation.install_source } : {}),
         };
         let response;
         try {

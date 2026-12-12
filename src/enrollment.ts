@@ -5,6 +5,7 @@ import {
   withConfigLock,
   writeConfigAtomic,
   type ConfigFs,
+  type EnrollmentInstallation,
   type ResolvedConfig,
   type ScreenRigConfig,
 } from "./config.js";
@@ -30,6 +31,7 @@ export interface EnrollmentCredential {
 export interface EnrollmentState {
   clientId: string;
   idempotencyKey: string;
+  installation?: EnrollmentInstallation;
   /** Exactly one of `email` or `agentidClaim` is set. */
   email?: string;
   /** AgentID claim code redeemed in place of a contact email. */
@@ -79,6 +81,8 @@ export async function ensureCredential(options: {
    * for the same reason as a changed intent.
    */
   enrollmentSetupCode?: string;
+  enrollmentName?: string;
+  newInstallation?: () => EnrollmentInstallation;
   generateClientId?: () => string;
   generateIdempotencyKey?: () => string;
 }): Promise<ResolvedConfig> {
@@ -124,6 +128,9 @@ export async function ensureCredential(options: {
       if (existingEnrollment?.agentid_claim && options.enrollmentEmail) {
         throw configError("Pending enrollment redeems an AgentID claim, not a contact email. Resume it without --email, or discard it with agent enroll --force.");
       }
+      if (existingEnrollment?.installation && options.enrollmentName && options.enrollmentName !== existingEnrollment.installation.name) {
+        throw configError("Pending enrollment has a different name. Resume without --name or start over with --force.");
+      }
       if (existingEnrollment?.intent && options.enrollmentIntent && existingEnrollment.intent !== options.enrollmentIntent) {
         throw configError("Pending enrollment is bound to a different purpose. Resume it without changing --intent, or discard it with agent enroll --force.");
       }
@@ -152,6 +159,7 @@ export async function ensureCredential(options: {
       // Only the oauth format is issued: a pending enrollment that did not ask for it starts again under a new key.
       const enrollment = {
         ...(existingEnrollment?.credential_format === "oauth" ? existingEnrollment : {
+          ...(options.newInstallation ? { installation: options.newInstallation() } : {}),
           client_id: (options.generateClientId ?? (() => randomPrefixedId("cli", 32)))(),
           idempotency_key: (options.generateIdempotencyKey ?? newIdempotencyKey)(),
         }),
@@ -181,6 +189,7 @@ export async function ensureCredential(options: {
         credential = await options.enroll({
         clientId: enrollment.client_id,
         idempotencyKey: enrollment.idempotency_key,
+        ...(enrollment.installation ? { installation: enrollment.installation } : {}),
         ...(enrollment.email !== undefined ? { email: enrollment.email } : {}),
         ...(enrollment.agentid_claim !== undefined ? { agentidClaim: enrollment.agentid_claim } : {}),
         ...(enrollment.project_name !== undefined ? { projectName: enrollment.project_name } : {}),

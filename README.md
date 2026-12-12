@@ -159,6 +159,11 @@ against the origin it was issued for, so keep one profile per environment.
 - `screenrig login` signs in with a person's approval (a dashboard URL and code);
   `screenrig logout` revokes the session. `agent status` shows the granted
   access and capabilities.
+- On a new installation, `login` and `agent enroll` use the client and short
+  hostname as the display name, for example `Codex · studio`. People with
+  access to the project can see it. Supply `--name "Office displays"` to choose
+  a name or set `SCREENRIG_NO_HOSTNAME=1` before starting to omit the hostname.
+  A resumed enrollment keeps its original name.
 - CI uses a service client: `screenrig --config PATH login --client-id scl_...
   --client-key-file KEY.pem` (or `--client-secret-file FILE`) saves it in that
   config, and every command with that config signs in as the client, reading

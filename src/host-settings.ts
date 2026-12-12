@@ -19,6 +19,9 @@ export interface HostSettings {
   SCREENRIG_CWEBP?: string;
   SCREENRIG_VERSION?: string;
   SCREENRIG_INSTALL_SOURCE?: string;
+  SCREENRIG_NO_HOSTNAME?: string;
+  CODESPACES?: string;
+  CLOUD_SHELL?: string;
   SCREENRIG_SDK_RUNTIME?: string;
 }
 
@@ -39,6 +42,9 @@ export function processSettings(): HostSettings {
     SCREENRIG_CWEBP: process.env.SCREENRIG_CWEBP,
     SCREENRIG_VERSION: process.env.SCREENRIG_VERSION,
     SCREENRIG_INSTALL_SOURCE: process.env.SCREENRIG_INSTALL_SOURCE,
+    SCREENRIG_NO_HOSTNAME: process.env.SCREENRIG_NO_HOSTNAME,
+    CODESPACES: process.env.CODESPACES,
+    CLOUD_SHELL: process.env.CLOUD_SHELL,
     SCREENRIG_SDK_RUNTIME: process.env.SCREENRIG_SDK_RUNTIME,
   };
   for (const name of Object.keys(settings) as (keyof HostSettings)[]) if (settings[name] === undefined) delete settings[name];

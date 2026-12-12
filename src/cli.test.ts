@@ -8,6 +8,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { EVENT_STREAM_BACKOFF_CAP_MS, EVENT_STREAM_BACKOFF_MS } from "./commands.js";
 import { formatEventLine } from "./handlers/events.js";
+import { installationName } from "./installation-name.js";
 import { CLI_VERSION } from "./version.js";
 import { run } from "./main.js";
 import { type CliRuntime } from "./runtime.js";
@@ -177,7 +178,8 @@ test("pairing requires explicit enrollment and then preserves the original pairi
   ]);
   assert.ok(transport.calls[0]?.headers?.["idempotency-key"]);
   assert.ok(transport.calls[0]?.headers?.["x-request-id"]);
-  const enrollBody = transport.calls[0]?.body as { client_id?: string; email?: string };
+  const { name, ...enrollBody } = transport.calls[0]?.body as { name?: string; client_id?: string; email?: string };
+  assert.equal(name, installationName({}, undefined));
   assert.match(enrollBody.client_id ?? "", /^cli_[A-Za-z0-9_-]{43}$/);
   assert.equal(enrollBody.email, "Owner@example.com");
   assert.deepEqual(Object.keys(enrollBody).sort(), ["agent_type", "client_id", "credential_format", "email", "organization", "platform", "version"]);
@@ -241,7 +243,7 @@ test("agent enroll preserves a generic invalid_request with no invented next", a
 
 test("enrollment sends no beta_key: the flag is gone and SCREENRIG_BETA_KEY is not read", async () => {
   const configDir = await testTemp("enroll-no-beta-");
-  const fsLike = { mkdir, open, rename, rm, chmod, stat, homedir: () => configDir, settings: { XDG_CONFIG_HOME: configDir, SCREENRIG_BETA_KEY: "ignored" } };
+  const fsLike = { mkdir, open, rename, rm, chmod, stat, homedir: () => configDir, settings: { XDG_CONFIG_HOME: configDir, SCREENRIG_BETA_KEY: "ignored", SCREENRIG_NO_HOSTNAME: "1" } };
   const transport = memoryBackend();
   try {
     const { code, stdout } = await withRuntime(
@@ -269,7 +271,7 @@ test("agent enroll --agentid-claim sends the claim instead of an email and store
   const result = await withRuntime(
     ["--json", "agent", "enroll", "--agentid-claim", claim, "--organization", "Example organization"],
     transport,
-    { fs: fsLike },
+    { fs: fsLike, settings: { ...fsLike.settings, CODESPACES: "true" } },
   );
   assert.equal(result.code, 0, result.stdout);
   const enroll = transport.calls.find((call) => call.path === "/api/enrollments");
@@ -277,6 +279,7 @@ test("agent enroll --agentid-claim sends the claim instead of an email and store
     client_id: (enroll?.body as { client_id: string }).client_id,
     credential_format: "oauth",
     agentid_claim: claim,
+    name: "CLI · Cloud",
     organization: "Example organization",
     agent_type: "cli",
     platform: `${process.platform}/${process.arch}`,
@@ -408,7 +411,7 @@ test("agent enroll --setup-code sends upper-case XXXX-XXXX with an email or an A
     const transport = memoryBackend();
     const flag = "email" in credential ? ["--email", credential.email] : ["--agentid-claim", credential.agentid_claim];
     const result = await withRuntime(
-      ["--json", "agent", "enroll", ...flag, "--organization", "Example organization", "--setup-code", spelling],
+      ["--json", "agent", "enroll", ...flag, "--organization", "Example organization", "--setup-code", spelling, "--name", "Lobby"],
       transport,
     );
     assert.equal(result.code, 0, `${spelling}: ${result.stdout}`);
@@ -417,6 +420,7 @@ test("agent enroll --setup-code sends upper-case XXXX-XXXX with an email or an A
       client_id: (enroll?.body as { client_id: string }).client_id,
       credential_format: "oauth",
       ...credential,
+      name: "Lobby",
       organization: "Example organization",
       setup_code: "K7QX-2MPD",
       agent_type: "cli",
@@ -478,6 +482,29 @@ function backendLosingFirstEnrollment(): FakeTransport {
 }
 
 const ENROLL_BY_EMAIL = ["--json", "agent", "enroll", "--email", "owner@example.com", "--organization", "Example organization"];
+
+test("an interrupted enrollment keeps its original installation after a change of client", async () => {
+  const configDir = await testTemp("enroll-installation-");
+  const fs: ConfigFs = { mkdir, open, rename, rm, chmod, stat, homedir: () => configDir,
+    settings: { XDG_CONFIG_HOME: configDir, SCREENRIG_INSTALL_SOURCE: "codex/screenrig", CODESPACES: "true" } };
+  const transport = backendLosingFirstEnrollment();
+  try {
+    const failed = await withRuntime(ENROLL_BY_EMAIL, transport, { fs });
+    assert.equal(failed.code, ExitCode.Network, failed.stdout);
+    fs.settings = { XDG_CONFIG_HOME: configDir, SCREENRIG_INSTALL_SOURCE: "claude/screenrig" };
+    const changed = await withRuntime(["agent", "enroll", "--name", "Different"], transport, { fs });
+    assert.equal(changed.code, ExitCode.Config, changed.stdout);
+    const resumed = await withRuntime(["agent", "enroll"], transport, { fs });
+    assert.equal(resumed.code, ExitCode.Success, resumed.stdout);
+    const sent = transport.calls.filter((call) => call.path === "/api/enrollments");
+    assert.equal(sent.length, 2);
+    assert.equal((sent[0]?.body as { name: string }).name, "Codex · Cloud");
+    assert.equal(sent[1]?.headers?.["idempotency-key"], sent[0]?.headers?.["idempotency-key"]);
+    assert.deepEqual(sent[1]?.body, sent[0]?.body);
+  } finally {
+    await rm(configDir, { recursive: true, force: true });
+  }
+});
 
 test("an interrupted enrollment replays the same setup code under the same idempotency key", async () => {
   // The bare resume, the first command without the flag, and the flag in either spelling all send the first request again.

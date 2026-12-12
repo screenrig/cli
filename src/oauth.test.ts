@@ -823,6 +823,7 @@ test("login --access propose asks for access:propose and reports the level the p
   const transport = withDiscovery(new FakeTransport())
     .on("POST", "/oauth/device_authorization", (req) => {
       assert.equal(form(req).get("scope"), "access:propose");
+      assert.equal(form(req).get("name"), "Office displays");
       return json(200, { device_code: "D".repeat(43), user_code: "BCDF-GHJK", verification_uri: "https://screenrig.ai/dashboard/connect",
         verification_uri_complete: "https://screenrig.ai/dashboard/connect?code=BCDF-GHJK", expires_in: 600, interval: 5 });
     })
@@ -832,7 +833,7 @@ test("login --access propose asks for access:propose and reports the level the p
   try {
     const refused = await h.cli(["--json", "login", "--access", "contribute"], transport);
     assert.equal(refused.code, ExitCode.Usage, refused.stdout);
-    const result = await h.cli(["--json", "login", "--access", "propose"], transport);
+    const result = await h.cli(["--json", "login", "--access", "propose", "--name", "Office displays"], transport);
     assert.equal(result.code, 0, result.stdout);
     const data = (JSON.parse(result.stdout) as { data: { status: string; access: string; effective_access: string; access_limited_by?: string } }).data;
     assert.equal(data.status, "signed_in");
@@ -856,6 +857,7 @@ test("login from a signed-in installation extends its grant and selects the appr
       assert.equal(req.headers?.authorization, `Bearer ${live}`);
       assert.equal(form(req).get("scope"), "access:read");
       assert.equal(form(req).get("project_id"), OTHER_PROJECT);
+      assert.equal(form(req).has("name"), false);
       return json(200, { device_code: "E".repeat(43), user_code: "BCDF-GHJK", verification_uri: "https://screenrig.ai/dashboard/connect",
         verification_uri_complete: "https://screenrig.ai/dashboard/connect?code=BCDF-GHJK", expires_in: 600, interval: 5 });
     })
@@ -1120,10 +1122,12 @@ test("login and agent enroll send the plugin helper's install source", async () 
   const source = "claude/claude-plugins-official";
   const signIn = await harness({ api_url: API });
   signIn.fs.settings.SCREENRIG_INSTALL_SOURCE = source;
+  signIn.fs.settings.CODESPACES = "true";
   const sent: Array<string | null> = [];
   const devices = withDiscovery(new FakeTransport())
     .on("POST", "/oauth/device_authorization", (req) => {
       sent.push(form(req).get("install_source"));
+      assert.equal(form(req).get("name"), "Claude Code · Cloud");
       return json(200, { device_code: "E".repeat(43), user_code: "BCDF-GHJK", verification_uri: "https://screenrig.ai/dashboard/connect",
         verification_uri_complete: "https://screenrig.ai/dashboard/connect?code=BCDF-GHJK", expires_in: 600, interval: 5 });
     })
@@ -1137,11 +1141,13 @@ test("login and agent enroll send the plugin helper's install source", async () 
 
   const enroll = await harness();
   enroll.fs.settings.SCREENRIG_INSTALL_SOURCE = source;
+  enroll.fs.settings.CODESPACES = "true";
   const pair = { access: access({ project: OTHER_PROJECT, sid: "grt_BBBB" }), refresh: "opaque-install-source" };
   const bodies: unknown[] = [];
   const enrollments = new FakeTransport()
     .on("POST", "/api/enrollments", (req) => {
       bodies.push((req.body as { install_source?: string }).install_source);
+      assert.equal((req.body as { name: string }).name, "Claude Code · Cloud");
       return enrollmentBody(pair);
     })
     .on("GET", "/api/project", () => ({ ...projectBody(OTHER_PROJECT), headers: { "content-type": "application/json", "cache-control": "private, no-store" } }))
