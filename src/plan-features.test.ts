@@ -80,6 +80,7 @@ const CAPABILITIES = {
       { id: "direct_campaigns", enabled: false, required_plan: "premium" },
       { id: "sso", enabled: false, required_plan: "premium" },
       { id: "audit_log", enabled: false, required_plan: "premium" },
+      { id: "tags", enabled: false, required_plan: "premium" },
       { id: "scim", enabled: false, required_plan: "enterprise" },
       { id: "change_control", enabled: false, required_plan: "enterprise", pack: "enterprise_governance" },
     ],
@@ -207,7 +208,7 @@ test("project capabilities shows the featuresets and which plan features are on 
   assert.match(result.stdout, /^plan_id: standard$/m);
   assert.match(result.stdout, /^featuresets: founding$/m);
   assert.match(result.stdout, /^plan_features_on: video_walls, reports, campaigns$/m);
-  assert.match(result.stdout, /^plan_features_off: direct_campaigns \(premium\), sso \(premium\), audit_log \(premium\), scim \(enterprise\), change_control \(enterprise, enterprise_governance\)$/m);
+  assert.match(result.stdout, /^plan_features_off: direct_campaigns \(premium\), sso \(premium\), audit_log \(premium\), tags \(premium\), scim \(enterprise\), change_control \(enterprise, enterprise_governance\)$/m);
   assert.match(result.stdout, /^limits: screens=none members=25 video_bytes=1000000000 event_retention_days=7$/m);
 });
 

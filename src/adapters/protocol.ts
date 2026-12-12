@@ -124,7 +124,7 @@ export interface ProjectPlanFeature {
   id:
     | "video_walls" | "alert_routing" | "reports" | "media_sync" | "uploaders" | "api_keys" | "campaigns" | "weighted_rotation" | "takeover" | "play_totals" | "health_history" | "ad_network"
     | "bi_dashboards" | "connectors" | "screen_scope" | "data_conditions" | "alert_paging" | "live_view" | "approvals" | "cap_alerts" | "log_exports"
-    | "direct_campaigns" | "library" | "playlist_templates" | "sso" | "audit_log" | "schedule_import" | "schedule_calendar" | "playlist_revisions" | "keyed_data" | "screen_map"
+    | "direct_campaigns" | "library" | "playlist_templates" | "sso" | "audit_log" | "schedule_import" | "schedule_calendar" | "playlist_revisions" | "keyed_data" | "screen_map" | "tags"
     | "protected_folders" | "scim" | "change_control" | "momentus" | "large_walls"
     | "agent_controls" | "security_controls" | "data_export" | "player_releases";
   /** The lowest sold plan that includes the feature. */
