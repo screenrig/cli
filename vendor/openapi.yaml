@@ -9545,7 +9545,7 @@ paths:
     post:
       x-screenrig-access: write
       operationId: createAdvertisingNetwork
-      description: Creates the calling seller's one network if absent. Requires screens=true. Idempotent; repeating returns the same network.
+      description: Creates the calling seller's one network if absent. Part of seller ad networks (ad_network, the Plus plan; feature_not_in_plan, 402, otherwise). Requires screens=true. Idempotent; repeating returns the same network.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -9579,7 +9579,7 @@ paths:
     post:
       x-screenrig-access: write
       operationId: setAdvertisingDefaultRate
-      description: Sets the seller's project default rate per 15 seconds of completed playback. A change that alters an accepted campaign's effective rate pauses that whole campaign with price_change_pending; a masked or no-op change does not. If-Match carries the network revision.
+      description: Sets the seller's project default rate per 15 seconds of completed playback. Part of seller ad networks (ad_network, the Plus plan; feature_not_in_plan, 402, otherwise). A change that alters an accepted campaign's effective rate pauses that whole campaign with price_change_pending; a masked or no-op change does not. If-Match carries the network revision.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -9637,7 +9637,7 @@ paths:
     put:
       x-screenrig-access: write
       operationId: putAdvertisingInventory
-      description: Upserts one owned screen's inventory. Verifies screen ownership. A rate override of null restores inheritance, not zero. A change that alters an accepted campaign's effective rate pauses that campaign. A screen in a protected screen folder is protected_target (409).
+      description: Upserts one owned screen's inventory. Opting a screen into ads (ads_enabled=true) is part of seller ad networks (ad_network, the Plus plan; feature_not_in_plan, 402, otherwise); opting out (ads_enabled=false) stays open on every plan. Verifies screen ownership. A rate override of null restores inheritance, not zero. A change that alters an accepted campaign's effective rate pauses that campaign. A screen in a protected screen folder is protected_target (409).
       security:
         - projectBearer: []
       parameters:
@@ -9735,7 +9735,7 @@ paths:
     post:
       x-screenrig-access: write
       operationId: createAdvertisingSlot
-      description: Creates a reusable seller slot. Images are 5-30 seconds and videos at most the platform ceiling of 120 seconds. Ads are always muted.
+      description: Creates a reusable seller slot. Part of seller ad networks (ad_network, the Plus plan; feature_not_in_plan, 402, otherwise). Images are 5-30 seconds and videos at most the platform ceiling of 120 seconds. Ads are always muted.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -9764,7 +9764,7 @@ paths:
       x-screenrig-access: write
       operationId: updateAdvertisingSlot
       description: >-
-        Updates one seller slot. If-Match carries the slot revision. A rate override change re-runs the pricing fence. An optional Idempotency-Key replays the original committed result for 24 hours with the same slot, body and If-Match, even after later edits. Changed reuse returns idempotency_mismatch. A new stale write returns revision_conflict.
+        Updates one seller slot. Updating an enabled slot (enabled=true) is part of seller ad networks (ad_network, the Plus plan; feature_not_in_plan, 402, otherwise); disabling a slot (enabled=false) stays open on every plan. If-Match carries the slot revision. A rate override change re-runs the pricing fence. An optional Idempotency-Key replays the original committed result for 24 hours with the same slot, body and If-Match, even after later edits. Changed reuse returns idempotency_mismatch. A new stale write returns revision_conflict.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -9829,7 +9829,7 @@ paths:
     post:
       x-screenrig-access: write
       operationId: updateAdvertisingMembership
-      description: Explicit seller policy/scope edit. An active membership is changed here, never by sending a second invitation. Scope changes stop new selection; financial history is preserved.
+      description: Explicit seller policy/scope edit. Part of seller ad networks (ad_network, the Plus plan; feature_not_in_plan, 402, otherwise); revoking a membership stays open on every plan. An active membership is changed here, never by sending a second invitation. Scope changes stop new selection; financial history is preserved.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -10345,7 +10345,7 @@ paths:
     post:
       x-screenrig-access: write
       operationId: approveAdvertisingReview
-      description: Approves one exact submitted creative revision. Approval does not choose the buyer's budget or grant access to its media library. A person must be able to approve reviews (approver_required). The same review is also reachable as kind ad_creative under /api/reviews.
+      description: Approves one exact submitted creative revision. Part of seller ad networks (ad_network, the Plus plan; feature_not_in_plan, 402, otherwise); rejecting or requesting changes stays open on every plan. Approval does not choose the buyer's budget or grant access to its media library. A person must be able to approve reviews (approver_required). The same review is also reachable as kind ad_creative under /api/reviews.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -10866,7 +10866,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: 'Per-play records: one row per accepted playback.media_started (or legacy playback.video_started) and one row per accepted playback.application_started (release_id set, media fields empty) of the calling project, oldest first by received_at, ties by insertion. from (inclusive) and to (exclusive) bound received_at; to defaults to now, from to 24 hours before to, and the range is at most 31 days (invalid_request otherwise). The newest 5 seconds are not returned yet: the effective to is at most now minus 5 seconds (settle lag), so a live tail never skips a row that commits behind its cursor. screen_id, media_id, playlist_id (the playlist the start was shown from), and tag (a screen tag the screen carried when the play was received) filter. A playlist_id page may hold fewer than limit rows, even none, with a next_cursor when a long stretch of plays of other playlists was scanned; null still ends the range. JSON is a page of at most limit rows (default 200, at most 1000) with next_cursor, null at the end of the range; pass it back as cursor with the same filters. order=desc (or before) pages newest first within the same range: next_cursor is then the cursor of the oldest returned row, null at the start of the range, and is passed back as before (exclusive) with the same filters; order=asc with before is refused with invalid_request naming order, and cursor with a newest-first page naming cursor. A newest-first page may hold fewer than limit rows, even none, with a next_cursor; null still ends it. A later page never skips a row that existed when the earlier page was read and does not repeat one, except that a start the Player re-sent after an unacknowledged report (the same play_id, received a moment later) can appear again on a later page. CSV exports are built client-side by paginating JSON pages. Every JSON page counts as one of the hourly agent requests of the organization and spends the playback-export-org (30 per minute) and playback-export-ip (60 per minute) budgets. The plays are in every plan; a file (format pdf) is log exports, part of the Premium plan (log_exports) (feature_not_in_plan, 402, otherwise). Individual plays are kept for 72 hours, or 90 days on Enterprise. Older receipts keep their original expiry. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise).'
+      description: 'Per-play records: one row per accepted playback.media_started (or legacy playback.video_started) and one row per accepted playback.application_started (release_id set, media fields empty) of the calling project, oldest first by received_at, ties by insertion. from (inclusive) and to (exclusive) bound received_at; to defaults to now, from to 24 hours before to, and the range is at most 31 days (invalid_request otherwise). The newest 5 seconds are not returned yet: the effective to is at most now minus 5 seconds (settle lag), so a live tail never skips a row that commits behind its cursor. screen_id, media_id, playlist_id (the playlist the start was shown from), and tag (a screen tag the screen carried when the play was received) filter. A playlist_id page may hold fewer than limit rows, even none, with a next_cursor when a long stretch of plays of other playlists was scanned; null still ends the range. JSON is a page of at most limit rows (default 200, at most 1000) with next_cursor, null at the end of the range; pass it back as cursor with the same filters. order=desc (or before) pages newest first within the same range: next_cursor is then the cursor of the oldest returned row, null at the start of the range, and is passed back as before (exclusive) with the same filters; order=asc with before is refused with invalid_request naming order, and cursor with a newest-first page naming cursor. A newest-first page may hold fewer than limit rows, even none, with a next_cursor; null still ends it. A later page never skips a row that existed when the earlier page was read and does not repeat one, except that a start the Player re-sent after an unacknowledged report (the same play_id, received a moment later) can appear again on a later page. CSV exports are built client-side by paginating JSON pages. Every JSON page counts as one of the hourly agent requests of the organization and spends the playback-export-org (30 per minute) and playback-export-ip (60 per minute) budgets. Part of proof of play (play_totals, the Plus plan; feature_not_in_plan, 402, otherwise); a file (format pdf) is log exports, part of the Premium plan (log_exports) too. Individual plays are kept for 72 hours on Plus, Premium and Education, or 90 days on Enterprise. Older receipts keep their original expiry. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise).'
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -11013,7 +11013,7 @@ paths:
     get:
       x-screenrig-access: read
       operationId: getScreenHealthHistory
-      description: The health a screen reported over time; a file (format pdf) is log exports, part of the Premium plan (log_exports) (feature_not_in_plan, 402, otherwise). resolution=raw (default) returns each accepted report in time order, shaped like Screen.health without stale; resolution=hour returns one summary per UTC hour (reports, peak and average temperature, peak load and memory ratio, weakest Wi-Fi signal, whether the display was disconnected, peak crash and renderer-restart counts). from (inclusive) and to (exclusive) default to the last 24 hours; the range is at most 31 days for raw and 93 days for hour. A page holds at most limit rows (default 100, at most 500) with next_cursor, null at the end. History is kept for the plan's event retention. Raw reports reach this view within seconds, hourly summaries within about 5 minutes. A screen of another project is not_found. Screen.health, the latest report, is unchanged.
+      description: The health a screen reported over time. Part of health history (health_history, the Plus plan; feature_not_in_plan, 402, otherwise), and a file (format pdf) is log exports, part of the Premium plan (log_exports) too. resolution=raw (default) returns each accepted report in time order, shaped like Screen.health without stale; resolution=hour returns one summary per UTC hour (reports, peak and average temperature, peak load and memory ratio, weakest Wi-Fi signal, whether the display was disconnected, peak crash and renderer-restart counts). from (inclusive) and to (exclusive) default to the last 24 hours; the range is at most 31 days for raw and 93 days for hour. A page holds at most limit rows (default 100, at most 500) with next_cursor, null at the end. History is kept for the plan's event retention. Raw reports reach this view within seconds, hourly summaries within about 5 minutes. A screen of another project is not_found. Screen.health, the latest report, is unchanged.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -11147,7 +11147,7 @@ paths:
     get:
       x-screenrig-access: read
       operationId: getHealthTrend
-      description: 'The project''s fleet health by UTC hour: how many screens reported, and how many of them were hot (at or above 80 °C), had a disconnected display, or were crashing (3 or more crashes in 24 hours). from (inclusive) and to (exclusive) default to the last 24 hours, at most 93 days; a page holds at most limit rows (default 100, at most 500) with next_cursor, null at the end. Hours follow reports by up to about 5 minutes. Refused to a caller limited to screens (outside_screen_scope); GET /api/screens/{id}/health/history is the per-screen form.'
+      description: 'The project''s fleet health by UTC hour. Part of health history (health_history, the Plus plan; feature_not_in_plan, 402, otherwise): how many screens reported, and how many of them were hot (at or above 80 °C), had a disconnected display, or were crashing (3 or more crashes in 24 hours). from (inclusive) and to (exclusive) default to the last 24 hours, at most 93 days; a page holds at most limit rows (default 100, at most 500) with next_cursor, null at the end. Hours follow reports by up to about 5 minutes. Refused to a caller limited to screens (outside_screen_scope); GET /api/screens/{id}/health/history is the per-screen form.'
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -28230,7 +28230,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: 'Per-play records: one row per accepted playback.media_started (or legacy playback.video_started) and one row per accepted playback.application_started (release_id set, media fields empty) of the calling project, oldest first by received_at, ties by insertion. from (inclusive) and to (exclusive) bound received_at; to defaults to now, from to 24 hours before to, and the range is at most 31 days (invalid_request otherwise). The newest 5 seconds are not returned yet: the effective to is at most now minus 5 seconds (settle lag), so a live tail never skips a row that commits behind its cursor. screen_id, media_id, playlist_id (the playlist the start was shown from), and tag (a screen tag the screen carried when the play was received) filter. A playlist_id page may hold fewer than limit rows, even none, with a next_cursor when a long stretch of plays of other playlists was scanned; null still ends the range. JSON is a page of at most limit rows (default 200, at most 1000) with next_cursor, null at the end of the range; pass it back as cursor with the same filters. order=desc (or before) pages newest first within the same range: next_cursor is then the cursor of the oldest returned row, null at the start of the range, and is passed back as before (exclusive) with the same filters; order=asc with before is refused with invalid_request naming order, and cursor with a newest-first page naming cursor. A newest-first page may hold fewer than limit rows, even none, with a next_cursor; null still ends it. A later page never skips a row that existed when the earlier page was read and does not repeat one, except that a start the Player re-sent after an unacknowledged report (the same play_id, received a moment later) can appear again on a later page. CSV exports are built client-side by paginating JSON pages. Every JSON page counts as one of the hourly agent requests of the organization and spends the playback-export-org (30 per minute) and playback-export-ip (60 per minute) budgets. Individual plays are kept for 72 hours, or 90 days on Enterprise. Older receipts keep their original expiry. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise).'
+      description: 'Per-play records: one row per accepted playback.media_started (or legacy playback.video_started) and one row per accepted playback.application_started (release_id set, media fields empty) of the calling project, oldest first by received_at, ties by insertion. from (inclusive) and to (exclusive) bound received_at; to defaults to now, from to 24 hours before to, and the range is at most 31 days (invalid_request otherwise). The newest 5 seconds are not returned yet: the effective to is at most now minus 5 seconds (settle lag), so a live tail never skips a row that commits behind its cursor. screen_id, media_id, playlist_id (the playlist the start was shown from), and tag (a screen tag the screen carried when the play was received) filter. A playlist_id page may hold fewer than limit rows, even none, with a next_cursor when a long stretch of plays of other playlists was scanned; null still ends the range. JSON is a page of at most limit rows (default 200, at most 1000) with next_cursor, null at the end of the range; pass it back as cursor with the same filters. order=desc (or before) pages newest first within the same range: next_cursor is then the cursor of the oldest returned row, null at the start of the range, and is passed back as before (exclusive) with the same filters; order=asc with before is refused with invalid_request naming order, and cursor with a newest-first page naming cursor. A newest-first page may hold fewer than limit rows, even none, with a next_cursor; null still ends it. A later page never skips a row that existed when the earlier page was read and does not repeat one, except that a start the Player re-sent after an unacknowledged report (the same play_id, received a moment later) can appear again on a later page. CSV exports are built client-side by paginating JSON pages. Every JSON page counts as one of the hourly agent requests of the organization and spends the playback-export-org (30 per minute) and playback-export-ip (60 per minute) budgets. Part of proof of play (play_totals, the Plus plan; feature_not_in_plan, 402, otherwise). Individual plays are kept for 72 hours on Plus, Premium and Education, or 90 days on Enterprise. Older receipts keep their original expiry. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise).'
       security:
         - projectBearer: []
       parameters:
@@ -28376,7 +28376,7 @@ paths:
     get:
       x-screenrig-access: read
       operationId: getHealthTrendInProject
-      description: "The project's fleet health by UTC hour: how many screens reported, and how many of them were hot (at or above 80 °C), had a disconnected display, or were crashing (3 or more crashes in 24 hours). from (inclusive) and to (exclusive) default to the last 24 hours, at most 93 days; a page holds at most limit rows (default 100, at most 500) with next_cursor, null at the end. Hours follow reports by up to about 5 minutes. Refused to a caller limited to screens (outside_screen_scope); GET /api/screens/{id}/health/history is the per-screen form."
+      description: "The project's fleet health by UTC hour. Part of health history (health_history, the Plus plan; feature_not_in_plan, 402, otherwise): how many screens reported, and how many of them were hot (at or above 80 °C), had a disconnected display, or were crashing (3 or more crashes in 24 hours). from (inclusive) and to (exclusive) default to the last 24 hours, at most 93 days; a page holds at most limit rows (default 100, at most 500) with next_cursor, null at the end. Hours follow reports by up to about 5 minutes. Refused to a caller limited to screens (outside_screen_scope); GET /api/screens/{id}/health/history is the per-screen form."
       security:
         - projectBearer: []
       parameters:
@@ -36033,7 +36033,7 @@ components:
           items: {type: string, enum: [all, education, enterprise, enterprise_governance, enterprise_venue, founding, legacy, plus, premium]}
         features:
           type: array
-          description: "Every plan feature, always the same thirty-four in the same order: Plus's nine, Premium's nineteen, then Enterprise's six. Education has exactly Premium's."
+          description: "Every plan feature, always the same forty in the same order: Plus's twelve, Premium's thirteen, then Enterprise's fifteen. Education has exactly Premium's."
           items: {$ref: "#/components/schemas/ProjectPlanFeature"}
     ProjectPlanFeature:
       type: object
@@ -36042,7 +36042,7 @@ components:
       properties:
         id:
           type: string
-          enum: [video_walls, alert_routing, reports, media_sync, uploaders, api_keys, campaigns, weighted_rotation, takeover, play_totals, connectors, screen_scope, data_conditions, cap_alerts, log_exports, direct_campaigns, library, playlist_templates, sso, audit_log, schedule_calendar, playlist_revisions, screen_map, scim, bi_dashboards, alert_paging, live_view, approvals, schedule_import, keyed_data, agent_controls, security_controls, data_export, player_releases, protected_folders, change_control, momentus, large_walls]
+          enum: [video_walls, alert_routing, reports, media_sync, uploaders, api_keys, campaigns, weighted_rotation, takeover, play_totals, health_history, ad_network, connectors, screen_scope, data_conditions, cap_alerts, log_exports, direct_campaigns, library, playlist_templates, sso, audit_log, schedule_calendar, playlist_revisions, screen_map, scim, bi_dashboards, alert_paging, live_view, approvals, schedule_import, keyed_data, agent_controls, security_controls, data_export, player_releases, protected_folders, change_control, momentus, large_walls]
         enabled: {type: boolean, description: "Whether the project has the feature now."}
         required_plan: {type: string, enum: [plus, premium, enterprise], description: "The lowest generally sold plan that includes the feature, whether or not the project has it. Education, a plan staff assign to verified K-12 schools, is never named."}
         pack: {type: string, enum: [enterprise_governance, enterprise_venue], description: "Present on the four features sold in an Enterprise pack (change_control and protected_folders in enterprise_governance; large_walls and momentus in enterprise_venue): the pack the feature needs beside required_plan, so an Enterprise organization without the pack does not have it. Absent on every other feature."}
