@@ -406,7 +406,6 @@ export function validatePlaylistWriteSemantics(value: unknown): PlaylistWriteIss
     // The slots cards hold, with the displays each holder covers: two cards conflict only when their frames
     // share a display. A card without displays covers every display of the playlist format.
     const mainCards: Frame[] = [];
-    const corners = new Map<unknown, Frame[]>();
     const bars = new Map<unknown, Frame[]>();
     const takes = (held: Frame[] | undefined, frame: Frame): boolean => held?.some(other => framesShare(other, frame)) === true;
     for (const [primitiveIndex, primitive] of primitives.entries()) {
@@ -512,10 +511,6 @@ export function validatePlaylistWriteSemantics(value: unknown): PlaylistWriteIss
         if (layout === "header" || layout === "footer") {
           if (takes(bars.get(layout), frame)) fail(`${itemPath}/layout`, `a page holds one ${layout} card`);
           bars.set(layout, [...bars.get(layout) ?? [], frame]);
-        }
-        if (layout === "corner" || layout === "chip") {
-          if (takes(corners.get(primitive.anchor), frame)) fail(`${itemPath}/anchor`, "a page holds one corner or chip card per corner");
-          corners.set(primitive.anchor, [...corners.get(primitive.anchor) ?? [], frame]);
         }
       }
       if (primitive.primitive === "container") {
