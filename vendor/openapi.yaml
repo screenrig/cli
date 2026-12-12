@@ -2159,10 +2159,14 @@ paths:
     patch:
       x-screenrig-access: write
       operationId: updateProject
-      description: Renames the current project. Names contain 1–60 printable characters and no URL-looking text.
+      description: >-
+        Renames the current project (name: 1–60 printable characters and no URL-looking text), sets its default playlist (default_playlist_id, null clears it), or both; a body names at least one (invalid_request otherwise). A request that names both checks everything the default needs (its shape, the screens capability, the caller's authority over the project) before it writes the name, then writes the name and then the default as two writes; a default held for review leaves the name written. The default playlist is what a screen with no playlist of its own plays when no folder holding it sets a default: a screen plays its own playlist first, else the default of the nearest folder above it that sets one, else the project's. A takeover, campaign or schedule entry still wins over all three, and a screen whose own playlist was cleared plays the inherited default as it does a folder's. The playlist must be a live, approved playlist this project can read, its own or its organization Library's, never a temporary or region playlist (invalid_request, playlist_not_approved), and one a project default names cannot be deleted (resource_conflict). It changes what screens play, so an agent needs the screens capability as well as the project's, and a caller limited to screens is refused, and so is a caller without the authority renaming the project takes (revision-checked in the same transaction as the write). A change advances the project revision and emits project.updated (details changed); the same value is a no-op and leaves default_playlist_changed_at as it was. If-Match optionally guards the revision of a rename and of a default (revision_conflict); a request naming both is guarded once, at the rename, so its retry with the same If-Match answers revision_conflict after the first one applied: retry it without If-Match or with the new revision. The screens whose base changes re-resolve within about 15 seconds, and the response's levels name the project default that screens gain or lose (source project, id the project). In a project that holds a protected screen folder, a change that a protected screen can play (a screen in a protected folder with no folder default above it) is a protected_change review (202 pending_review) decided by a second approver. Alternatively, send welcome_playlist_id alone to choose the project's own approved Welcome starter for the first screen in the project created with its organization. This replaces a starter default selected before pairing. The first successful pairing consumes the choice, even when an explicit assignment, protected folder or folder default takes precedence. Setting or clearing a project default cancels a pending Welcome. A later project, a reset or a project move never renews the offer.
       security:
         - projectBearer: []
         - dashboardSession: []
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/OptionalIdempotencyKey'
       requestBody:
         required: true
         content:
@@ -2171,11 +2175,13 @@ paths:
               $ref: '#/components/schemas/ProjectPatch'
       responses:
         '200':
-          description: Renames the current project.
+          description: The updated project; levels is present when default_playlist_id changed.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Project'
+        '202':
+          $ref: '#/components/responses/PendingReview'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -2633,7 +2639,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/PlaylistV2'
         '402':
-          description: "feature_not_in_plan — Declaring fields, locking a primitive or changing a playlist that declares fields is a playlist template, and the project's plan does not include them; required_plan names the plan that does. Creating a playlist from a template needs no playlist templates; the pages and format it makes are judged as any create's. A format of 3 displays (a video wall) is part of Plus (video_walls); a format of 2 displays, a region format and a playlist with no format are in every plan. A format of more than 3 displays is part of Enterprise with the Venue pack (large_walls). Setting a rotation weight (selector.weights) an item does not already hold is part of Plus (weighted_rotation), and giving a page a visibility.data condition it does not already hold is part of Premium (data_conditions); equal rotation, time windows, keeping or clearing stored weights and conditions are in every plan. The problem names the feature, the project's plan and required_plan."
+          description: "feature_not_in_plan — Declaring fields, locking a primitive or changing a playlist that declares fields is a playlist template, and the project's plan does not include them; required_plan names the plan that does. Creating a playlist from a template needs no playlist templates; the pages and format it makes are judged as any create's. A video wall format of 2 or 3 displays requires Plus (video_walls). Region formats and playlists without a format are in every plan. A format of more than 3 displays is part of Enterprise with the Venue pack (large_walls). Setting a rotation weight (selector.weights) an item does not already hold is part of Plus (weighted_rotation), and giving a page a visibility.data condition it does not already hold is part of Premium (data_conditions); equal rotation, time windows, keeping or clearing stored weights and conditions are in every plan. The problem names the feature, the project's plan and required_plan."
           content:
             application/problem+json:
               schema:
@@ -2691,7 +2697,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/PlaylistV2'
         '402':
-          description: "feature_not_in_plan — Declaring fields, locking a primitive or changing a playlist that declares fields is a playlist template, and the project's plan does not include them; required_plan names the plan that does. Creating a playlist from a template needs no playlist templates. Setting a video wall format of 3 displays other than the playlist's own is part of Plus (video_walls); a format of 2 displays is in every plan. A wall format of more than 3 displays other than the playlist's own is part of Enterprise with the Venue pack (large_walls). Setting a rotation weight (selector.weights) an item does not already hold is part of Plus (weighted_rotation), and giving a page a visibility.data condition it does not already hold is part of Premium (data_conditions); equal rotation, time windows, keeping or clearing stored weights and conditions are in every plan. The problem names the feature, the project's plan and required_plan."
+          description: "feature_not_in_plan — Declaring fields, locking a primitive or changing a playlist that declares fields is a playlist template, and the project's plan does not include them; required_plan names the plan that does. Creating a playlist from a template needs no playlist templates. Setting a video wall format of 2 or 3 displays other than the playlist's own requires Plus (video_walls). A wall format of more than 3 displays other than the playlist's own is part of Enterprise with the Venue pack (large_walls). Setting a rotation weight (selector.weights) an item does not already hold is part of Plus (weighted_rotation), and giving a page a visibility.data condition it does not already hold is part of Premium (data_conditions); equal rotation, time windows, keeping or clearing stored weights and conditions are in every plan. The problem names the feature, the project's plan and required_plan."
           content:
             application/problem+json:
               schema:
@@ -2726,7 +2732,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/PlaylistV2'
         '402':
-          description: "feature_not_in_plan — Declaring fields, locking a primitive or changing a playlist that declares fields is a playlist template, and the project's plan does not include them; required_plan names the plan that does. Creating a playlist from a template needs no playlist templates. Setting a video wall format of 3 displays other than the playlist's own is part of Plus (video_walls); a format of 2 displays is in every plan. A wall format of more than 3 displays other than the playlist's own is part of Enterprise with the Venue pack (large_walls). Setting a rotation weight (selector.weights) an item does not already hold is part of Plus (weighted_rotation), and giving a page a visibility.data condition it does not already hold is part of Premium (data_conditions); equal rotation, time windows, keeping or clearing stored weights and conditions are in every plan. The problem names the feature, the project's plan and required_plan."
+          description: "feature_not_in_plan — Declaring fields, locking a primitive or changing a playlist that declares fields is a playlist template, and the project's plan does not include them; required_plan names the plan that does. Creating a playlist from a template needs no playlist templates. Setting a video wall format of 2 or 3 displays other than the playlist's own requires Plus (video_walls). A wall format of more than 3 displays other than the playlist's own is part of Enterprise with the Venue pack (large_walls). Setting a rotation weight (selector.weights) an item does not already hold is part of Plus (weighted_rotation), and giving a page a visibility.data condition it does not already hold is part of Premium (data_conditions); equal rotation, time windows, keeping or clearing stored weights and conditions are in every plan. The problem names the feature, the project's plan and required_plan."
           content:
             application/problem+json:
               schema:
@@ -2736,7 +2742,7 @@ paths:
     delete:
       x-screenrig-access: write
       operationId: deletePlaylistV2
-      description: Tombstones one playlist owned by the authenticated project. Refused with resource_conflict (409) while any screen, archived or pending included, has it as its default, in its playlist schedule, or as its takeover, while a screen folder has it as its default, and while a campaign plays it. The dashboard session may delete as well; it creates and replaces playlists with createPlaylistV2 and updatePlaylistV2 and changes their structure through patchPlaylistStructure.
+      description: Tombstones one playlist owned by the authenticated project. Refused with resource_conflict (409) while any screen, archived or pending included, has it as its default, in its playlist schedule, or as its takeover, while a screen folder has it as its default, while it is the project's default_playlist_id (the problem names the project default; change or clear it with PATCH /api/project first), and while a campaign plays it. The dashboard session may delete as well; it creates and replaces playlists with createPlaylistV2 and updatePlaylistV2 and changes their structure through patchPlaylistStructure.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -3198,7 +3204,7 @@ paths:
       x-screenrig-access: read
       operationId: listScreenFolders
       description: >-
-        Lists every screen folder in the project, at most 1000, ordered by name. Folders organize screens and target them: a campaign audience leaf {"folder": ID} matches the screens in that folder and every folder inside it, a fleet action selector by:folder acts on the same screens, and a folder's default_playlist_id is what its screens without a playlist of their own show. parent_id is null at the project root; build the tree from parent_id. screens counts the live screens directly inside each folder, and totals the live screens in it and every folder inside it with their facts (ScreenFolderTotals). A screen's folder is Screen.folder_id. A caller limited to screens (docs/screen-scope.md) lists the folders inside its scope and the folders above them, which are read-only so its tree has a root; folders above carry no screens count, every folder's totals count the caller's screens alone, and sibling folders are hidden. A request that names no project leaves out each project where the caller is limited to screens.
+        Lists every screen folder in the project, at most 1000, ordered by name. Folders organize screens and target them: a campaign audience leaf {"folder": ID} matches the screens in that folder and every folder inside it, a fleet action selector by:folder acts on the same screens, and a folder's default_playlist_id is what its screens without a playlist of their own show, else the project's default_playlist_id. parent_id is null at the project root; build the tree from parent_id. screens counts the live screens directly inside each folder, and totals the live screens in it and every folder inside it with their facts (ScreenFolderTotals). A screen's folder is Screen.folder_id. A caller limited to screens (docs/screen-scope.md) lists the folders inside its scope and the folders above them, which are read-only so its tree has a root; folders above carry no screens count, every folder's totals count the caller's screens alone, and sibling folders are hidden. A request that names no project leaves out each project where the caller is limited to screens.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -3351,7 +3357,7 @@ paths:
       x-screenrig-access: write
       operationId: moveScreens
       description: >-
-        Moves screens (screen_ids) and folders (folder_ids) into one folder (folder_id), or to the project root when folder_id is null, in one all-or-nothing request of at most 1000 ids. Every id must exist (not_found). A folder cannot move into itself or a folder inside it, and the move must keep every folder within 10 levels (invalid_request). Items already in the destination are left as they are; each moved screen and folder advances its revision. Moved screens re-resolve their playlist within about 15 seconds: levels names the campaigns whose folder audience they enter or leave and the folder default playlists they gain or lose. Emits screen.moved, whose details carry the counts (screens, folders) and where each moved item was: moves [{screen_id, from}] (from is the folder id, empty for the root) and folder_moves [{folder_id, from_parent}], at most 1000 each, so a history can move them back with this route. A caller limited to screens (docs/screen-scope.md) moves screens and folders inside its scope into a folder of its scope; any id or destination outside it, and the project root, refuse the whole move (outside_screen_scope), also when a screen leaves the scope between the check and the write. A move into or out of a protected folder is a protected_change review (202 pending_review) decided by a second approver.
+        Moves screens (screen_ids) and folders (folder_ids) into one folder (folder_id), or to the project root when folder_id is null, in one all-or-nothing request of at most 1000 ids. Every id must exist (not_found). A folder cannot move into itself or a folder inside it, and the move must keep every folder within 10 levels (invalid_request). Items already in the destination are left as they are; each moved screen and folder advances its revision. Moved screens re-resolve their playlist within about 15 seconds: levels names the campaigns whose folder audience they enter or leave and the folder or project default playlists they gain or lose. Emits screen.moved, whose details carry the counts (screens, folders) and where each moved item was: moves [{screen_id, from}] (from is the folder id, empty for the root) and folder_moves [{folder_id, from_parent}], at most 1000 each, so a history can move them back with this route. A caller limited to screens (docs/screen-scope.md) moves screens and folders inside its scope into a folder of its scope; any id or destination outside it, and the project root, refuse the whole move (outside_screen_scope), also when a screen leaves the scope between the check and the write. A move into or out of a protected folder is a protected_change review (202 pending_review) decided by a second approver.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -3791,7 +3797,7 @@ paths:
         '401':
           $ref: '#/components/responses/Problem'
         '402':
-          description: 'feature_not_in_plan — set_playlist_schedule with a lock to display 3 or beyond (Video walls) is part of Plus, a lock to display 2 or lower is open on every plan; reboot schedules, the clearing actions and one-off commands are open on every plan. The problem names the feature, the project''s plan and required_plan.'
+          description: 'feature_not_in_plan — set_playlist_schedule with a lock naming display 2 or higher requires Plus (video_walls). A lock to display 1 alone, reboot schedules, the clearing actions and one-off commands are open on every plan. The problem names the feature, the project''s plan and required_plan.'
           content:
             application/problem+json:
               schema:
@@ -3861,7 +3867,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Screen'
         '402':
-          description: 'feature_not_in_plan — A wall of 2 outputs or fewer is open on every plan. A wall of 3 outputs other than the screen''s own is part of Plus (video_walls), null clears a wall in every plan. A wall of more than 3 outputs other than the screen''s own is part of Enterprise with the Venue pack (large_walls). The problem names the feature, the project''s plan and required_plan.'
+          description: 'feature_not_in_plan — Setting a new or changed wall of 2 or 3 outputs requires Plus (video_walls). Single-output rotation and clearing a wall with null are in every plan. A wall of more than 3 outputs other than the screen''s own is part of Enterprise with the Venue pack (large_walls). The problem names the feature, the project''s plan and required_plan.'
           content:
             application/problem+json:
               schema:
@@ -4886,7 +4892,7 @@ paths:
         '401':
           $ref: '#/components/responses/Problem'
         '402':
-          description: "feature_not_in_plan — Schedule change control is part of the Enterprise plan with the Governance pack; the problem names the feature, the plan the account is on and required_plan. An entry that locks a playlist to display 3 or beyond of a video wall (displays) other than the screen's stored entry is part of Plus; a lock to display 2 or lower is open on every plan. The problem names the feature, the project's plan and required_plan."
+          description: "feature_not_in_plan — Schedule change control is part of the Enterprise plan with the Governance pack; the problem names the feature, the plan the account is on and required_plan. A new or changed display lock (displays) naming display 2 or higher requires Plus (video_walls). Display 1 alone is in every plan. The problem names the feature, the project's plan and required_plan."
           content:
             application/problem+json:
               schema:
@@ -5081,6 +5087,12 @@ paths:
                 $ref: '#/components/schemas/Screen'
         '400':
           $ref: '#/components/responses/Problem'
+        '402':
+          description: "feature_not_in_plan — Restoring a new or changed lock naming display 2 or higher requires Plus (video_walls)."
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '404':
           $ref: '#/components/responses/Problem'
         '409':
@@ -6945,7 +6957,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '402':
-          description: "feature_not_in_plan — Campaigns are part of the Plus plan. Protected folders (reserved) and schedule change control (a paused draft) are part of the Enterprise plan with the Governance pack. A campaign that locks a playlist to display 3 or beyond of a video wall (displays) is part of Plus; a lock to display 2 or lower is open on every plan. The problem names the feature, the project's plan and required_plan."
+          description: "feature_not_in_plan — Campaigns are part of the Plus plan. Protected folders (reserved) and schedule change control (a paused draft) are part of the Enterprise plan with the Governance pack. A campaign lock (displays) naming display 2 or higher also requires video_walls (Plus). The problem names the feature, the project's plan and required_plan."
           content:
             application/problem+json:
               schema:
@@ -7048,7 +7060,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Campaign'
         '402':
-          description: "feature_not_in_plan — Changing or resuming a campaign is part of the Plus plan (campaigns); pausing it, clearing its reserved flag and a body that keeps what is stored stay open in every plan. Protected folders (reserved true) are part of the Enterprise plan with the Governance pack. Setting a displays lock to display 3 or beyond other than the campaign's own is part of Plus (video_walls); a lock to display 2 or lower and null are open in every plan. The problem names the feature, the project's plan and required_plan."
+          description: "feature_not_in_plan — Changing or resuming a campaign is part of the Plus plan (campaigns); pausing it, clearing its reserved flag and a body that keeps what is stored stay open in every plan. Protected folders (reserved true) are part of the Enterprise plan with the Governance pack. A new or changed lock (displays) naming display 2 or higher also requires video_walls (Plus). Clearing it with null is in every plan. The problem names the feature, the project's plan and required_plan."
           content:
             application/problem+json:
               schema:
@@ -9342,7 +9354,7 @@ paths:
       x-screenrig-access: read
       operationId: streamEvents
       description: >-
-        Replayable project listen stream. Player log records (runtime.reported) are read with GET /api/events?source=log and are not on this stream. Opening this request and every event on it cost nothing, and the stream never closes for balance. Credit headers are omitted. A stream opened with a dashboard session takes one of the project's stream slots like any other. A caller limited to screens (docs/screen-scope.md) receives the same filtered feed as GET /api/events: no frame is sent for a dropped event and stream.cursor keeps the position moving. The scope is read again for every batch and the folder tree again on a move or folder event, so a changed scope applies to an agent's open stream from its next batch; a dashboard member's stream ends with stream.resync_required when the member's scope changes. The stream is held at the edge, so an API release never closes it; an edge node that restarts closes it with a retry hint and the client reconnects with its cursor.
+        Replayable project listen stream. Player log records (runtime.reported) are read with GET /api/events?source=log and are not on this stream. Opening this request and every event on it cost nothing, and the stream never closes for balance. Credit headers are omitted. A stream opened with a dashboard session takes one of the project's stream slots like any other. A caller limited to screens (docs/screen-scope.md) receives the same filtered feed as GET /api/events: no frame is sent for a dropped event and stream.cursor keeps the position moving. The scope is read again for every batch and the folder tree again on a move or folder event, so a changed scope applies to an agent's open stream from its next batch; a dashboard member's stream ends with stream.resync_required when the member's scope changes. An authorized, non-shadow dashboard session also receives replayable stream.support_changed invalidations for staff replies. The frame carries no conversation or message fields. Read the current unread count from GET /api/support/conversations. The stream is held at the edge, so an API release never closes it; an edge node that restarts closes it with a retry hint and the client reconnects with its cursor.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -10854,7 +10866,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: 'Per-play records: one row per accepted playback.media_started (or legacy playback.video_started) and one row per accepted playback.application_started (release_id set, media fields empty) of the calling project, oldest first by received_at, ties by insertion. from (inclusive) and to (exclusive) bound received_at; to defaults to now, from to 24 hours before to, and the range is at most 31 days (invalid_request otherwise). The newest 5 seconds are not returned yet: the effective to is at most now minus 5 seconds (settle lag), so a live tail never skips a row that commits behind its cursor. screen_id, media_id, playlist_id (the playlist the start was shown from), and tag (a screen tag the screen carried when the play was received) filter. A playlist_id page may hold fewer than limit rows, even none, with a next_cursor when a long stretch of plays of other playlists was scanned; null still ends the range. JSON is a page of at most limit rows (default 200, at most 1000) with next_cursor, null at the end of the range; pass it back as cursor with the same filters. order=desc (or before) pages newest first within the same range: next_cursor is then the cursor of the oldest returned row, null at the start of the range, and is passed back as before (exclusive) with the same filters; order=asc with before is refused with invalid_request naming order, and cursor with a newest-first page naming cursor. A newest-first page may hold fewer than limit rows, even none, with a next_cursor; null still ends it. A later page never skips a row that existed when the earlier page was read and does not repeat one, except that a start the Player re-sent after an unacknowledged report (the same play_id, received a moment later) can appear again on a later page. CSV exports are built client-side by paginating JSON pages. Every JSON page counts as one of the hourly agent requests of the organization and spends the playback-export-org (30 per minute) and playback-export-ip (60 per minute) budgets. The plays are in every plan; a file (format pdf) is log exports, part of the Premium plan (log_exports) (feature_not_in_plan, 402, otherwise). Plays are kept for the plan''s event retention (30 days is the shipped floor; plan-based retention uses the plan''s own 7- or 90-day window). A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise).'
+      description: 'Per-play records: one row per accepted playback.media_started (or legacy playback.video_started) and one row per accepted playback.application_started (release_id set, media fields empty) of the calling project, oldest first by received_at, ties by insertion. from (inclusive) and to (exclusive) bound received_at; to defaults to now, from to 24 hours before to, and the range is at most 31 days (invalid_request otherwise). The newest 5 seconds are not returned yet: the effective to is at most now minus 5 seconds (settle lag), so a live tail never skips a row that commits behind its cursor. screen_id, media_id, playlist_id (the playlist the start was shown from), and tag (a screen tag the screen carried when the play was received) filter. A playlist_id page may hold fewer than limit rows, even none, with a next_cursor when a long stretch of plays of other playlists was scanned; null still ends the range. JSON is a page of at most limit rows (default 200, at most 1000) with next_cursor, null at the end of the range; pass it back as cursor with the same filters. order=desc (or before) pages newest first within the same range: next_cursor is then the cursor of the oldest returned row, null at the start of the range, and is passed back as before (exclusive) with the same filters; order=asc with before is refused with invalid_request naming order, and cursor with a newest-first page naming cursor. A newest-first page may hold fewer than limit rows, even none, with a next_cursor; null still ends it. A later page never skips a row that existed when the earlier page was read and does not repeat one, except that a start the Player re-sent after an unacknowledged report (the same play_id, received a moment later) can appear again on a later page. CSV exports are built client-side by paginating JSON pages. Every JSON page counts as one of the hourly agent requests of the organization and spends the playback-export-org (30 per minute) and playback-export-ip (60 per minute) budgets. The plays are in every plan; a file (format pdf) is log exports, part of the Premium plan (log_exports) (feature_not_in_plan, 402, otherwise). Individual plays are kept for 72 hours, or 90 days on Enterprise. Older receipts keep their original expiry. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise).'
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -10910,7 +10922,7 @@ paths:
     get:
       x-screenrig-access: read
       operationId: getPlaybackTotals
-      description: 'Part of play totals (play_totals, the Plus plan; feature_not_in_plan, 402, otherwise), and a file (format pdf) is log exports, part of the Premium plan (log_exports) too. Play totals of the calling project over inclusive UTC days, read from the daily rollups: by=day returns one row per day with plays (screen_id or media_id narrows it to one screen or media), by=screen and by=media rank the busiest screens or media (top, at most 100), and by=screen_day returns the day series of the top screens (top at most 10). day_to defaults to today (UTC) and day_from to 29 days before it. A day series spans at most 366 days (92 when narrowed to a screen or media); a ranking at most 92. Counts include every start the project has recorded, including those stored before play rollups existed. Rollups follow ingestion by up to about 21 minutes. truncated is true when a ranking was built from slices of a window too large for one read: it covers the best keys of each slice. Not rate limited. It counts as one of the hourly agent requests of the organization. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise); the PDF form follows the same rule.'
+      description: 'Part of play totals (play_totals, the Plus plan; feature_not_in_plan, 402, otherwise), and a file (format pdf) is log exports, part of the Premium plan (log_exports) too. Play totals of the calling project over inclusive UTC days, read from the daily rollups: by=day returns one row per day with plays (screen_id or media_id narrows it to one screen or media), by=screen and by=media rank the busiest screens or media (top, at most 100), and by=screen_day returns the day series of the top screens (top at most 10). day_to defaults to today (UTC) and day_from to 29 days before it. A day series spans at most 366 days (92 when narrowed to a screen or media); a ranking at most 92. Counts include every start the project has recorded, including those stored before play rollups existed. Totals normally update within an hour. Late receipts are reconciled daily. truncated is true when a ranking was built from slices of a window too large for one read: it covers the best keys of each slice. Not rate limited. It counts as one of the hourly agent requests of the organization. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise); the PDF form follows the same rule.'
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -10956,7 +10968,7 @@ paths:
     get:
       x-screenrig-access: read
       operationId: getPlaybackCompleteness
-      description: 'Part of play totals (play_totals, the Plus plan; feature_not_in_plan, 402, otherwise), and a file (format pdf) is log exports, part of the Premium plan (log_exports) too. How many of the plays the screens made reached the backend, and where the missing ones were. Players number their media starts, so a start that never arrived leaves a hole in the numbering, for example when a screen stays offline past its 24 hour report queue or the queue drops reports. Over the inclusive UTC days day_from to day_to (day_to defaults to today, UTC, and day_from to 29 days before it; the window spans at most 92 days) the answer holds measured_plays, the numbered plays that arrived; missing_plays, the numbers the Players skipped; completeness, measured_plays over their sum, null when both are 0; days, the same three figures for each day that has any, oldest first, a hole counted on the UTC day of the play after it; and gaps, the holes newest first, each with its screen_id, its day, from and to (the start times of the plays on either side of it) and missing_plays. screen_id narrows days and gaps to one screen; limit (default 100, at most 500) caps gaps, and truncated is true when more exist. A switched-off screen makes no plays and leaves no gap. Plays without a number (older Players, starts stored before play numbers) are not measured: they are in play_count of GET /api/playback/totals and in none of these figures. Not rate limited. It counts as one of the hourly agent requests of the organization. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise); the PDF form follows the same rule.'
+      description: 'Part of play totals (play_totals, the Plus plan; feature_not_in_plan, 402, otherwise), and a file (format pdf) is log exports, part of the Premium plan (log_exports) too. How many of the plays the screens made reached the backend, and where the missing ones were. This report updates daily. Players number their media starts, so a start that never arrived leaves a hole in the numbering, for example when a screen stays offline past its 24 hour report queue or the queue drops reports. Over the inclusive UTC days day_from to day_to (day_to defaults to today, UTC, and day_from to 29 days before it; the window spans at most 92 days) the answer holds measured_plays, the numbered plays that arrived; missing_plays, the numbers the Players skipped; completeness, measured_plays over their sum, null when both are 0; days, the same three figures for each day that has any, oldest first, a hole counted on the UTC day of the play after it; and gaps, the holes newest first, each with its screen_id, its day, from and to (the start times of the plays on either side of it) and missing_plays. screen_id narrows days and gaps to one screen; limit (default 100, at most 500) caps gaps, and truncated is true when more exist. A switched-off screen makes no plays and leaves no gap. Plays without a number (older Players, starts stored before play numbers) are not measured: they are in play_count of GET /api/playback/totals and in none of these figures. Not rate limited. It counts as one of the hourly agent requests of the organization. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise); the PDF form follows the same rule.'
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -18821,7 +18833,9 @@ paths:
         description: Trusted player/runtime origin
     post:
       operationId: postRuntimeScreenshotUpload
-      description: The edge Worker's first call for a Player's PUT /screen/screenshot, made with the Player's own credential. The Worker takes the image and the origin sees JSON only. The body declares the image (capture_id, content_type image/webp, bytes at most 2097152), or reports a failed capture with failure_reason (unsupported_surface, capture_failed, not_on_glass; any other value is recorded as capture_failed), which answers 204 and ends the capture. Otherwise the answer names the object_key the Worker writes the image under, the region whose bucket holds it (absent when the server places no projects, which reads the shared bucket) and max_bytes. The capture must be the screen's pending one, else resource_conflict. The object is a staging key; commit makes it the capture's image.
+      description: The edge Worker uses the Player credential to check the pending capture before reading the image. With preflight=1 the response gives capture_id and max_bytes. To reserve a unique object_key the Worker declares the capture, WebP size and SHA-256. The optional region selects the bucket. The Worker writes once at that key and commits the verified image. A declaration without a digest reserves a staging key. A failure_reason (unsupported_surface, capture_failed, not_on_glass, or any other value treated as capture_failed) ends the capture with 204. A capture that is no longer pending returns resource_conflict.
+      parameters:
+        - {name: preflight, in: query, required: false, schema: {type: string, enum: ['1']}}
       security:
         - pairedRuntimeCookie: []
         - nativeSessionAuthorization: []
@@ -18836,10 +18850,11 @@ paths:
                 capture_id: {$ref: '#/components/schemas/ScreenshotCaptureID'}
                 content_type: {type: string, enum: [image/webp]}
                 bytes: {type: integer, minimum: 1, maximum: 2097152}
+                sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
                 failure_reason: {type: string}
       responses:
         '200':
-          description: Where to write the image.
+          description: The capture limit or an authorized upload destination.
           headers:
             Cache-Control:
               schema:
@@ -18850,10 +18865,10 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [capture_id, object_key, max_bytes]
+                required: [capture_id, max_bytes]
                 properties:
                   capture_id: {type: string}
-                  object_key: {type: string}
+                  object_key: {type: string, description: Present for a reservation and omitted on preflight.}
                   region: {type: string}
                   max_bytes: {type: integer}
         '204':
@@ -18874,7 +18889,7 @@ paths:
         description: Trusted player/runtime origin
     post:
       operationId: postRuntimeScreenshotCommit
-      description: The edge Worker's second call for a Player's PUT /screen/screenshot, after it wrote the image at the key the upload named. The origin checks the stored object (its size, its SHA-256 where the store reports one, then the bytes themselves, which must be the still WebP the body names) and commits it as the screen's one slot, publishes screen.screenshot_ready and judges the picture, as the PUT of the same bytes did. A missing or different object is invalid_request, a capture that is not the pending one resource_conflict.
+      description: The edge Worker's final call for a Player's PUT /screen/screenshot, after it wrote the image at the key the upload named. The origin checks the stored object (its size, its SHA-256 where the store reports one, then the bytes themselves, which must be the still WebP the body names) and commits it as the screen's one slot, publishes screen.screenshot_ready and judges the picture, as the PUT of the same bytes did. A missing or different object is invalid_request, a capture that is not the pending one resource_conflict.
       security:
         - pairedRuntimeCookie: []
         - nativeSessionAuthorization: []
@@ -18888,6 +18903,7 @@ paths:
               properties:
                 capture_id: {$ref: '#/components/schemas/ScreenshotCaptureID'}
                 content_type: {type: string, enum: [image/webp]}
+                object_key: {type: string, description: The reserved key. Required for a direct upload.}
                 sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
                 bytes: {type: integer, minimum: 1, maximum: 2097152}
       responses:
@@ -19354,7 +19370,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: 'Sets the wall of the screen bound to the paired runtime session: the layout of its outputs that an operator chose on the glass (docs/player-compatibility.md §6.8). It is the same write as PATCH /api/screens/{id} wall (the same normalization, capability check, manifest reminting and screen events), limited to one or two outputs: one output is a rotated single screen, two are a pair. A wall of one output needs a Player that declared display.rotate and a wall of two display.wall, else 409 wall_unsupported. More than two outputs, wall null and a body without wall are invalid_request (the owner sets a larger wall or clears one). The write needs no plan feature and is not held by a protected screen folder. Its screen.updated or screen.manifest_changed event carries details.source player beside details.wall. A wall the screen already has changes nothing: 200 with the stored wall, no event, no new screen revision and no new manifest. Path and body do not name screen_id; the paired runtime session binds it. No If-Match or Idempotency-Key; last write wins. Auth is the runtime cookie or ScreenRig-Session, as GET /screen/chrome. An archived screen is screen_archived. A Player that receives 404 treats the route as unsupported and keeps its layout locally (docs/player-compatibility.md §6.8).'
+      description: 'Sets the wall of the screen bound to the paired runtime session: the layout of its outputs that an operator chose on the glass (docs/player-compatibility.md §6.8). It is the same write as PATCH /api/screens/{id} wall (the same normalization, capability check, manifest reminting and screen events), limited to one or two outputs: one output is a rotated single screen, two are a pair. A wall of one output needs a Player that declared display.rotate and a wall of two display.wall, else 409 wall_unsupported. More than two outputs, wall null and a body without wall are invalid_request (the owner sets a larger wall or clears one). Setting or changing a pair requires Plus (video_walls). One output is in every plan. Protected screen folders do not hold this write. Its screen.updated or screen.manifest_changed event carries details.source player beside details.wall. A wall the screen already has changes nothing: 200 with the stored wall, no event, no new screen revision and no new manifest. Path and body do not name screen_id; the paired runtime session binds it. No If-Match or Idempotency-Key; last write wins. Auth is the runtime cookie or ScreenRig-Session, as GET /screen/chrome. An archived screen is screen_archived. A Player that receives 404 treats the route as unsupported and keeps its layout locally (docs/player-compatibility.md §6.8).'
       security:
         - pairedRuntimeCookie: []
         - nativeSessionAuthorization: []
@@ -19384,6 +19400,8 @@ paths:
         '400':
           $ref: '#/components/responses/RuntimeProblem'
         '401':
+          $ref: '#/components/responses/RuntimeProblem'
+        '402':
           $ref: '#/components/responses/RuntimeProblem'
         '403':
           $ref: '#/components/responses/RuntimeProblem'
@@ -21868,7 +21886,7 @@ paths:
         description: Backend-owned project dashboard origin
     post:
       operationId: deleteDashboardPlaylistSelection
-      description: Deletes every playlist a selection of the index matches, a batch a call, for the Playlists page's select all matching. selector takes GET /api/dashboard/playlists' q, use, template and ids with the same validation and meaning (use counts the caller's screens, a caller limited to screens its own); except leaves playlists out. The Library is never deleted from here. The walk is in playlist ID order from after, so a deletion never moves what is still ahead of it, and takes at most limit playlists. Each is deleted exactly as DELETE /api/playlists/{id} deletes it, at the revision just read, with its events and audit entry; one still used by a screen (archived and waiting ones included), a folder default or a campaign, one that changed since it was read, and one that went away are passed over and listed in refused with the problem that delete answers. Call again with next_cursor as after, with the same selector and except, until it is null. Send a new Idempotency-Key for each call; a replay of a call with its key answers what the call answered and deletes nothing more, and the key with another body is idempotency_mismatch. A call that fails part way keeps the deletes before the failure, and its retry with the same key walks on from after without them.
+      description: Deletes every playlist a selection of the index matches, a batch a call, for the Playlists page's select all matching. selector takes GET /api/dashboard/playlists' q, use, template and ids with the same validation and meaning (use counts the caller's screens, a caller limited to screens its own); except leaves playlists out. The Library is never deleted from here. The walk is in playlist ID order from after, so a deletion never moves what is still ahead of it, and takes at most limit playlists. Each is deleted exactly as DELETE /api/playlists/{id} deletes it, at the revision just read, with its events and audit entry; one still used by a screen (archived and waiting ones included), a folder default, the project default or a campaign, one that changed since it was read, and one that went away are passed over and listed in refused with the problem that delete answers. Call again with next_cursor as after, with the same selector and except, until it is null. Send a new Idempotency-Key for each call; a replay of a call with its key answers what the call answered and deletes nothing more, and the key with another body is idempotency_mismatch. A call that fails part way keeps the deletes before the failure, and its retry with the same key walks on from after without them.
       security:
         - dashboardSession: []
       parameters:
@@ -26442,7 +26460,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/PlaylistV2'
         '402':
-          description: "feature_not_in_plan — Declaring fields, locking a primitive or changing a playlist that declares fields is a playlist template, and the project's plan does not include them; required_plan names the plan that does. Creating a playlist from a template needs no playlist templates; the pages and format it makes are judged as any create's. A format of 3 displays (a video wall) is part of Plus (video_walls); a format of 2 displays, a region format and a playlist with no format are in every plan. A format of more than 3 displays is part of Enterprise with the Venue pack (large_walls). Setting a rotation weight (selector.weights) an item does not already hold is part of Plus (weighted_rotation), and giving a page a visibility.data condition it does not already hold is part of Premium (data_conditions); equal rotation, time windows, keeping or clearing stored weights and conditions are in every plan. The problem names the feature, the project's plan and required_plan."
+          description: "feature_not_in_plan — Declaring fields, locking a primitive or changing a playlist that declares fields is a playlist template, and the project's plan does not include them; required_plan names the plan that does. Creating a playlist from a template needs no playlist templates; the pages and format it makes are judged as any create's. A video wall format of 2 or 3 displays requires Plus (video_walls). Region formats and playlists without a format are in every plan. A format of more than 3 displays is part of Enterprise with the Venue pack (large_walls). Setting a rotation weight (selector.weights) an item does not already hold is part of Plus (weighted_rotation), and giving a page a visibility.data condition it does not already hold is part of Premium (data_conditions); equal rotation, time windows, keeping or clearing stored weights and conditions are in every plan. The problem names the feature, the project's plan and required_plan."
           content:
             application/problem+json:
               schema:
@@ -26554,7 +26572,7 @@ paths:
       x-screenrig-access: read
       operationId: listScreenFoldersInProject
       description: >-
-        Lists every screen folder in the project, at most 1000, ordered by name. Folders organize screens and target them: a campaign audience leaf {"folder": ID} matches the screens in that folder and every folder inside it, a fleet action selector by:folder acts on the same screens, and a folder's default_playlist_id is what its screens without a playlist of their own show. parent_id is null at the project root; build the tree from parent_id. screens counts the live screens directly inside each folder, and totals the live screens in it and every folder inside it with their facts (ScreenFolderTotals). A screen's folder is Screen.folder_id. A caller limited to screens (docs/screen-scope.md) lists the folders inside its scope and the folders above them, which are read-only so its tree has a root; folders above carry no screens count, every folder's totals count the caller's screens alone, and sibling folders are hidden. A request that names no project leaves out each project where the caller is limited to screens.
+        Lists every screen folder in the project, at most 1000, ordered by name. Folders organize screens and target them: a campaign audience leaf {"folder": ID} matches the screens in that folder and every folder inside it, a fleet action selector by:folder acts on the same screens, and a folder's default_playlist_id is what its screens without a playlist of their own show, else the project's default_playlist_id. parent_id is null at the project root; build the tree from parent_id. screens counts the live screens directly inside each folder, and totals the live screens in it and every folder inside it with their facts (ScreenFolderTotals). A screen's folder is Screen.folder_id. A caller limited to screens (docs/screen-scope.md) lists the folders inside its scope and the folders above them, which are read-only so its tree has a root; folders above carry no screens count, every folder's totals count the caller's screens alone, and sibling folders are hidden. A request that names no project leaves out each project where the caller is limited to screens.
       security:
         - projectBearer: []
       responses:
@@ -26611,7 +26629,7 @@ paths:
       x-screenrig-access: write
       operationId: moveScreensInProject
       description: >-
-        Moves screens (screen_ids) and folders (folder_ids) into one folder (folder_id), or to the project root when folder_id is null, in one all-or-nothing request of at most 1000 ids. Every id must exist (not_found). A folder cannot move into itself or a folder inside it, and the move must keep every folder within 10 levels (invalid_request). Items already in the destination are left as they are; each moved screen and folder advances its revision. Moved screens re-resolve their playlist within about 15 seconds: levels names the campaigns whose folder audience they enter or leave and the folder default playlists they gain or lose. Emits screen.moved. A caller limited to screens (docs/screen-scope.md) moves screens and folders inside its scope into a folder of its scope; any id or destination outside it, and the project root, refuse the whole move (outside_screen_scope), also when a screen leaves the scope between the check and the write. A move into or out of a protected folder is a protected_change review (202 pending_review) decided by a second approver.
+        Moves screens (screen_ids) and folders (folder_ids) into one folder (folder_id), or to the project root when folder_id is null, in one all-or-nothing request of at most 1000 ids. Every id must exist (not_found). A folder cannot move into itself or a folder inside it, and the move must keep every folder within 10 levels (invalid_request). Items already in the destination are left as they are; each moved screen and folder advances its revision. Moved screens re-resolve their playlist within about 15 seconds: levels names the campaigns whose folder audience they enter or leave and the folder or project default playlists they gain or lose. Emits screen.moved. A caller limited to screens (docs/screen-scope.md) moves screens and folders inside its scope into a folder of its scope; any id or destination outside it, and the project root, refuse the whole move (outside_screen_scope), also when a screen leaves the scope between the check and the write. A move into or out of a protected folder is a protected_change review (202 pending_review) decided by a second approver.
       security:
         - projectBearer: []
       parameters:
@@ -27075,7 +27093,7 @@ paths:
         '401':
           $ref: '#/components/responses/Problem'
         '402':
-          description: 'feature_not_in_plan — set_playlist_schedule with a lock to display 3 or beyond (Video walls) is part of Plus, a lock to display 2 or lower is open on every plan; reboot schedules, the clearing actions and one-off commands are open on every plan. The problem names the feature, the project''s plan and required_plan.'
+          description: 'feature_not_in_plan — set_playlist_schedule with a lock naming display 2 or higher requires Plus (video_walls). A lock to display 1 alone, reboot schedules, the clearing actions and one-off commands are open on every plan. The problem names the feature, the project''s plan and required_plan.'
           content:
             application/problem+json:
               schema:
@@ -27207,7 +27225,7 @@ paths:
         '202':
           $ref: '#/components/responses/PendingReview'
         '402':
-          description: "feature_not_in_plan — Campaigns are part of the Plus plan. Protected folders (reserved) and schedule change control (a paused draft) are part of the Enterprise plan with the Governance pack. A campaign that locks a playlist to display 3 or beyond of a video wall (displays) is part of Plus; a lock to display 2 or lower is open on every plan. The problem names the feature, the project's plan and required_plan."
+          description: "feature_not_in_plan — Campaigns are part of the Plus plan. Protected folders (reserved) and schedule change control (a paused draft) are part of the Enterprise plan with the Governance pack. A campaign lock (displays) naming display 2 or higher also requires video_walls (Plus). The problem names the feature, the project's plan and required_plan."
           content:
             application/problem+json:
               schema:
@@ -28212,7 +28230,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: 'Per-play records: one row per accepted playback.media_started (or legacy playback.video_started) and one row per accepted playback.application_started (release_id set, media fields empty) of the calling project, oldest first by received_at, ties by insertion. from (inclusive) and to (exclusive) bound received_at; to defaults to now, from to 24 hours before to, and the range is at most 31 days (invalid_request otherwise). The newest 5 seconds are not returned yet: the effective to is at most now minus 5 seconds (settle lag), so a live tail never skips a row that commits behind its cursor. screen_id, media_id, playlist_id (the playlist the start was shown from), and tag (a screen tag the screen carried when the play was received) filter. A playlist_id page may hold fewer than limit rows, even none, with a next_cursor when a long stretch of plays of other playlists was scanned; null still ends the range. JSON is a page of at most limit rows (default 200, at most 1000) with next_cursor, null at the end of the range; pass it back as cursor with the same filters. order=desc (or before) pages newest first within the same range: next_cursor is then the cursor of the oldest returned row, null at the start of the range, and is passed back as before (exclusive) with the same filters; order=asc with before is refused with invalid_request naming order, and cursor with a newest-first page naming cursor. A newest-first page may hold fewer than limit rows, even none, with a next_cursor; null still ends it. A later page never skips a row that existed when the earlier page was read and does not repeat one, except that a start the Player re-sent after an unacknowledged report (the same play_id, received a moment later) can appear again on a later page. CSV exports are built client-side by paginating JSON pages. Every JSON page counts as one of the hourly agent requests of the organization and spends the playback-export-org (30 per minute) and playback-export-ip (60 per minute) budgets. Plays are kept for the plan''s event retention (30 days is the shipped floor; plan-based retention uses the plan''s own 7- or 90-day window). A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise).'
+      description: 'Per-play records: one row per accepted playback.media_started (or legacy playback.video_started) and one row per accepted playback.application_started (release_id set, media fields empty) of the calling project, oldest first by received_at, ties by insertion. from (inclusive) and to (exclusive) bound received_at; to defaults to now, from to 24 hours before to, and the range is at most 31 days (invalid_request otherwise). The newest 5 seconds are not returned yet: the effective to is at most now minus 5 seconds (settle lag), so a live tail never skips a row that commits behind its cursor. screen_id, media_id, playlist_id (the playlist the start was shown from), and tag (a screen tag the screen carried when the play was received) filter. A playlist_id page may hold fewer than limit rows, even none, with a next_cursor when a long stretch of plays of other playlists was scanned; null still ends the range. JSON is a page of at most limit rows (default 200, at most 1000) with next_cursor, null at the end of the range; pass it back as cursor with the same filters. order=desc (or before) pages newest first within the same range: next_cursor is then the cursor of the oldest returned row, null at the start of the range, and is passed back as before (exclusive) with the same filters; order=asc with before is refused with invalid_request naming order, and cursor with a newest-first page naming cursor. A newest-first page may hold fewer than limit rows, even none, with a next_cursor; null still ends it. A later page never skips a row that existed when the earlier page was read and does not repeat one, except that a start the Player re-sent after an unacknowledged report (the same play_id, received a moment later) can appear again on a later page. CSV exports are built client-side by paginating JSON pages. Every JSON page counts as one of the hourly agent requests of the organization and spends the playback-export-org (30 per minute) and playback-export-ip (60 per minute) budgets. Individual plays are kept for 72 hours, or 90 days on Enterprise. Older receipts keep their original expiry. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise).'
       security:
         - projectBearer: []
       parameters:
@@ -28268,7 +28286,7 @@ paths:
     get:
       x-screenrig-access: read
       operationId: getPlaybackTotalsInProject
-      description: 'Part of play totals (play_totals, the Plus plan; feature_not_in_plan, 402, otherwise), and a file (format pdf) is log exports, part of the Premium plan (log_exports) too. Play totals of the calling project over inclusive UTC days, read from the daily rollups: by=day returns one row per day with plays (screen_id or media_id narrows it to one screen or media), by=screen and by=media rank the busiest screens or media (top, at most 100), and by=screen_day returns the day series of the top screens (top at most 10). day_to defaults to today (UTC) and day_from to 29 days before it. A day series spans at most 366 days (92 when narrowed to a screen or media); a ranking at most 92. Counts include every start the project has recorded, including those stored before play rollups existed. Rollups follow ingestion by up to about 21 minutes. truncated is true when a ranking was built from slices of a window too large for one read: it covers the best keys of each slice. Not rate limited. It counts as one of the hourly agent requests of the organization. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise); the PDF form follows the same rule.'
+      description: 'Part of play totals (play_totals, the Plus plan; feature_not_in_plan, 402, otherwise), and a file (format pdf) is log exports, part of the Premium plan (log_exports) too. Play totals of the calling project over inclusive UTC days, read from the daily rollups: by=day returns one row per day with plays (screen_id or media_id narrows it to one screen or media), by=screen and by=media rank the busiest screens or media (top, at most 100), and by=screen_day returns the day series of the top screens (top at most 10). day_to defaults to today (UTC) and day_from to 29 days before it. A day series spans at most 366 days (92 when narrowed to a screen or media); a ranking at most 92. Counts include every start the project has recorded, including those stored before play rollups existed. Totals normally update within an hour. Late receipts are reconciled daily. truncated is true when a ranking was built from slices of a window too large for one read: it covers the best keys of each slice. Not rate limited. It counts as one of the hourly agent requests of the organization. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise); the PDF form follows the same rule.'
       security:
         - projectBearer: []
       parameters:
@@ -28314,7 +28332,7 @@ paths:
     get:
       x-screenrig-access: read
       operationId: getPlaybackCompletenessInProject
-      description: 'Part of play totals (play_totals, the Plus plan; feature_not_in_plan, 402, otherwise), and a file (format pdf) is log exports, part of the Premium plan (log_exports) too. How many of the plays the screens made reached the backend, and where the missing ones were. Players number their media starts, so a start that never arrived leaves a hole in the numbering, for example when a screen stays offline past its 24 hour report queue or the queue drops reports. Over the inclusive UTC days day_from to day_to (day_to defaults to today, UTC, and day_from to 29 days before it; the window spans at most 92 days) the answer holds measured_plays, the numbered plays that arrived; missing_plays, the numbers the Players skipped; completeness, measured_plays over their sum, null when both are 0; days, the same three figures for each day that has any, oldest first, a hole counted on the UTC day of the play after it; and gaps, the holes newest first, each with its screen_id, its day, from and to (the start times of the plays on either side of it) and missing_plays. screen_id narrows days and gaps to one screen; limit (default 100, at most 500) caps gaps, and truncated is true when more exist. A switched-off screen makes no plays and leaves no gap. Plays without a number (older Players, starts stored before play numbers) are not measured: they are in play_count of GET /api/playback/totals and in none of these figures. Not rate limited. It counts as one of the hourly agent requests of the organization. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise); the PDF form follows the same rule.'
+      description: 'Part of play totals (play_totals, the Plus plan; feature_not_in_plan, 402, otherwise), and a file (format pdf) is log exports, part of the Premium plan (log_exports) too. How many of the plays the screens made reached the backend, and where the missing ones were. This report updates daily. Players number their media starts, so a start that never arrived leaves a hole in the numbering, for example when a screen stays offline past its 24 hour report queue or the queue drops reports. Over the inclusive UTC days day_from to day_to (day_to defaults to today, UTC, and day_from to 29 days before it; the window spans at most 92 days) the answer holds measured_plays, the numbered plays that arrived; missing_plays, the numbers the Players skipped; completeness, measured_plays over their sum, null when both are 0; days, the same three figures for each day that has any, oldest first, a hole counted on the UTC day of the play after it; and gaps, the holes newest first, each with its screen_id, its day, from and to (the start times of the plays on either side of it) and missing_plays. screen_id narrows days and gaps to one screen; limit (default 100, at most 500) caps gaps, and truncated is true when more exist. A switched-off screen makes no plays and leaves no gap. Plays without a number (older Players, starts stored before play numbers) are not measured: they are in play_count of GET /api/playback/totals and in none of these figures. Not rate limited. It counts as one of the hourly agent requests of the organization. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise); the PDF form follows the same rule.'
       security:
         - projectBearer: []
       parameters:
@@ -30774,7 +30792,7 @@ components:
       additionalProperties: false
       required: [type, id, name]
       properties:
-        type: {type: string, enum: [playlist, screen, creative, media, campaign, screen_folder], description: "media is the pending media item of a selector_refresh review. campaign and screen_folder are the subject of a protected_change; a screens_move names screen with no id and the name 'screens moved'."}
+        type: {type: string, enum: [playlist, screen, creative, media, campaign, screen_folder, project], description: "media is the pending media item of a selector_refresh review. campaign, screen_folder and project are the subject of a protected_change; a screens_move names screen with no id and the name 'screens moved'."}
         id: {type: string}
         name: {type: string, description: "The playlist, screen or media file name, or for several screens a summary such as '4 screens' or 'tag lobby'."}
     ReviewImpact:
@@ -31260,13 +31278,21 @@ components:
       type: object
       additionalProperties: false
       required: [subkind]
-      description: "The stored input of a protected_change review, applied through the owning service when a second approver approves. Exactly one of campaign, folder and move is present, as subkind names. Approval replays at base_revision; a campaign or folder that moved on makes the review stale (review_stale)."
+      description: "The stored input of a protected_change review, applied through the owning service when a second approver approves. Exactly one of campaign, folder, project and move is present, as subkind names. Approval replays at base_revision; a campaign, folder or project that moved on makes the review stale (review_stale)."
       properties:
-        subkind: {type: string, enum: [campaign_create, campaign_update, campaign_delete, folder_create, folder_update, folder_delete, folder_unprotect, screens_move]}
+        subkind: {type: string, enum: [campaign_create, campaign_update, campaign_delete, folder_create, folder_update, folder_delete, folder_unprotect, project_default, screens_move]}
         reason: {type: string, enum: [agent_controls], description: "Present when the change reaches no protected screen and is held because its organization's agent controls hold the agent's fleet and campaign changes for review (fleet_approval). That review is decided by any approver, not a second one."}
         campaign: {$ref: "#/components/schemas/ReviewProtectedCampaign"}
         folder: {$ref: "#/components/schemas/ReviewProtectedFolder"}
+        project: {$ref: "#/components/schemas/ReviewProtectedProject"}
         move: {$ref: "#/components/schemas/ReviewProtectedMove"}
+    ReviewProtectedProject:
+      type: object
+      additionalProperties: false
+      description: A project_default, the default_playlist_id of PATCH /api/project.
+      properties:
+        default_playlist_id: {type: string, description: "The new default playlist; absent clears it."}
+        base_revision: {type: integer, minimum: 1, description: "The project revision the change was proposed against."}
     ReviewProtectedCampaign:
       type: object
       additionalProperties: false
@@ -33528,8 +33554,8 @@ components:
     ProjectPatch:
       type: object
       additionalProperties: false
-      required:
-        - name
+      minProperties: 1
+      description: Send name and/or default_playlist_id (two writes, name first), or welcome_playlist_id alone.
       properties:
         project_id:
           type: string
@@ -33538,6 +33564,13 @@ components:
           description: Expected project ID. The server refuses the action if the current credential or cookie session targets another project; browser clients send the page's project ID.
         name:
           $ref: '#/components/schemas/ProjectName'
+        default_playlist_id:
+          anyOf: [{type: string, minLength: 1}, {type: "null"}]
+          description: "The playlist a screen with no playlist of its own plays when no folder holding it sets a default; null clears it. A folder's default_playlist_id and the screen's own playlist_id come first."
+        welcome_playlist_id:
+          type: string
+          minLength: 1
+          description: "Choose the project's approved Welcome starter for its first screen when welcome_available is true. This never makes it an inherited default."
     DashboardProjectReference:
       type: object
       additionalProperties: false
@@ -35259,6 +35292,25 @@ components:
           type: integer
           minimum: 0
           description: Revision of agent_changes_require_review; PUT /api/project/review-policy takes it as If-Match.
+        default_playlist_id:
+          type: string
+          minLength: 1
+          description: "The project's default playlist: what a screen with no playlist of its own plays when no folder holding it sets a default (the screen's own playlist and the nearest folder default come first). Absent when the project sets none; PATCH /api/project sets it."
+        welcome_available:
+          type: boolean
+          readOnly: true
+          description: "True while the original project of a new organization awaits its first successful screen pairing. Absent otherwise."
+        welcome_playlist_id:
+          type: string
+          minLength: 1
+          description: "The editable Welcome playlist chosen for the first screen. Absent when no choice is pending."
+        default_playlist_changed_at:
+          type: string
+          format: date-time
+          description: "When default_playlist_id was last written, set or cleared. Absent when the project never wrote it. Read-only."
+        levels:
+          $ref: '#/components/schemas/ScreenLevelChanges'
+          description: "Only in the answer to a PATCH that changed default_playlist_id: the project default the screens playing it gained or lost."
     RuntimeChrome:
       type: object
       additionalProperties: true
@@ -35796,7 +35848,7 @@ components:
       additionalProperties: false
       required: [region, orientation]
       description: >-
-        A strip drawn over the page along one edge of a display: a header at the top, a footer at the bottom, a side at the right edge at full height. orientation is the orientation of the display it is made for, as the viewer sees it after rotation. Every page has the same canvas (width and height); a header or footer is wider than tall and a side taller than wide, with the long side at least twice the short side, else 400 invalid_request at pages[i].canvas. The playlist holds image and card primitives only (a video, stream, iframe, application or ad slot page is refused) and has no soundtrack (audio is refused); a primitive names no displays. A region playlist is never a screen default, a folder default or a takeover: it plays as a schedule entry or a campaign with covers set to its region (covers main and the full page refuse it), and covers header, footer or side needs a region playlist of that region. The entry or campaign is refused with 409 playlist_format_mismatch when the strip is laid out on none of the displays it targets: a strip is laid out on a display of its orientation, judged on the surface the Player reports after rotation (the screen's wall rotation when it has not reported one), and only while it would cover no more than half of the display (its height for a header or footer, its width for a side). A campaign is refused only when it is laid out on none of the screens of its audience; on a screen of a mixed audience where it is not, the campaign leaves that screen's stack and its explanation says region_not_laid_out. A format change that moves a playlist into or out of a region, or to another region, is refused with 409 resource_conflict while a screen schedule, takeover or default, a folder default or a campaign uses it.
+        A strip drawn over the page along one edge of a display: a header at the top, a footer at the bottom, a side at the right edge at full height. orientation is the orientation of the display it is made for, as the viewer sees it after rotation. Every page has the same canvas (width and height); a header or footer is wider than tall and a side taller than wide, with the long side at least twice the short side, else 400 invalid_request at pages[i].canvas. The playlist holds image and card primitives only (a video, stream, iframe, application or ad slot page is refused) and has no soundtrack (audio is refused); a primitive names no displays. A region playlist is never a screen default, a folder default or a takeover: it plays as a schedule entry or a campaign with covers set to its region (covers main and the full page refuse it), and covers header, footer or side needs a region playlist of that region. The entry or campaign is refused with 409 playlist_format_mismatch when the strip is laid out on none of the displays it targets: a strip is laid out on a display of its orientation, judged on the surface the Player reports after rotation (the screen's wall rotation when it has not reported one), and only while it would cover no more than half of the display (its height for a header or footer, its width for a side). A campaign is refused only when it is laid out on none of the screens of its audience; on a screen of a mixed audience where it is not, the campaign leaves that screen's stack and its explanation says region_not_laid_out. A format change that moves a playlist into or out of a region, or to another region, is refused with 409 resource_conflict while a screen schedule, takeover or default, a folder default, the project default or a campaign uses it.
       properties:
         region: {type: string, enum: [header, footer, side]}
         orientation: {type: string, enum: [landscape, portrait]}
@@ -35890,11 +35942,11 @@ components:
       type: object
       additionalProperties: false
       required: [starter]
-      description: "Adds the built-in Urgent notice template (a headline and a message). Send only starter, and optionally name."
+      description: "Adds a built-in starter. urgent-notice is a template (a headline and a message). welcome, menu, classes, numbers and offers are plain playlists (Welcome to screenRIG, Menu, Classes, Numbers, Offers): their pictures and videos become the project's own media, imported from screenRIG's public static resources while the request waits, and Welcome starts each loop with a 19-second film followed by six pages. Its weather units and clock follow the organization's country. welcome is screenRIG's own and is refused under another brand (starter_not_for_brand). When the media have not all imported in time the answer is dependency_unavailable with Retry-After; they keep importing, so the same request again completes at once. The new playlist's starter member names the starter. Send only starter, and optionally name."
       properties:
         context: {type: string, maxLength: 8192, description: "The new object's context: markdown saying what it is for, where it is used and how it stays current (at most 8 KiB). An MCP tool call without one is context_required; another agent's create without one is answered with a context_missing warning."}
         name: {type: string, minLength: 1, maxLength: 120}
-        starter: {type: string, enum: [urgent-notice]}
+        starter: {type: string, enum: [urgent-notice, welcome, menu, classes, numbers, offers]}
     PlaylistCreateRequest:
       description: "A playlist's pages, or a template to make it from, or the built-in starter."
       oneOf:
@@ -37105,6 +37157,7 @@ components:
         template_id: {type: string, description: "Present on a playlist made from a template: the template."}
         template_revision: {type: integer, description: "The template revision the pages were built from."}
         values: {type: object, additionalProperties: {type: string}, description: "The field values of a playlist made from a template."}
+        starter: {type: string, enum: [urgent-notice, welcome, menu, classes, numbers, offers], readOnly: true, description: "The built-in starter the playlist was created from (POST /api/playlists with starter); it never changes. Absent on every other playlist."}
         approved_revision: {type: integer, minimum: 0, description: "The revision a person approved; it equals revision for every playlist that can reach a screen. 0: proposed by a Propose credential and never approved, so no screen can use it (playlist_not_approved) and the runtime treats it as missing."}
         approval: {$ref: "#/components/schemas/PlaylistApproval"}
         created_at: {type: string, format: date-time, description: "When the playlist was created. Read-only."}
@@ -37483,7 +37536,7 @@ components:
       additionalProperties: false
       required: [outputs, arrangement]
       description: >-
-        How a screen's Player lays out its outputs: one to twelve. Two or more outputs show one canvas (a video wall) and need a Player that declared the display.wall host capability; one output is a single screen turned by rotation and needs display.rotate (docs/player-compatibility.md §6.5, §6.8). A playlist with a format spans a wall of two or more outputs. arrangement is row for one output. A wall of one or two outputs needs no plan feature; three or more need video_walls and more than three large_walls.
+        How a screen's Player lays out its outputs: one to twelve. Two or more outputs show one canvas (a video wall) and need a Player that declared the display.wall host capability; one output is a single screen turned by rotation and needs display.rotate (docs/player-compatibility.md §6.5, §6.8). A playlist with a format spans a wall of two or more outputs. arrangement is row for one output. One output needs no plan feature. Two or more need video_walls and more than three also need large_walls.
       properties:
         outputs: {type: array, minItems: 1, maxItems: 12, uniqueItems: true, items: {type: string, pattern: "^[A-Za-z0-9._-]{1,64}$"}, description: "Output names as the Player reports them (observation surface ids), in physical order: left to right, then top to bottom."}
         arrangement: {type: string, enum: [row, column, grid]}
@@ -37500,7 +37553,7 @@ components:
         arrangement: {type: string, enum: [row, column, grid], default: row}
         columns: {type: integer, minimum: 2, maximum: 6, description: "Outputs per row of a grid. Required for arrangement grid and not allowed otherwise; the outputs divide into at least 2 rows. Echoed for a grid only."}
         rotation: {type: integer, enum: [0, 90, 180, 270], default: 0, description: "Clockwise degrees applied to every output; 90 and 270 mean portrait panels."}
-    ScreenPatch: {type: object, additionalProperties: false, minProperties: 1, properties: {name: {type: string, minLength: 1, maxLength: 120}, playlist_id: {anyOf: [{type: string, minLength: 1}, {type: "null"}], description: "The screen default: a playlist id assigns it; null clears it; omission preserves it. Takeovers, campaigns, schedules and inherited folder defaults retain precedence. Without effective content the paired Player shows its idle display."}, timezone: {anyOf: [{type: string, minLength: 1, maxLength: 64}, {type: "null"}], description: "The screen's time zone override, an IANA identifier such as America/Los_Angeles; null clears it, so the screen follows its device's zone again. Every screen has an effective_timezone: this override, else the zone the Player reports from its operating system, else UTC. Every civil rule of the screen (page visibility and ad slots, playlist schedules, campaigns, display and reboot schedules, the manifest timezone and {screen.timezone}) is read in it. A change that moves the effective zone remints the manifest revision."}, wall: {anyOf: [{$ref: "#/components/schemas/ScreenWallWrite"}, {type: "null"}], description: "The screen's video wall; null clears it. Setting one needs a Player that declared the display.wall host capability, else 409 wall_unsupported. Changing it remints the manifest revision."}, tags: {$ref: "#/components/schemas/ScreenTags"}, fields: {anyOf: [{type: object, propertyNames: {pattern: "^[a-z0-9_]{1,32}$"}, additionalProperties: {anyOf: [{type: string, minLength: 1, maxLength: 200}, {type: "null"}]}}, {type: "null"}], description: "Merges into the screen's own values, such as a store number or a region: a string sets a field, null removes it, and a null fields clears every field. Names are 1 to 32 lower case letters, digits or underscores; values 1 to 200 characters after trimming; a screen carries at most 32 fields. Changing the fields remints the manifest revision of a screen that shows a playlist. Card placements read them through {screen.field.NAME} tokens."}, location: {anyOf: [{$ref: "#/components/schemas/ScreenLocation"}, {type: "null"}], description: "Where the screen is; null clears it. Changing it remints the manifest revision of a screen that shows a playlist. Card placements read it through the {screen.location} token."}, log_level: {anyOf: [{type: string, enum: [debug, info, warn, error]}, {type: "null"}], description: "The lowest log level the screen's Player generates: it writes no log line below it, and error lines are always generated; null clears it (debug, the default). Changing it remints the manifest revision, which carries it as verbosity.logLevel."}, toast_level: {anyOf: [{type: string, enum: [info, alert, error]}, {type: "null"}], description: "The lowest toast level the screen's Player shows: it shows no toast below it, and error toasts are always shown; null clears it (alert, the default; info shows every toast). Changing it remints the manifest revision, which carries it as verbosity.toastLevel."}, display: {anyOf: [{$ref: "#/components/schemas/ScreenDisplayPatch"}, {type: "null"}], description: "The display's settings (display.idle, display.brightness, display.output, display.cec). A member you send replaces it, null clears it, a member you leave out stays; a null display clears all four. display.output other than auto needs a Player that declared display_output.mode and display.cec with take_input true one that declared display_power.cec_active_source, else 409 display_output_unsupported or display_cec_unsupported. Changing any remints the manifest revision of a screen that shows a playlist, and the manifest carries them in the root display member. On a protected screen it is protected_target."}, kiosk: {anyOf: [{$ref: "#/components/schemas/ScreenKioskPatch"}, {type: "null"}], description: "The kiosk lock (kiosk.lock). lock true pins the Player to the screen; false or null releases it. Changing it remints the manifest revision of a screen that shows a playlist, and the manifest carries it as the root member kiosk."}}}
+    ScreenPatch: {type: object, additionalProperties: false, minProperties: 1, properties: {name: {type: string, minLength: 1, maxLength: 120}, playlist_id: {anyOf: [{type: string, minLength: 1}, {type: "null"}], description: "The screen default: a playlist id assigns it; null clears it; omission preserves it. Clearing removes only the screen's own assignment: the screen then plays the default it inherits, its nearest folder's default, else the project's default_playlist_id, and shows its idle display only when neither is set. Takeovers, campaigns and schedules keep their precedence over the default, own or inherited."}, timezone: {anyOf: [{type: string, minLength: 1, maxLength: 64}, {type: "null"}], description: "The screen's time zone override, an IANA identifier such as America/Los_Angeles; null clears it, so the screen follows its device's zone again. Every screen has an effective_timezone: this override, else the zone the Player reports from its operating system, else UTC. Every civil rule of the screen (page visibility and ad slots, playlist schedules, campaigns, display and reboot schedules, the manifest timezone and {screen.timezone}) is read in it. A change that moves the effective zone remints the manifest revision."}, wall: {anyOf: [{$ref: "#/components/schemas/ScreenWallWrite"}, {type: "null"}], description: "The screen's video wall; null clears it. Setting one needs a Player that declared the display.wall host capability, else 409 wall_unsupported. Changing it remints the manifest revision."}, tags: {$ref: "#/components/schemas/ScreenTags"}, fields: {anyOf: [{type: object, propertyNames: {pattern: "^[a-z0-9_]{1,32}$"}, additionalProperties: {anyOf: [{type: string, minLength: 1, maxLength: 200}, {type: "null"}]}}, {type: "null"}], description: "Merges into the screen's own values, such as a store number or a region: a string sets a field, null removes it, and a null fields clears every field. Names are 1 to 32 lower case letters, digits or underscores; values 1 to 200 characters after trimming; a screen carries at most 32 fields. Changing the fields remints the manifest revision of a screen that shows a playlist. Card placements read them through {screen.field.NAME} tokens."}, location: {anyOf: [{$ref: "#/components/schemas/ScreenLocation"}, {type: "null"}], description: "Where the screen is; null clears it. Changing it remints the manifest revision of a screen that shows a playlist. Card placements read it through the {screen.location} token."}, log_level: {anyOf: [{type: string, enum: [debug, info, warn, error]}, {type: "null"}], description: "The lowest log level the screen's Player generates: it writes no log line below it, and error lines are always generated; null clears it (debug, the default). Changing it remints the manifest revision, which carries it as verbosity.logLevel."}, toast_level: {anyOf: [{type: string, enum: [info, alert, error]}, {type: "null"}], description: "The lowest toast level the screen's Player shows: it shows no toast below it, and error toasts are always shown; null clears it (alert, the default; info shows every toast). Changing it remints the manifest revision, which carries it as verbosity.toastLevel."}, display: {anyOf: [{$ref: "#/components/schemas/ScreenDisplayPatch"}, {type: "null"}], description: "The display's settings (display.idle, display.brightness, display.output, display.cec). A member you send replaces it, null clears it, a member you leave out stays; a null display clears all four. display.output other than auto needs a Player that declared display_output.mode and display.cec with take_input true one that declared display_power.cec_active_source, else 409 display_output_unsupported or display_cec_unsupported. Changing any remints the manifest revision of a screen that shows a playlist, and the manifest carries them in the root display member. On a protected screen it is protected_target."}, kiosk: {anyOf: [{$ref: "#/components/schemas/ScreenKioskPatch"}, {type: "null"}], description: "The kiosk lock (kiosk.lock). lock true pins the Player to the screen; false or null releases it. Changing it remints the manifest revision of a screen that shows a playlist, and the manifest carries it as the root member kiosk."}}}
     ScreenDisplayIdle:
       type: object
       additionalProperties: false
@@ -37714,7 +37767,7 @@ components:
       description: >-
         An assignment of a screen's playlist (patchScreenPlaylist). The body has no other member.
       properties:
-        playlist_id: {anyOf: [{type: string, minLength: 1}, {type: "null"}], description: "The screen default playlist; null clears its own assignment. A takeover, campaign, schedule entry or inherited folder default can still show content; otherwise the paired Player shows its idle display."}
+        playlist_id: {anyOf: [{type: string, minLength: 1}, {type: "null"}], description: "The screen default playlist; null clears its own assignment, after which the screen plays the default it inherits (its nearest folder's default, else the project's default_playlist_id). A takeover, campaign or schedule entry can also show content; with no inherited default the paired Player shows its idle display."}
     PairScreen: {type: object, additionalProperties: false, required: [code], properties: {context: {type: string, maxLength: 8192, description: "The new object's context: markdown saying what it is for, where it is used and how it stays current (at most 8 KiB). An MCP tool call without one is context_required; another agent's create without one is answered with a context_missing warning."}, code: {type: string, pattern: "^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$"}, label: {type: string, minLength: 1, maxLength: 120}, folder_id: {type: string, minLength: 1, description: "The screen folder the screen lands in; omitted lands it at the project root. A caller limited to screens must send a folder inside its scope (outside_screen_scope otherwise). A folder the project does not hold is invalid_request for a caller of the whole project. Part of the idempotent request: another folder_id under the same Idempotency-Key is idempotency_mismatch."}}}
     ProvisionScreen: {type: object, additionalProperties: false, properties: {context: {type: string, maxLength: 8192, description: "The new object's context: markdown saying what it is for, where it is used and how it stays current (at most 8 KiB). An MCP tool call without one is context_required; another agent's create without one is answered with a context_missing warning."}, label: {type: string, minLength: 1, maxLength: 120}, folder_id: {type: string, minLength: 1, description: "The screen folder the screen lands in, as on PairScreen."}}}
     ScreenProvisioning: {type: object, additionalProperties: false, required: [screen, public_url, provisioning_url, expires_at], properties: {warnings: {type: array, maxItems: 9, items: {$ref: "#/components/schemas/ObjectContextWarning"}, description: "Only when the new screen's context was not stored: context_not_stored."}, screen: {$ref: "#/components/schemas/Screen"}, public_url: {type: string, format: uri}, provisioning_url: {type: string, pattern: "^https?://[^#]+/s/[^#]+#provision=[A-Za-z0-9_-]{43}$"}, expires_at: {type: string, format: date-time}}}
@@ -38088,7 +38141,7 @@ components:
       additionalProperties: false
       required: [gained, lost]
       description: >-
-        What a write does to the schedules of the screens it changes: the campaigns whose audience they enter (gained) or leave (lost), and the folder default playlists that start or stop being their default. screens counts the affected screens per level. On a tag write a campaign entry reports audience membership: every live campaign the screens enter or leave, whether or not it plays there, which depends on the screen's default playlist. A move or folder change lists the campaigns whose folder audience moves on screens that play them.
+        What a write does to the schedules of the screens it changes: the campaigns whose audience they enter (gained) or leave (lost), and the folder or project default playlists that start or stop being their default. screens counts the affected screens per level. On a tag write a campaign entry reports audience membership: every live campaign the screens enter or leave, whether or not it plays there, which depends on the screen's default playlist. A move or folder change lists the campaigns whose folder audience moves on screens that play them.
       properties:
         gained: {type: array, maxItems: 1100, items: {$ref: "#/components/schemas/ScreenLevelChange"}}
         lost: {type: array, maxItems: 1100, items: {$ref: "#/components/schemas/ScreenLevelChange"}}
@@ -38097,7 +38150,7 @@ components:
       additionalProperties: false
       required: [source, id, playlist_id, screens]
       properties:
-        source: {type: string, enum: [campaign, folder], description: "campaign: a campaign (id) whose audience the screens enter or leave. folder: the default playlist of folder id."}
+        source: {type: string, enum: [campaign, folder, project], description: "campaign: a campaign (id) whose audience the screens enter or leave. folder: the default playlist of folder id. project: the project's default playlist (id is the project)."}
         id: {type: string}
         name: {type: string}
         playlist_id: {type: string}
@@ -38139,10 +38192,10 @@ components:
       additionalProperties: false
       required: [id, source, playlist_id]
       description: >-
-        One level of a screen's stack (packages/schedule-contract SEMANTICS.md, Levels and the stack). id is takeover, campaign:ID, schedule:ENTRY_ID, default, or folder:FOLDER_ID; record_id names the campaign, entry or folder, name the campaign's or folder's name. rule absent always holds.
+        One level of a screen's stack (packages/schedule-contract SEMANTICS.md, Levels and the stack). id is takeover, campaign:ID, schedule:ENTRY_ID, default, folder:FOLDER_ID or project; record_id names the campaign, entry, folder or project, name the campaign's, folder's or project's name. rule absent always holds.
       properties:
         id: {type: string}
-        source: {type: string, enum: [takeover, campaign, schedule, default, folder]}
+        source: {type: string, enum: [takeover, campaign, schedule, default, folder, project]}
         playlist_id: {type: string}
         rule: {$ref: "#/components/schemas/StackLevelRule"}
         covers: {type: string, enum: [main, header, footer, side], description: "Absent: the full page, which reaches main. header, footer and side are strips drawn over the page for a region playlist."}
@@ -38357,10 +38410,10 @@ components:
       additionalProperties: false
       required: [id, source]
       description: >-
-        The playlist the screen's runtime manifest is built from: the takeover, else the first campaign that applies (entry_id is the campaign id), else the first matching playlist schedule entry (entry_id), else the assigned default, else the default playlist of the nearest folder holding the screen (source folder, entry_id the folder id). until is the next instant this is known to change (takeover end or the next schedule boundary within eight days), absent when nothing time-based changes it. The boundary worker applies a change at most 60 seconds late. A takeover or entry whose playlist cannot be shown is skipped. Absent when the screen shows no playlist.
+        The playlist the screen's runtime manifest is built from: the takeover, else the first campaign that applies (entry_id is the campaign id), else the first matching playlist schedule entry (entry_id), else the assigned default, else the default playlist of the nearest folder holding the screen that sets one (source folder, entry_id the folder id), else the project's default playlist (source project, entry_id the project id). until is the next instant this is known to change (takeover end or the next schedule boundary within eight days), absent when nothing time-based changes it. The boundary worker applies a change at most 60 seconds late. A takeover or entry whose playlist cannot be shown is skipped. Absent when the screen shows no playlist.
       properties:
         id: {type: string}
-        source: {type: string, enum: [takeover, campaign, schedule, default, folder]}
+        source: {type: string, enum: [takeover, campaign, schedule, default, folder, project]}
         entry_id: {type: string}
         until: {type: string, format: date-time}
     ScreenPlayerIdentity:
@@ -38445,6 +38498,7 @@ components:
         tags: {$ref: "#/components/schemas/ScreenTags"}
         fields: {type: object, maxProperties: 32, propertyNames: {pattern: "^[a-z0-9_]{1,32}$"}, additionalProperties: {type: string, minLength: 1, maxLength: 200}, description: "The project's own values for this screen, such as a store number or a region. Absent when none are set. Set by ScreenPatch; changing them remints the manifest revision of a screen that shows a playlist. Card placements read them through {screen.field.NAME} tokens. Never authorization."}
         location: {$ref: "#/components/schemas/ScreenLocation", description: "Where the screen is. Absent when unset. Set by ScreenPatch; changing it remints the manifest revision of a screen that shows a playlist. Card placements read it through the {screen.location} token. Never authorization."}
+        location_source: {type: string, enum: [connection], description: "Where location came from when the backend derived it rather than a person or an agent: connection is the approximate place (a city-level point and a name such as Vancouver, BC) of the Player's own connection when it paired. Only a project's first screen takes one, and only while no other screen of the project has a location. Absent for a location someone set; any ScreenPatch of location clears it. Read-only."}
         position: {$ref: "#/components/schemas/ScreenPosition", description: "Where a person placed the screen on the project's custom map. Absent when unplaced. Set by patchScreenPosition; it changes no manifest."}
         log_level: {type: string, enum: [debug, info, warn, error], description: "The lowest log level the screen's Player generates; error lines are always generated. Absent when unset, and the Player then generates every level. Set by ScreenPatch; changing it remints the manifest revision."}
         toast_level: {type: string, enum: [info, alert, error], description: "The lowest toast level the screen's Player shows; error toasts are always shown. Absent when unset, and the Player then shows alert and error toasts. Set by ScreenPatch; changing it remints the manifest revision."}
@@ -41568,7 +41622,7 @@ components:
         from: {type: string, format: date-time}
         to: {type: string, format: date-time}
         playlist_id: {type: string}
-        source: {type: string, enum: [takeover, campaign, schedule, default]}
+        source: {type: string, enum: [takeover, campaign, schedule, default, folder, project]}
         entry_id: {type: string}
     ScreenNotJudged:
       type: object
@@ -44657,6 +44711,25 @@ components:
         viewer_can_approve:
           type: boolean
           description: The signed-in person may decide reviews and grant Manage access.
+        default_playlist_id:
+          type: string
+          minLength: 1
+          description: "The project's default playlist, what a screen with no playlist of its own plays when no folder holding it sets a default. Absent when the project sets none."
+        welcome_available:
+          type: boolean
+          readOnly: true
+          description: "True while the original project of a new organization awaits its first successful screen pairing. Absent otherwise."
+        welcome_playlist_id:
+          type: string
+          minLength: 1
+          description: "The editable Welcome playlist chosen for the first screen. Absent when no choice is pending."
+        default_playlist_changed_at:
+          type: string
+          format: date-time
+          description: "When default_playlist_id was last written, set or cleared. Absent when the project never wrote it. Read-only."
+        levels:
+          $ref: '#/components/schemas/ScreenLevelChanges'
+          description: "Only in the answer to a PATCH that changed default_playlist_id."
     DashboardBalance:
       type: object
       additionalProperties: false
@@ -45074,6 +45147,7 @@ x-problem-codes:
   - notification_destination_rejected
   - document_not_shared
   - context_required
+  - starter_not_for_brand
   - context_too_large
   - context_contains_credential
   - support_conversation_closed
