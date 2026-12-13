@@ -30389,6 +30389,100 @@ paths:
           $ref: '#/components/responses/SCIMRateLimited'
         default:
           $ref: '#/components/responses/SCIMProblem'
+  /api/organizations/{organization_id}/rigly/credits:
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned dashboard origin
+    parameters:
+      - name: organization_id
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      operationId: getRiglyCredits
+      description: >-
+        Reads the balance and maximum task charges for the current session. Requires a full member of the current project. Staff use a personal testing allowance across organizations. It resets at midnight UTC and never draws from purchased credits. Staff cannot start purchases. Only designated organization administrators receive an account token to settle purchases. Purchased credits are shared within the organization and separate from the billing wallet.
+      security:
+        - dashboardSession: []
+      responses:
+        '200':
+          description: Current Rigley credits and result.
+          headers:
+            Cache-Control: {schema: {type: string, enum: ["private, no-store"]}}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiglyCredits'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/organizations/{organization_id}/rigly/transactions:
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned dashboard origin
+    parameters:
+      - name: organization_id
+        in: path
+        required: true
+        schema: {type: string}
+    post:
+      operationId: recordRiglyTransaction
+      description: >-
+        Deliver a signed StoreKit consumable to the current project's organization as a designated admin. The signed Apple transaction ID deduplicates deliveries including notifications. Production accepts only production purchases. Refunds and reversals adjust the same balance.
+      security:
+        - dashboardSession: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AppStoreTransactionRequest'
+      responses:
+        '200':
+          description: Current Rigley credits and result.
+          headers:
+            Cache-Control: {schema: {type: string, enum: ["private, no-store"]}}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiglyCredits'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/organizations/{organization_id}/rigly/turn:
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned dashboard origin
+    parameters:
+      - name: organization_id
+        in: path
+        required: true
+        schema: {type: string}
+    post:
+      operationId: runRiglyTurn
+      description: >-
+        Run one inference for the active project. Requires a full member. Economy uses GPT-6 Luna High and Intelligent uses GPT-6.3 Astra Medium. Local inference never calls this route. Send a fresh task UUID at step zero with credits set to the smaller of the available balance and mode maximum. When the offer includes staff_daily_credits, send staff_allowance set to true on every step. Otherwise omit the field. A change of credit source requires a fresh quote and consent. For each subsequent step keep the same task, tools, prompt, mode and ceiling. Append the returned call and its result to history. Use a new Idempotency-Key per step. A repeated step, repeated key or stale quote returns 409, insufficient credits 402, exhausted daily budget 429. Each successful step settles cumulative metered usage up to the authorized task maximum. Unused credits stay reserved for 30 seconds between read steps. At most five tool calls. Get explicit consent to send the question and tool results through OpenRouter to OpenAI, including the maximum charge, before starting. The client renders previews from names or opaque handles using show, and reviews edits with preview_page_change. The client executes and separately confirms any changes. No credentials, personal sources, screenshots or attachments. Maximum body 64 KiB.
+      security:
+        - dashboardSession: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RiglyTurn'
+      responses:
+        '200':
+          description: Current Rigley credits and result.
+          headers:
+            Cache-Control: {schema: {type: string, enum: ["private, no-store"]}}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiglyReply'
+        default:
+          $ref: '#/components/responses/Problem'
   /api/organizations/{organization_id}/app-store/offer:
     servers:
       - url: https://screenrig.ai
@@ -45023,6 +45117,76 @@ components:
         status:
           type: string
           enum: [active, expired, revoked, refunded]
+    RiglyCredits:
+      type: object
+      additionalProperties: false
+      required: [credits, available, can_purchase, account_token, products, economy_credits, intelligent_credits]
+      properties:
+        credits: {type: integer, minimum: 0, description: Available personal test credits for staff or shared organization credits for other members.}
+        staff_daily_credits: {type: integer, minimum: 1, description: Daily personal testing allowance. Present only for authenticated staff.}
+        available: {type: boolean}
+        can_purchase: {type: boolean}
+        account_token: {type: string}
+        economy_credits: {type: integer, minimum: 1, description: Maximum charge for one Economy task.}
+        intelligent_credits: {type: integer, minimum: 1, description: Maximum charge for one Intelligent task.}
+        products:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [product_id, credits]
+            properties:
+              product_id: {type: string}
+              credits: {type: integer, minimum: 1}
+    RiglyTurn:
+      type: object
+      additionalProperties: false
+      required: [project_id, task_id, mode, credits, prompt, step, tools, history]
+      properties:
+        project_id: {type: string}
+        task_id: {type: string, format: uuid}
+        staff_allowance: {type: boolean, default: false, description: Set true when the quote carries staff_daily_credits. Must match the authenticated staff role.}
+        mode: {type: string, enum: [economy, intelligent]}
+        credits: {type: integer, minimum: 1}
+        prompt: {type: string, minLength: 1, maxLength: 8000}
+        step: {type: integer, minimum: 0, maximum: 5}
+        tools:
+          type: array
+          maxItems: 13
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, description, parameters]
+            properties:
+              name: {type: string}
+              description: {type: string, maxLength: 1024}
+              parameters: {type: object, additionalProperties: true}
+        history:
+          type: array
+          maxItems: 5
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, arguments, result]
+            properties:
+              name: {type: string}
+              arguments: {type: string, maxLength: 4096}
+              result: {type: string, maxLength: 6000}
+    RiglyReply:
+      type: object
+      additionalProperties: false
+      required: [credits, charged, text]
+      properties:
+        credits: {type: integer, minimum: 0}
+        charged: {type: integer, minimum: 0, description: Cumulative task charge including previous steps.}
+        text: {type: string}
+        call:
+          type: object
+          additionalProperties: false
+          required: [name, arguments]
+          properties:
+            name: {type: string}
+            arguments: {type: string, maxLength: 4096}
     AppStoreOffer:
       type: object
       additionalProperties: false
