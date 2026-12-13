@@ -234,7 +234,7 @@ paths:
       security: []
       summary: Send a website contact message
       description: >-
-        Anonymous same-origin JSON intake for the website contact form. Requires the website Origin and an Idempotency-Key of 20-128 letters, digits, hyphens or underscores. Creates no account or session. Saves the message and reply email before acknowledging it; the support worker delivers them to the configured support Slack channel. The visitor-supplied email is contact information, never identity proof. Exact retries return the same acknowledgement without another delivery; a changed body with the same key is idempotency_mismatch. At most 10 new messages per client IP per hour (IPv6 grouped by /64), 3 per email per day and 200 globally per hour; all requests share a 120-per-IP-per-minute limit. Retry-After is authoritative. Messages remain queued during delivery failures; delivered records expire after 30 days. A message that pitches the sender's own services to screenRIG, or asks about a bug bounty without describing a specific vulnerability, is refused with 422 submission_rejected and is not stored.
+        Anonymous same-origin JSON intake for the website contact form. Requires the website Origin and an Idempotency-Key of 20-128 letters, digits, hyphens or underscores. Creates no account or session. Saves the message and reply email before acknowledging it; the support worker delivers them to the configured support Slack channel. The visitor-supplied email is contact information, never identity proof. Exact retries return the same acknowledgement without another delivery; a changed body with the same key is idempotency_mismatch. At most 10 new messages per client IP per hour (IPv6 grouped by /64), 3 per email per day and 200 globally per hour; all requests share a 120-per-IP-per-minute limit. Retry-After is authoritative. Messages remain queued during delivery failures; delivered records expire after 30 days. The default purpose is sales. Only buying inquiries are accepted there. The separate notice form accepts privacy, legal and contractual notices and specific vulnerability reports. Both forms require a matching classification at confidence 0.8 or higher. A mismatch returns 422 submission_rejected with errors[0].reason (sales, notice, support, recovery, deletion, solicitation, bounty or other) and directions. Customers recover sign-in access at /dashboard/login and delete their own account at /dashboard/me. Unavailable screening returns 500 submission_screening_unavailable with Retry-After. Neither refusal saves or forwards the message.
       parameters:
         - name: Origin
           in: header
@@ -253,6 +253,7 @@ paths:
               additionalProperties: false
               required: [email, message]
               properties:
+                purpose: {type: string, enum: [sales, notice], default: sales}
                 email: {type: string, format: email, maxLength: 254}
                 message: {type: string, minLength: 1, maxLength: 4000, description: "Literal message, preserving paragraphs and indentation; whitespace-only text is refused."}
                 website: {type: string, maxLength: 200, description: "Anti-spam field; leave empty."}
@@ -930,7 +931,7 @@ paths:
         description: Backend-owned project dashboard origin
     post:
       operationId: createDashboardSignup
-      description: Creates a self-serve account and signs this browser in. One transaction creates the person with an unverified email address and a verification deadline 72 hours out, registers the passkey from POST /api/signups/passkey-options or stores a policy-valid fallback password, creates the person's organization and project as agent enrollment creates them, makes the person the project owner, stores the marketing email choice, and queues the verification mail (purpose account_email). The website visitor that opened the page is linked to the account and the signup is counted as signed_up. The response sets the dashboard session cookie. The refusals are those of POST /api/signups/passkey-options; a used, expired or mismatched ceremony returns 400 invalid_request. Password sign-in requires email verification; the verification link requires this person's signup session. Limited per client address and per email address.
+      description: Creates a self-serve account and signs this browser in. One transaction creates the person with an unverified email address and a verification deadline 14 days out, registers the passkey from POST /api/signups/passkey-options or stores a policy-valid fallback password, creates the person's organization and project as agent enrollment creates them, makes the person the project owner, stores the marketing email choice, and queues the verification mail (purpose account_email). The website visitor that opened the page is linked to the account and the signup is counted as signed_up. The response sets the dashboard session cookie. The refusals are those of POST /api/signups/passkey-options; a used, expired or mismatched ceremony returns 400 invalid_request. Password sign-in requires email verification; the verification link requires this person's signup session. Limited per client address and per email address.
       security: []
       requestBody:
         required: true
@@ -1057,6 +1058,31 @@ paths:
       responses:
         '204':
           description: The membership ended.
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/project/activity:
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned project dashboard origin
+    get:
+      operationId: listDashboardProjectActivity
+      description: >-
+        The latest 50 configuration changes in the session's project from the past seven days, newest first. Plus includes recent activity for the project owner, an organization administrator or a staff member shadowing the project. Other members receive not_found. Each item identifies who changed what and when. Field changes, request details, filters, pagination and exports belong to the full audit log on Premium.
+      security:
+        - dashboardSession: []
+      responses:
+        '200':
+          description: Recent project activity.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectActivityList'
+        '402':
+          description: 'feature_not_in_plan — Recent project activity requires Plus (activity).'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         default:
           $ref: '#/components/responses/Problem'
   /api/members/{user_id}/activity:
@@ -10345,7 +10371,7 @@ paths:
     post:
       x-screenrig-access: write
       operationId: approveAdvertisingReview
-      description: Approves one exact submitted creative revision. Part of seller ad networks (ad_network, the Plus plan; feature_not_in_plan, 402, otherwise); rejecting or requesting changes stays open on every plan. Approval does not choose the buyer's budget or grant access to its media library. A person must be able to approve reviews (approver_required). The same review is also reachable as kind ad_creative under /api/reviews.
+      description: Approves one exact submitted creative revision. Part of seller ad networks (ad_network, the Plus plan; feature_not_in_plan, 402, otherwise). Approval does not choose the buyer's budget or grant access to its media library. A person must be able to approve reviews (approver_required). The same review is also reachable as kind ad_creative under /api/reviews.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -10382,6 +10408,12 @@ paths:
             schema:
               $ref: '#/components/schemas/AdvertisingReviewRejection'
       responses:
+        '402':
+          description: 'feature_not_in_plan — Review decisions require Plus (review_decisions).'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '200':
           description: Rejected review.
           content:
@@ -15144,7 +15176,7 @@ paths:
       x-screenrig-access: write
       operationId: createServiceClient
       description: >-
-        Creates a service client owned by the project with a name, capabilities (omitted means all six; each must be one the manager holds, else 403), access (read, the default, or manage), and a public JWK key (EC P-384 (recommended), ML-DSA (AKP), OKP Ed25519 or EC P-256; an RSA key is refused) and/or secret true. The secret is returned once, here only. The organization's plan sets its live clients (API keys) across its projects: none on Standard (402 feature_not_in_plan), 1 on Plus, 10 on Premium and Education, no plan cap on Enterprise within a ceiling of 200 (409 service_client_limit_reached past either). A GitHub trust (application_id with github; docs/github-trusts.md) is on every plan and outside the plan's API keys, at most 10 per application (409 github_trust_limit_reached). Agents need identity scope, live identity Manage, their own Manage grant with the project capability on the project, and a live organization admin role; a person uses the dashboard session with project_id and a fresh proof (kind service_client_change, subject the client id, or the project id when creating) in the body. A service token is refused 403. A member limited to screens does not connect agents, issue credentials or manage the project's people: outside_screen_scope (ask the project owner).
+        Creates a service client owned by the project with a name, capabilities (omitted means all six; each must be one the manager holds, else 403), access (read, the default, or manage), and a public JWK key (EC P-384 (recommended), ML-DSA (AKP), OKP Ed25519 or EC P-256; an RSA key is refused) and/or secret true. The secret is returned once, here only. The organization's plan sets its live clients (API keys) across its projects: none on Standard (402 feature_not_in_plan), 3 on Plus, 10 on Premium and Education, no plan cap on Enterprise within a ceiling of 200 (409 service_client_limit_reached past either). A GitHub trust (application_id with github; docs/github-trusts.md) is on every plan and outside the plan's API keys, at most 10 per application (409 github_trust_limit_reached). Agents need identity scope, live identity Manage, their own Manage grant with the project capability on the project, and a live organization admin role; a person uses the dashboard session with project_id and a fresh proof (kind service_client_change, subject the client id, or the project id when creating) in the body. A service token is refused 403. A member limited to screens does not connect agents, issue credentials or manage the project's people: outside_screen_scope (ask the project owner).
       security:
         - agentIdentityBearer: []
         - dashboardSession: []
@@ -25588,6 +25620,12 @@ paths:
             schema:
               $ref: '#/components/schemas/ReviewApproveRequest'
       responses:
+        '402':
+          description: 'feature_not_in_plan — Review decisions require Plus (review_decisions).'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '200':
           description: The approved review, and the dependents' outcomes.
           content:
@@ -25628,6 +25666,12 @@ paths:
             schema:
               $ref: '#/components/schemas/ReviewRejectRequest'
       responses:
+        '402':
+          description: 'feature_not_in_plan — Review decisions require Plus (review_decisions).'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '200':
           description: The rejected review.
           content:
@@ -25658,6 +25702,12 @@ paths:
             schema:
               $ref: '#/components/schemas/ReviewChangesRequest'
       responses:
+        '402':
+          description: 'feature_not_in_plan — Review decisions require Plus (review_decisions).'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '200':
           description: The review, state changes_requested.
           content:
@@ -25702,7 +25752,7 @@ paths:
     put:
       operationId: setProjectReviewPolicy
       description: >-
-        Turns Require review for agent changes on or off. While on, every agent and service client on the project is held to Propose access on every request, whatever its credential carries. The project owner or an admin of the project's organization only (forbidden otherwise); staff shadow sessions cannot change it. If-Match carries review_policy_revision (0 allowed) and is required; a stale value is revision_conflict. Turning it off requires proof, the fresh passkey or password proof agent connection approval uses; turning it on does not. Turning it on is approvals, part of the Enterprise plan (feature_not_in_plan, 402, after the owner check, on a project whose plan lacks it); turning it off is open on every plan. Open reviews stay decidable either way. Appends project.review_policy_changed.
+        Turns Require review for agent changes on or off. While on, every agent and service client on the project is held to Propose access on every request, whatever its credential carries. The project owner or an admin of the project's organization only (forbidden otherwise); staff shadow sessions cannot change it. If-Match carries review_policy_revision (0 allowed) and is required; a stale value is revision_conflict. Turning it off requires proof, the fresh passkey or password proof agent connection approval uses; turning it on does not. Turning it on is approvals, included with Premium, Education and Enterprise (feature_not_in_plan, 402, after the owner check, on a project whose plan lacks it); turning it off is open on every plan. Deciding a review requires Plus regardless of this setting. Appends project.review_policy_changed.
       security:
         - dashboardSession: []
       parameters:
@@ -26111,6 +26161,12 @@ paths:
             schema:
               $ref: '#/components/schemas/ReviewChangesRequest'
       responses:
+        '402':
+          description: 'feature_not_in_plan — Review decisions require Plus (review_decisions).'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '200':
           description: The review, state changes_requested.
           content:
@@ -28985,7 +29041,7 @@ paths:
       x-screenrig-access: write
       operationId: createServiceClientInProject
       description: >-
-        Creates a service client owned by the project with a name, capabilities (omitted means all six; each must be one the manager holds, else 403), access (read, the default, or manage), and a public JWK key (EC P-384 (recommended), ML-DSA (AKP), OKP Ed25519 or EC P-256; an RSA key is refused) and/or secret true. The secret is returned once, here only. The organization's plan sets its live clients (API keys) across its projects: none on Standard (402 feature_not_in_plan), 1 on Plus, 10 on Premium and Education, no plan cap on Enterprise within a ceiling of 200 (409 service_client_limit_reached past either). A GitHub trust (application_id with github; docs/github-trusts.md) is on every plan and outside the plan's API keys, at most 10 per application (409 github_trust_limit_reached). Agents need identity scope, live identity Manage, their own Manage grant with the project capability on the project, and a live organization admin role; a person uses the dashboard session with project_id and a fresh proof (kind service_client_change, subject the client id, or the project id when creating) in the body. A service token is refused 403. A member limited to screens does not connect agents, issue credentials or manage the project's people: outside_screen_scope (ask the project owner).
+        Creates a service client owned by the project with a name, capabilities (omitted means all six; each must be one the manager holds, else 403), access (read, the default, or manage), and a public JWK key (EC P-384 (recommended), ML-DSA (AKP), OKP Ed25519 or EC P-256; an RSA key is refused) and/or secret true. The secret is returned once, here only. The organization's plan sets its live clients (API keys) across its projects: none on Standard (402 feature_not_in_plan), 3 on Plus, 10 on Premium and Education, no plan cap on Enterprise within a ceiling of 200 (409 service_client_limit_reached past either). A GitHub trust (application_id with github; docs/github-trusts.md) is on every plan and outside the plan's API keys, at most 10 per application (409 github_trust_limit_reached). Agents need identity scope, live identity Manage, their own Manage grant with the project capability on the project, and a live organization admin role; a person uses the dashboard session with project_id and a fresh proof (kind service_client_change, subject the client id, or the project id when creating) in the body. A service token is refused 403. A member limited to screens does not connect agents, issue credentials or manage the project's people: outside_screen_scope (ask the project owner).
       security:
         - agentIdentityBearer: []
       requestBody:
@@ -30346,7 +30402,7 @@ paths:
     get:
       operationId: getAppStoreOffer
       description: >-
-        What an organization may buy through the App Store in the screenRIG iPhone and iPad app (bundle ai.screenrig.app), and the account token its purchases carry. Requires a designated admin of the live organization (the person who manages its plan and billing); staff and the admins of the reseller the organization is delegated to may read the offer without products or token, and anyone else answers 404 not_found. An organization delegated to a reseller lists no products: its reseller pays for its plan. account_token is a random UUID the server creates once per organization and keeps: the app passes it to StoreKit as appAccountToken, so every transaction and server notification names its organization. It is the all-zero UUID for a reader who cannot buy. products lists the plans the caller may buy now, one App Store product each: plus, education (only while education_eligible is true) and premium. education_eligible is true when staff verified a K-12 school or district, or when the admin reading the offer has a verified account email address at a K-12 school domain (education_eligibility_source school_email): opening the offer, or recording a transaction, as such an admin makes the organization eligible once, writes an organization audit entry naming the matched domain, and includes Education in the same offer. A staff decision, either way, is final and automatic eligibility never overrides it. A plan the organization already holds through another source (staff, invoicing, another subscription) at the same or a higher level is not offered, except to the person whose App Store subscription holds it, who may change plans within the subscription group. can_purchase is true when products is not empty. subscription is the organization's App Store subscription, or null. Response is private and no-store.
+        What an organization may buy through the App Store in the screenRIG iPhone and iPad app (bundle ai.screenrig.app), and the account token its purchases carry. Requires a designated admin of the live organization (the person who manages its plan and billing); staff and the admins of the reseller the organization is delegated to may read the offer without products or token, and anyone else answers 404 not_found. An organization delegated to a reseller lists no products: its reseller pays for its plan. account_token is a random UUID the server creates once per organization and keeps: the app passes it to StoreKit as appAccountToken, so every transaction and server notification names its organization. It is the all-zero UUID for a reader who cannot buy. products lists only yearly Plus for eligible Standard organizations without extra featuresets or an active subscription. Existing Education and Premium transactions can still be restored and renewed. education_eligible is true when staff verified a K-12 school or district, or when the admin reading the offer has a verified account email address at a K-12 school domain (education_eligibility_source school_email). Opening the offer or recording a transaction as such an admin makes the organization eligible once and writes an organization audit entry naming the matched domain. A staff decision is final. can_purchase is true when products is not empty. subscription is the organization's App Store subscription, or null. Response is private and no-store.
       security:
         - dashboardSession: []
       responses:
@@ -31792,7 +31848,7 @@ components:
           description: Whom the organization admits to its projects as guests (people whose home is another organization, or who have none). Admins only; absent for anyone else. Present for every admin, with mode allow until one is set.
         education_eligible:
           type: boolean
-          description: The organization is a K-12 school or district, which lets its admins buy the Education plan (getAppStoreOffer). Always present; false until staff verify it (putDashboardStaffOrganizationEducationEligible) or an admin who may buy opens the offer with a verified K-12 school email address.
+          description: The organization is a K-12 school or district (getAppStoreOffer). Always present; false until staff verify it (putDashboardStaffOrganizationEducationEligible) or an admin who may buy opens the offer with a verified K-12 school email address.
         education_eligibility_source:
           $ref: '#/components/schemas/EducationEligibilitySource'
         library_project_id:
@@ -35989,11 +36045,11 @@ components:
       type: object
       additionalProperties: false
       required: [starter]
-      description: "Adds a built-in starter. urgent-notice is a template (a headline and a message). welcome, menu, classes, numbers and offers are plain playlists (Welcome to screenRIG, Menu, Classes, Numbers, Offers): their pictures and videos become the project's own media, imported from screenRIG's public static resources while the request waits, and Welcome starts each loop with a 19-second film followed by six pages. Its weather units and clock follow the organization's country. welcome is screenRIG's own and is refused under another brand (starter_not_for_brand). When the media have not all imported in time the answer is dependency_unavailable with Retry-After; they keep importing, so the same request again completes at once. The new playlist's starter member names the starter. Send only starter, and optionally name."
+      description: "Adds a built-in starter. urgent-notice is a template (a headline and a message). welcome, menu, weather, offers, classes and numbers are plain playlists. Their pictures and videos become the project's own media, imported from screenRIG's public static resources while the request waits. Welcome to screenRIG starts each loop with a 19-second film followed by six pages. Weather uses the clock and local forecast page from Welcome. Both follow the organization's country for weather units and clock format. welcome is screenRIG's own and is refused under another brand (starter_not_for_brand). When the media have not all imported in time the answer is dependency_unavailable with Retry-After; they keep importing, so the same request again completes at once. The new playlist's starter member names the starter. Send only starter, and optionally name."
       properties:
         context: {type: string, maxLength: 8192, description: "The new object's context: markdown saying what it is for, where it is used and how it stays current (at most 8 KiB). An MCP tool call without one is context_required; another agent's create without one is answered with a context_missing warning."}
         name: {type: string, minLength: 1, maxLength: 120}
-        starter: {type: string, enum: [urgent-notice, welcome, menu, classes, numbers, offers]}
+        starter: {type: string, enum: [urgent-notice, welcome, menu, weather, offers, classes, numbers]}
     PlaylistCreateRequest:
       description: "A playlist's pages, or a template to make it from, or the built-in starter."
       oneOf:
@@ -36089,7 +36145,7 @@ components:
       properties:
         id:
           type: string
-          enum: [video_walls, alert_routing, reports, media_sync, uploaders, api_keys, campaigns, weighted_rotation, takeover, play_totals, health_history, ad_network, connectors, screen_scope, data_conditions, cap_alerts, log_exports, direct_campaigns, library, playlist_templates, sso, audit_log, schedule_calendar, playlist_revisions, screen_map, tags, scim, bi_dashboards, alert_paging, live_view, approvals, schedule_import, keyed_data, agent_controls, security_controls, data_export, player_releases, protected_folders, change_control, momentus, large_walls]
+          enum: [video_walls, alert_routing, reports, media_sync, uploaders, api_keys, campaigns, weighted_rotation, takeover, play_totals, health_history, ad_network, review_decisions, activity, connectors, screen_scope, data_conditions, cap_alerts, log_exports, direct_campaigns, library, playlist_templates, sso, audit_log, schedule_calendar, playlist_revisions, screen_map, tags, approvals, scim, bi_dashboards, alert_paging, live_view, schedule_import, keyed_data, agent_controls, security_controls, data_export, player_releases, protected_folders, change_control, momentus, large_walls]
         enabled: {type: boolean, description: "Whether the project has the feature now."}
         required_plan: {type: string, enum: [plus, premium, enterprise], description: "The lowest generally sold plan that includes the feature, whether or not the project has it. Education, a plan staff assign to verified K-12 schools, is never named."}
         pack: {type: string, enum: [enterprise_governance, enterprise_venue], description: "Present on the four features sold in an Enterprise pack (change_control and protected_folders in enterprise_governance; large_walls and momentus in enterprise_venue): the pack the feature needs beside required_plan, so an Enterprise organization without the pack does not have it. Absent on every other feature."}
@@ -36203,16 +36259,16 @@ components:
           description: The same agent requests in a one-minute fixed window (60 on Standard, Plus, Education and Premium, 300 on Enterprise). "0" means no cap. A request over it is 429 rate_limited with Retry-After and does not count toward the hour.
         agents:
           $ref: "#/components/schemas/McrString"
-          description: The live agents the payer plan allows its organization across all its projects, MCP connections apart (1 on Standard, 3 on Plus, 10 on Education and Premium, no cap on Enterprise). An agent counts while its sign-in waits for approval, and after that while it has connected or renewed its credential in the last 30 days. "0" means no cap. Approving one more is 409 agent_limit_exceeded.
+          description: The live agents the payer plan allows its organization across all its projects, MCP connections apart (1 on Standard, 5 on Plus, 25 on Education and Premium, no cap on Enterprise). An agent counts while its sign-in waits for approval, and after that while it has connected or renewed its credential in the last 30 days. "0" means no cap. Approving one more is 409 agent_limit_exceeded.
         mcp_connections:
           $ref: "#/components/schemas/McrString"
-          description: The live MCP connections (connected apps) the payer plan allows its organization across all its projects, counted as agents are (1 on Standard, 3 on Plus, 10 on Education and Premium, no cap on Enterprise). "0" means no cap. Approving one more is 409 agent_limit_exceeded.
+          description: The live MCP connections (connected apps) the payer plan allows its organization across all its projects, counted as agents are (1 on Standard, 5 on Plus, 25 on Education and Premium, no cap on Enterprise). "0" means no cap. Approving one more is 409 agent_limit_exceeded.
         api_keys:
           $ref: "#/components/schemas/McrString"
-          description: The active API keys (service clients) the payer plan allows its organization across all its projects (none on Standard, whose agents use the API through their own sign-in; 1 on Plus, 10 on Education and Premium, no plan cap on Enterprise, within the service ceiling of 200). "0" means no plan cap and "-1" none, where creating one is 402 feature_not_in_plan. Creating one more is 409 service_client_limit_reached.
+          description: The active API keys (service clients) the payer plan allows its organization across all its projects (none on Standard, whose agents use the API through their own sign-in; 3 on Plus, 10 on Education and Premium, no plan cap on Enterprise, within the service ceiling of 200). "0" means no plan cap and "-1" none, where creating one is 402 feature_not_in_plan. Creating one more is 409 service_client_limit_reached.
         members:
           $ref: "#/components/schemas/McrString"
-          description: The people the payer plan allows its organization, the distinct members of its projects and their outstanding invitations (1 on Standard, 3 on Plus, 10 on Education and Premium, no cap on Enterprise, within the service ceiling of 200). "0" means no cap. Adding one more is 409 member_limit_reached.
+          description: The people the payer plan allows its organization, the distinct members of its projects and their outstanding invitations (1 on Standard, 5 on Plus, 25 on Premium, 60 on Education, no cap on Enterprise, within the service ceiling of 200). "0" means no cap. Adding one more is 409 member_limit_reached.
         api_events:
           $ref: "#/components/schemas/McrString"
           description: Retired, always "0".
@@ -37204,7 +37260,7 @@ components:
         template_id: {type: string, description: "Present on a playlist made from a template: the template."}
         template_revision: {type: integer, description: "The template revision the pages were built from."}
         values: {type: object, additionalProperties: {type: string}, description: "The field values of a playlist made from a template."}
-        starter: {type: string, enum: [urgent-notice, welcome, menu, classes, numbers, offers], readOnly: true, description: "The built-in starter the playlist was created from (POST /api/playlists with starter); it never changes. Absent on every other playlist."}
+        starter: {type: string, enum: [urgent-notice, welcome, menu, weather, offers, classes, numbers], readOnly: true, description: "The built-in starter the playlist was created from (POST /api/playlists with starter); it never changes. Absent on every other playlist."}
         approved_revision: {type: integer, minimum: 0, description: "The revision a person approved; it equals revision for every playlist that can reach a screen. 0: proposed by a Propose credential and never approved, so no screen can use it (playlist_not_approved) and the runtime treats it as missing."}
         approval: {$ref: "#/components/schemas/PlaylistApproval"}
         created_at: {type: string, format: date-time, description: "When the playlist was created. Read-only."}
@@ -41112,6 +41168,24 @@ components:
     ReportColumn: {type: object, additionalProperties: false, required: [key, label, type], properties: {key: {type: string}, label: {type: string}, type: {type: string, enum: [text, int, decimal, percent, hours, date, datetime]}}}
     ReportParam: {type: object, additionalProperties: false, required: [name, description], properties: {name: {type: string}, description: {type: string}}}
     ReportKindInfo: {type: object, additionalProperties: false, required: [kind, title, description, params], properties: {kind: {type: string, description: "Name of the report kind; it is the kind segment of the report route."}, title: {type: string, description: "Display title of the report."}, description: {type: string, description: "What the report contains."}, params: {type: array, items: {$ref: "#/components/schemas/ReportParam"}, description: "Query parameters the report accepts, each with its name and meaning."}}}
+    ProjectActivityList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, at, actor, action, resource]
+            properties:
+              id: {type: string}
+              at: {type: string, format: date-time}
+              actor: {$ref: '#/components/schemas/AuditActor'}
+              action: {type: string, description: "The change, for example screen.update."}
+              resource: {$ref: '#/components/schemas/AuditResource'}
     AuditActorKind: {type: string, enum: [person, agent, service_client, staff, system]}
     AuditSource: {type: string, enum: [dashboard, api, cli, mcp, staff, device, webhook, system], description: "The surface a change came through: a dashboard session, the HTTP API, the screenrig CLI, an MCP tool call, a staff member under a write lease, a signed device call, an inbound webhook, or the server itself (a worker applying an approved change)."}
     AuditActor: {type: object, additionalProperties: false, required: [kind], properties: {kind: {$ref: '#/components/schemas/AuditActorKind'}, id: {type: string}, name: {type: string}}}
@@ -44746,6 +44820,11 @@ components:
           format: date-time
         name:
           $ref: '#/components/schemas/ProjectName'
+        revision:
+          type: integer
+          minimum: 1
+          readOnly: true
+          description: The project revision to send in If-Match on PATCH /api/project. Absent for older projects without a revision.
         agent_changes_require_review:
           type: boolean
           description: While true every agent and service client on the project is held to Propose access.
