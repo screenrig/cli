@@ -372,15 +372,44 @@ async function runCli(dir: string, argv: string[], transport: FakeTransport, sig
   return { code, envelope: JSON.parse(output) };
 }
 
-test("media upload cancels the declared upload whose bytes could not be sent, so the rerun starts clean", async (t) => {
-  const dir = await testTemp("media-put-cut-");
-  t.after(() => rm(dir, { recursive: true, force: true }));
+async function enroll(dir: string): Promise<void> {
   const fs = { mkdir, open, rename, rm, chmod, stat, homedir: () => dir, settings: { XDG_CONFIG_HOME: dir } };
   await writeConfigAtomic(path.join(dir, "screenrig", "config.json"), {
     api_url: "https://api.screenrig.ai", project_id: "prj_AAAAAAAAAAAAAAAAAAAAAAAA", project_name: "Screens",
     organization_id: "org_AAAAAAAAAAAAAAAAAAAAAAAA", organization_name: "Example organization",
     token: "eyJhbGciOiJub25lIn0.eyJ0ZXN0Ijp0cnVlfQ.signature_tokidAAAAAAAAAAAAAAAA_secretsecretsecretsecretsecr",
   }, fs);
+}
+
+test("raw video uploads keep the source handle and declare the actual container", async (t) => {
+  const dir = await testTemp("media-container-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await enroll(dir);
+  const bytes = Buffer.from("000000186674797069736f6d0000000069736f6d61766331", "hex");
+  for (const [name, declared, flags] of [
+    ["Island.v2.webm", "Island.v2.mp4", []],
+    ["Island.v2.webm", "Island.v2.mp4", ["--content-type", "video/mp4"]],
+    ["Island", "Island.mp4", ["--content-type", "video/mp4"]],
+    ["a".repeat(255), "media.mp4", ["--content-type", "video/mp4"]],
+  ] as const) {
+    const file = path.join(dir, name);
+    await writeFile(file, bytes);
+    const transport = memoryBackend();
+    const result = await runCli(dir, ["media", "upload", "--context", "Test context.", file, "--no-transcode", ...flags],
+      transport, async () => ({ status: 200 }));
+    assert.equal(result.code, 0, JSON.stringify(result.envelope));
+    const declaration = transport.calls.find((call) => call.path === "/api/media/uploads")!.body as Record<string, unknown>;
+    assert.equal(declaration.source_filename, name);
+    assert.equal(declaration.filename, declared);
+    assert.equal(declaration.content_type, "video/mp4");
+    assert.equal(result.envelope.data.upload.filename, name + ".mp4");
+  }
+});
+
+test("media upload cancels the declared upload whose bytes could not be sent, so the rerun starts clean", async (t) => {
+  const dir = await testTemp("media-put-cut-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await enroll(dir);
   const file = path.join(dir, "lobby-loop.mp4");
   await writeFile(file, Buffer.from([0, 0, 0, 24, 102, 116, 121, 112]));
   const operation = "op_MEDIAAAAAAAAAAAAAAAAAAAAA";
@@ -417,12 +446,7 @@ test("media upload cancels the declared upload whose bytes could not be sent, so
 test("media upload holds a video to the limit its project's plan states and asks for it only for a video", async (t) => {
   const dir = await testTemp("media-plan-limit-");
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const fs = { mkdir, open, rename, rm, chmod, stat, homedir: () => dir, settings: { XDG_CONFIG_HOME: dir } };
-  await writeConfigAtomic(path.join(dir, "screenrig", "config.json"), {
-    api_url: "https://api.screenrig.ai", project_id: "prj_AAAAAAAAAAAAAAAAAAAAAAAA", project_name: "Screens",
-    organization_id: "org_AAAAAAAAAAAAAAAAAAAAAAAA", organization_name: "Example organization",
-    token: "eyJhbGciOiJub25lIn0.eyJ0ZXN0Ijp0cnVlfQ.signature_tokidAAAAAAAAAAAAAAAA_secretsecretsecretsecretsecr",
-  }, fs);
+  await enroll(dir);
   const video = path.join(dir, "clip.mp4");
   const handle = await open(video, "w");
   await handle.truncate(1_000_001);

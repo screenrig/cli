@@ -9,6 +9,8 @@ import { ExitCode } from "./exit-codes.js";
 import { isValidIdempotencyKey } from "./ids.js";
 import { quotedRevision } from "./if-match.js";
 import {
+  mediaExtension,
+  mediaUploadNames,
   performSignedMediaStreamPut,
   validateMediaUploadSession,
 } from "./media-upload.js";
@@ -33,16 +35,6 @@ const MEDIA_UPLOAD_RATE_LIMIT_RETRIES = 1;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const MEDIA_ID_PATTERN = RESOURCE_ID_PATTERNS.media;
 const CONTROL_PATTERN = /[\u0000-\u001F\u007F]/u;
-
-const EXTENSION_BY_TYPE: Readonly<Record<string, string>> = {
-  "image/png": ".png",
-  "image/jpeg": ".jpg",
-  "image/webp": ".webp",
-  "image/gif": ".gif",
-  "video/mp4": ".mp4",
-  "video/webm": ".webm",
-  "audio/mpeg": ".mp3",
-};
 
 interface JsonRecord {
   [key: string]: unknown;
@@ -157,7 +149,7 @@ function exactKeys(owner: JsonRecord, allowed: readonly string[], name: string):
 }
 
 function canonicalExtension(contentType: string): string {
-  const extension = EXTENSION_BY_TYPE[contentType];
+  const extension = mediaExtension(contentType);
   if (!extension) throw usageError(`Unsupported bundle media content type: ${contentType}.`);
   return extension;
 }
@@ -802,8 +794,8 @@ function existingMediaList(input: unknown): RemoteMedia[] {
   });
 }
 
-function exactMediaMatch(candidate: RemoteMedia, source: PlaylistBundleMedia): boolean {
-  return candidate.filename === source.filename &&
+function exactMediaMatch(candidate: RemoteMedia, source: PlaylistBundleMedia, filename: string): boolean {
+  return candidate.filename === filename &&
     candidate.content_type === source.content_type &&
     candidate.bytes === source.bytes &&
     candidate.sha256 === source.sha256 &&
@@ -1015,6 +1007,11 @@ export async function importPlaylistBundle(options: {
   const admissionLimiter = mediaUploadAdmissionLimiter(options.runtime);
 
   try {
+    // Validate every destination name before the first write. Older bundles
+    // can carry the pre-conversion extension alongside the stored MIME type.
+    const uploads = bundle.manifest.media.map((source) => ({
+      source, ...mediaUploadNames(source.filename, source.content_type),
+    }));
     if (options.updateId && options.ifMatch) {
       const target = await callPlaylist(options.client, { method: "GET", id: options.updateId });
       const targetBody = record(target.body, "Playlist update target");
@@ -1036,9 +1033,9 @@ export async function importPlaylistBundle(options: {
     }
     const list = await options.client.listAll("/api/media");
     const existing = existingMediaList(list.body);
-    for (const source of bundle.manifest.media) {
+    for (const { source, filename, storedFilename } of uploads) {
       const reusable = existing
-        .filter((candidate) => !usedDestinationIds.has(candidate.id) && exactMediaMatch(candidate, source))
+        .filter((candidate) => !usedDestinationIds.has(candidate.id) && exactMediaMatch(candidate, source, storedFilename))
         .sort((left, right) => {
           if (left.id === source.source_id) return -1;
           if (right.id === source.source_id) return 1;
@@ -1059,7 +1056,8 @@ export async function importPlaylistBundle(options: {
         limiter: admissionLimiter,
         idempotencyKey: declareKey,
         body: {
-          filename: source.filename,
+          filename,
+          ...(filename === source.filename ? {} : { source_filename: source.filename }),
           content_type: source.content_type,
           bytes: source.bytes,
           sha256: source.sha256,

@@ -13,7 +13,7 @@ import { isValidIdempotencyKey, newIdempotencyKey } from "./ids.js";
 import { lowInformationFilenameWarning } from "./media-filename.js";
 import type { ProgressReporter } from "./media/progress.js";
 import { classifySource, transcodeForUpload, type TranscodeOptions, type TranscodeResult } from "./media/transcode.js";
-import { assertDeclaredTypeMatchesBytes } from "./media/sniff.js";
+import { assertDeclaredTypeMatchesBytes, sniffMediaContainer } from "./media/sniff.js";
 import { projectVideoBytes, videoLimitText } from "./media/video-limit.js";
 import { readWebpContainer } from "./media/webp.js";
 import { CliError, makeProblem, usageError } from "./problems.js";
@@ -149,6 +149,25 @@ function supported(value: string): value is SupportedMediaContentType {
   return (SUPPORTED_MEDIA_CONTENT_TYPES as readonly string[]).includes(value);
 }
 
+/** First accepted extension is canonical (JPEG also accepts .jpeg). */
+export function mediaExtension(contentType: string): string | undefined {
+  return Object.keys(EXTENSIONS).find((extension) => EXTENSIONS[extension] === contentType);
+}
+
+/** The declaration names the delivered bytes. The server appends the new
+ * extension to the original source name to avoid collisions after conversion. */
+export function mediaUploadNames(source: string, contentType: string): { filename: string; storedFilename: string } {
+  const ext = path.extname(source);
+  if (EXTENSIONS[ext.toLowerCase()] === contentType) return { filename: source, storedFilename: source };
+  const suffix = mediaExtension(contentType);
+  if (!suffix) throw usageError(`Unsupported media type: ${contentType}.`);
+  const name = path.basename(source, ext) + suffix;
+  // Keep all 255 bytes of the original in source_filename even when the
+  // temporary name needs a longer suffix.
+  const filename = Buffer.byteLength(name, "utf8") <= 255 ? name : "media" + suffix;
+  return { filename, storedFilename: source + suffix };
+}
+
 export async function prepareMediaUpload(
   filePath: string,
   explicitContentType?: string,
@@ -157,11 +176,20 @@ export async function prepareMediaUpload(
 ): Promise<PreparedMediaUpload> {
   const filename = path.basename(filePath);
   if (!filename || Buffer.byteLength(filename, "utf8") > 255) throw usageError("Media filename must be 1 to 255 bytes.");
-  const contentType = explicitContentType ?? EXTENSIONS[path.extname(filename).toLowerCase()];
-  if (!contentType || !supported(contentType)) {
+  const declared = explicitContentType ?? EXTENSIONS[path.extname(filename).toLowerCase()];
+  if (!declared || !supported(declared)) {
     throw usageError(`Unsupported media type; use one of: ${SUPPORTED_MEDIA_CONTENT_TYPES.join(", ")}.`);
   }
-  const bytes = await readMediaSnapshot(filePath, uploadCeiling(contentType, videoBytes));
+  const bytes = await readMediaSnapshot(filePath, uploadCeiling(declared, videoBytes));
+  let contentType = declared;
+  // With --no-transcode the extension is only a hint. Prefer the actual
+  // container within the admitted media kind, retaining its size ceiling.
+  if (!explicitContentType) {
+    const detected = sniffMediaContainer(bytes);
+    if (detected && contentType.startsWith(detected.kind + "/") && supported(detected.contentType)) {
+      contentType = detected.contentType;
+    }
+  }
   if (contentType === "image/webp" && readWebpContainer(bytes)?.lossless) {
     throw usageError(
       "Lossless WebP (VP8L) is not accepted. Encode lossy WebP that keeps alpha, then upload with --no-transcode.",
@@ -172,7 +200,7 @@ export async function prepareMediaUpload(
     throw usageError("Media bytes changed after delivery verification; retry the upload. No upload was started.");
   }
   const commit: MediaCommit = { content_type: contentType, bytes: bytes.length, sha256 };
-  return { bytes, commit, declaration: { filename, ...commit } };
+  return { bytes, commit, declaration: { filename: mediaUploadNames(filename, contentType).filename, ...commit } };
 }
 
 async function readMediaSnapshot(filePath: string, ceiling: UploadCeiling = TRANSPORT_CEILING): Promise<Buffer> {

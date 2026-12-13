@@ -792,6 +792,26 @@ test("import reuses media that a later page of the media list holds", async () =
   await rm(dir, { recursive: true, force: true });
 });
 
+test("import corrects a mismatched filename before declaring or matching existing media", async (t) => {
+  const dir = await testTemp("bundle-container-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const bytes = Uint8Array.from([7, 8, 9]);
+  await writeBundle(dir, [{ id: "med_SOURCE", filename: "hero.v2.jpg", bytes }]);
+  for (const existing of [[], [remoteMedia("med_NEW", bytes, { filename: "hero.v2.jpg.png" })]]) {
+    const transport = importTransport(existing);
+    const result = await importPlaylistBundle({
+      directory: dir,
+      client: new ApiClient({ transport, token: "token", idempotencyKey: "bundle-base-key" }),
+      runtime: runtimeForImport([]),
+    });
+    assert.equal(result.media.reused, existing.length);
+    const declarations = transport.calls.filter((call) => call.path === "/api/media/uploads");
+    assert.deepEqual(declarations.map((call) => call.body), existing.length ? [] : [
+      { filename: "hero.v2.png", source_filename: "hero.v2.jpg", content_type: "image/png", bytes: bytes.length, sha256: sha(bytes) },
+    ]);
+  }
+});
+
 test("import uploads missing media serially without transcoding, preserves declaration metadata, and uses distinct stable keys", async () => {
   const dir = await testTemp("bundle-upload-");
   const first = Uint8Array.from([1, 3, 5]);
