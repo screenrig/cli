@@ -4589,8 +4589,10 @@ test("limits help states the request caps a minute and an hour, live agents, wha
   const text = LIMITS_HELP;
   assert.match(text, /Requests are never charged/);
   assert.match(text, /60 and 120 on Standard, 60 and 240 on Plus, 60 and 720 on\s+Education and Premium, 300 and 10,000 on Enterprise/);
-  assert.match(text, /1 on Standard, 3 on Plus, 10 on\s+Education and Premium, no cap on Enterprise/);
+  assert.match(text, /1 on Standard, 5 on Plus, 25 on\s+Education and Premium, no cap on Enterprise/);
   assert.match(text, /409 agent_limit_exceeded: disconnect an agent nobody\s+uses/);
+  assert.match(text, /1 person, Plus 5, Premium 25 and Education 60/);
+  assert.match(text, /none, Plus 3, Premium and Education 10/);
   assert.match(text, /409 member_limit_reached/);
   assert.match(text, /409 service_client_limit_reached/);
   assert.match(text, /429 rate_limited with retry_after_seconds/);
