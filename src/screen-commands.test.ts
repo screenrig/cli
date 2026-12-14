@@ -676,6 +676,13 @@ test("an answer without state, or with a state outside queued or sent, is refuse
 });
 
 test("commandLines, suspensionLines and replacedByLines print only well-formed server values", () => {
+  const tv = { type: "cec", state: "sent", requested_at: "2026-08-14T10:00:00Z", expires_at: "2026-08-14T10:00:00Z" } as const;
+  const keys = commandLines(screen(LOBBY, { commands: [
+    { ...tv, id: "cmd_INPUT001", cec: { action: "input", input: 2 } },
+    { ...tv, id: "cmd_MUTE0001", cec: { action: "mute" } },
+  ] })).join("\n");
+  assert.match(keys, /cec input 2 +cmd_INPUT001/);
+  assert.match(keys, /cec mute +cmd_MUTE0001/);
   assert.deepEqual(commandLines(undefined), []);
   assert.deepEqual(commandLines(screen(LOBBY)), []);
   assert.deepEqual(commandLines(screen(LOBBY, { commands: [] })), []);
@@ -794,5 +801,5 @@ test("help names each new command's arguments, required options and the parity u
     assert.ok(help.examples.length >= 3, name);
   }
   assert.match(commandHelp(["screen", "reboot"]).usage, /an offline screen holds\s+it queued \(state queued\) and is sent it when it comes online, for 24 hours by\s+default/);
-  assert.match(commandHelp(["screen", "show"]).usage, /data\.commands lists the screen's recent commands[\s\S]*clear_cache, restart_app, update and network[\s\S]*CAUSE column[\s\S]*data\.suspension[\s\S]*data\.replaced_by/);
+  assert.match(commandHelp(["screen", "show"]).usage, /data\.commands lists the screen's recent commands[\s\S]*clear_cache, restart_app, update, cec and network[\s\S]*CAUSE column[\s\S]*data\.suspension[\s\S]*data\.replaced_by/);
 });

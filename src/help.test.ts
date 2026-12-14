@@ -247,6 +247,7 @@ test("root help is compact and every command is discoverable through immediate c
     "screen display-idle",
     "screen brightness",
     "screen display-output",
+    "screen cec",
     "screen display-cec",
     "screen kiosk-lock",
     "screen menu-pin set",

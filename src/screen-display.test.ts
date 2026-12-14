@@ -213,6 +213,9 @@ test("display warnings distinguish a differing observation from a saved unconfir
       assert.match(warnings[0]!.message, /does not confirm a wake or explain a capture failure/);
     }
   }
+  const tv = { ...display, override_status: "mismatch" as const, reported: { ...display.reported!, power: "on" as const, cec_power: "standby" as const } };
+  assert.match(displayWarnings(LOBBY, tv)[0]!.message, /power standby/);
+  assert.match(displayLines(tv, "UTC").join("\n"), /TV \(HDMI-CEC\) standby, power on/);
   const scrim = displayWarnings(LOBBY, { ...display, control: "scrim", override_status: "pending" });
   assert.deepEqual(scrim.map((warning) => warning.code), ["display_power_unconfirmed", "display_scrim_only"]);
   assert.match(scrim[1]!.message, /sends no hardware wake command/);

@@ -565,3 +565,29 @@ test("screen menu-pin help names the PIN file, the stdin form and the recovery u
   assert.match(clear.usage, /forgotten PIN is recovered[\s\S]*wrong-PIN lockout/);
   assert.equal(commandHelp(["screen", "menu-pin"]).kind, "group");
 });
+
+test("screen cec sends one TV key with a replay key, separate from the persistent auto-input setting", async () => {
+  const env = await enrolled();
+  const transport = seeded().on("POST", `/api/screens/${LOBBY}/cec`, () => ({
+    status: 202, headers: { "content-type": "application/json" },
+    body: { command: "cec", command_id: "cmd_12345678", state: "sent", expires_at: "2026-08-14T17:01:00Z" },
+  }));
+  for (const flags of [["--input", "0"], ["--input", "16"], ["--input", "1.5"], ["--action", "toggle"], ["--input", "1", "--action", "mute"], []]) {
+    const result = await cli(["--json", "screen", "cec", LOBBY, ...flags], transport, env);
+    assert.equal(result.code, ExitCode.Usage, result.stdout);
+  }
+  assert.equal(transport.calls.filter((call) => call.method === "POST").length, 0);
+  for (const [flags, expected] of [
+    [["--input", "2"], { action: "input", input: 2 }],
+    [["--action", "unmute"], { action: "unmute" }],
+  ] as const) {
+    const result = await cli(["--json", "screen", "cec", LOBBY, ...flags, "--expect-rev", "4"], transport, env);
+    assert.equal(result.code, ExitCode.Success, result.stdout);
+    assert.equal(result.envelope.data.command_id, "cmd_12345678");
+    const call = transport.calls.filter((call) => call.method === "POST").at(-1)!;
+    assert.equal(call.headers?.["if-match"], '"4"');
+    assert.ok(call.headers?.["idempotency-key"]);
+    assert.deepEqual(call.body, expected);
+  }
+  assert.equal(transport.calls.filter((call) => call.method === "POST").length, 2);
+});

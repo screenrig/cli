@@ -722,6 +722,7 @@ export interface ScreenDisplayOverride {
 
 /** The Player's latest health display report, independent of requested power. */
 export interface ScreenDisplayReported {
+  cec_power?: "on" | "standby" | "unknown";
   power?: "on" | "off" | "standby" | "unknown";
   connected?: boolean;
   reported_at: string;
@@ -947,7 +948,8 @@ export interface ScreenCommandWrite {
  */
 export interface ScreenCommand {
   id: string;
-  type: "reboot" | "reload" | ScreenMaintenanceCommand | "network";
+  type: "reboot" | "reload" | ScreenMaintenanceCommand | "network" | "cec";
+  cec?: { action: "volume_up" | "volume_down" | "mute" | "unmute" } | { action: "input"; input: number };
   state: "queued" | "sent" | "done" | "failed" | "expired" | "cancelled" | "superseded";
   requested_at: string;
   expires_at: string;

@@ -121,14 +121,14 @@ export function commandResultText(kind: string, result: { state?: unknown; expir
 }
 
 const COMMAND_STATES = new Set(["queued", "sent", "done", "failed", "expired", "cancelled", "superseded"]);
-const COMMAND_TYPES = new Set(["reboot", "reload", "clear_cache", "restart_app", "update", "network"]);
+const COMMAND_TYPES = new Set(["reboot", "reload", "clear_cache", "restart_app", "update", "network", "cec"]);
 export const COMMAND_ID = /^[A-Za-z0-9_-]{8,64}$/;
 export const COMMAND_CAUSE = /^[a-z0-9_]{1,40}$/;
 const COMMAND_DETAIL_MAX = 200;
 
 /**
  * The `Commands` block of screen show: the screen's recent reboots, reloads,
- * cache clears, app restarts, updates and network changes, oldest first, as the server lists
+ * cache clears, app restarts, updates, TV keys and network changes, oldest first, as the server lists
  * them. Only token-shaped types, states, ids and causes and RFC 3339 times are
  * printed; the cause the Player reported joins the table as a CAUSE column and
  * its short detail follows as a line of text with control characters turned to
@@ -144,7 +144,13 @@ export function commandLines(screen: Screen | undefined): string[] {
     const { type, state, id } = command;
     if (typeof type !== "string" || !COMMAND_TYPES.has(type) || typeof state !== "string" || !COMMAND_STATES.has(state) || typeof id !== "string" || !COMMAND_ID.test(id)) continue;
     const cause = typeof command.cause === "string" && COMMAND_CAUSE.test(command.cause) ? command.cause : "";
-    rows.push([type, id, state, instant(command.expires_at) ?? "", instant(command.sent_at) ?? "", instant(command.done_at) ?? "", cause, command.source === "schedule" ? "schedule" : ""]);
+    let label = type;
+    if (type === "cec" && command.cec && typeof command.cec === "object") {
+      const { action, input } = command.cec as Record<string, unknown>;
+      if (action === "input" && typeof input === "number" && Number.isInteger(input) && input >= 1 && input <= 15) label = `cec input ${input}`;
+      if (typeof action === "string" && ["volume_up", "volume_down", "mute", "unmute"].includes(action)) label = `cec ${action}`;
+    }
+    rows.push([label, id, state, instant(command.expires_at) ?? "", instant(command.sent_at) ?? "", instant(command.done_at) ?? "", cause, command.source === "schedule" ? "schedule" : ""]);
     const detail = typeof command.detail === "string" ? plainText(command.detail).trim().slice(0, COMMAND_DETAIL_MAX) : "";
     if (detail) notes.push(`${id} ${state}${cause ? ` (${cause})` : ""}: ${detail}`);
   }

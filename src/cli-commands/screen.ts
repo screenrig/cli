@@ -6,7 +6,7 @@ import type { CommandHandler } from "../commands.js";
 import { handleScreenScheduleRestore, handleScreenSchedulePreview, handleScreenScheduleRevisions } from "../handlers/screen-schedule-change.js";
 import { calendarInstantOption } from "../change-control.js";
 import { handleScreenPublish, handleScreenPair, handleScreenProvision, handleScreenUpdate, handleScreenList, handleScreenShow, handleScreenStorageForecast, handleScreenAssign, handleScreenSetTimezone, handleScreenWallSet, handleScreenWallClear, handleScreenArchive, handleScreenUnarchive, handleScreenDelete, handleScreenRotatePublicId, handleScreenRecover, handleScreenReload, handleScreenToast, handleScreenPlayPage, handleScreenScreenshot, handleScreenTag, handleScreenScheduleShow, handleScreenScheduleSet, handleScreenScheduleClear, handleScreenTakeover, handleScreenTakeoverClear, handleScreenReboot, handleScreenClearCache, handleScreenRestartApp, handleScreenUpdateSoftware, handleScreenDisplay, handleScreenDisplayClear, handleScreenDisplayScheduleShow, handleScreenDisplayScheduleSet, handleScreenDisplayScheduleClear, handleScreenRebootScheduleShow, handleScreenRebootScheduleSet, handleScreenRebootScheduleClear, handleScreenUpdateScheduleSet, handleScreenUpdateScheduleClear, handleScreenVolume, handleScreenUptime, handleScreenPresence, handleScreenHealthHistory, handleScreenIdentify, handleScreenSuspend, handleScreenResume, handleScreenReplace, handleScreenCommandCancel, handleScreenLiveStart, handleScreenLiveStatus, handleScreenLiveStop, handleScreenLiveFrame } from "../handlers/screen.js";
-import { handleScreenBrightness, handleScreenDisplayCec, handleScreenDisplayIdle, handleScreenDisplayOutput, handleScreenKioskLock, handleScreenMenuPinClear, handleScreenMenuPinSet } from "../handlers/screen-device-settings.js";
+import { handleScreenBrightness, handleScreenCec, handleScreenDisplayCec, handleScreenDisplayIdle, handleScreenDisplayOutput, handleScreenKioskLock, handleScreenMenuPinClear, handleScreenMenuPinSet } from "../handlers/screen-device-settings.js";
 import { DISPLAY_BRIGHTNESS_MODES, displayIdleAfterOption, displayIdleWakeOption, displayOutputModeOption, menuPinFileOption } from "../screen-device-settings.js";
 import { durationOption, takeoverReason, takeoverUntilOption } from "../screen-control.js";
 import { expiresInOption, identifyDurationOption, MAINTENANCE, suspendMessageOption, type MaintenanceSpec } from "../screen-commands.js";
@@ -182,6 +182,14 @@ export function registerScreenCommands(root: Command, bind: CommandActionBinder)
     .option("--expect-rev <REVISION>", "Optionally require this resource revision", revision)
     .action(bind(handleScreenDisplayOutput));
   requireOptionGroup(displayOutput, "exactlyOne", ["--mode", "--clear"]);
+
+  const cec = screen.command("cec").description("Send one HDMI-CEC remote key to the TV on an online screen")
+    .argument("<id>", "Screen identifier")
+    .addOption(new Option("--action <ACTION>", "Change the TV's own volume or mute state").choices(["volume_up", "volume_down", "mute", "unmute"]).conflicts("input"))
+    .addOption(new Option("--input <NUMBER>", "Switch to TV input 1 to 15").conflicts("action").argParser(positiveInteger("--input")))
+    .option("--expect-rev <REVISION>", "Optionally require this resource revision", revision)
+    .action(bind(handleScreenCec));
+  requireOptionGroup(cec, "exactlyOne", ["--action", "--input"]);
 
   const displayCec = screen.command("display-cec").description("Have a screen's Player take the TV's HDMI input over CEC, or stop")
     .argument("<id>", "Screen identifier")

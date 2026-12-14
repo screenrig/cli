@@ -121,7 +121,7 @@ export function displayWarnings(screenId: string, display: ScreenDisplay | undef
   if (status === "mismatch") {
     warnings.push({
       code: "display_power_mismatch",
-      message: `Screen ${screenId}: The ${display.requested} override is saved, but the latest report still says power ${display.reported?.power} at ${display.reported?.reported_at}. Recheck screen show ${screenId} before capturing; saving an override does not confirm a wake or explain a capture failure.`,
+      message: `Screen ${screenId}: The ${display.requested} override is saved, but the latest report still says power ${display.reported?.cec_power ?? display.reported?.power} at ${display.reported?.reported_at}. Recheck screen show ${screenId} before capturing; saving an override does not confirm a wake or explain a capture failure.`,
     });
   } else if (status === "pending" || status === "stale" || status === "unknown") {
     const reason = status === "pending" ? "waiting for a display report newer than the override"
@@ -159,6 +159,7 @@ export function displayLines(display: ScreenDisplay | undefined, timezone: strin
   const reported = display.reported;
   if (reported && typeof reported.reported_at === "string") {
     const parts = [
+      reported.cec_power ? `TV (HDMI-CEC) ${reported.cec_power}` : undefined,
       reported.power ? `power ${reported.power}` : undefined,
       reported.connected === true ? "connected" : reported.connected === false ? "disconnected" : undefined,
     ].filter(Boolean).join(", ");

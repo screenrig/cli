@@ -219,6 +219,7 @@ export const GUIDANCE_EXAMPLES: Record<string, string[]> = {
     "screen display-idle": ["scr_SCREEN --after 300 --wake touch", "scr_SCREEN --after 600 --wake touch,presence --expect-rev 4", "scr_SCREEN --off"],
     "screen brightness": ["scr_SCREEN --mode auto", "scr_SCREEN --mode fixed --expect-rev 4"],
     "screen display-output": ["scr_SCREEN --mode 3840x2160x60p", "scr_SCREEN --mode auto --expect-rev 4", "scr_SCREEN --clear"],
+    "screen cec": ["scr_SCREEN --action volume_up", "scr_SCREEN --action mute", "scr_SCREEN --input 2"],
     "screen display-cec": ["scr_SCREEN --on", "scr_SCREEN --off --expect-rev 4", "scr_SCREEN --clear"],
     "screen kiosk-lock": ["scr_SCREEN --on", "scr_SCREEN --off --expect-rev 4"],
     "screen network show": ["scr_SCREEN"],
