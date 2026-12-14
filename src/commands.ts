@@ -353,6 +353,7 @@ export function commandHandler(
     // Sign-in reset is unauthenticated but still retains a durable retry key.
     const ordinary = (group === "dashboard" && action === "reset-sign-in")
       || Boolean(authenticated && resolved.token && (
+        flagString(args.flags, "to-project") !== undefined ||
         ["kv", "card", "context", "feedback", "support", "operations"].includes(group ?? "") ||
         (group === "app" && ["upload", "update", "rename"].includes(action ?? "")) ||
         (group === "playlist" && ["create", "update", "patch", "rename", "delete", "promote"].includes(action ?? "")) ||

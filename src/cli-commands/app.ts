@@ -1,4 +1,5 @@
-import { positiveInteger, revision } from "./options.js";
+import { addTransferOptions, positiveInteger, revision } from "./options.js";
+import { handleProjectTransfer } from "../handlers/project-transfer.js";
 import type { CommandActionBinder } from "./types.js";
 import { addContextOptions } from "./context-options.js";
 import { handleAppPack, handleAppTypes, handleAppUpload, handleAppUpdate, handleAppList, handleAppShow, handleAppRename, handleAppDelete } from "../handlers/app.js";
@@ -69,6 +70,14 @@ export function registerAppCommands(root: Command, bind: CommandActionBinder): v
   app.command("show").description("Inspect an application")
     .argument("<id>", "Application identifier")
     .action(bind(handleAppShow));
+
+  addTransferOptions(app.command("copy").description("Copy an application to another project")
+    .argument("<id>", "Application identifier"))
+    .action(bind(handleProjectTransfer));
+
+  addTransferOptions(app.command("move").description("Move an application to another project")
+    .argument("<id>", "Application identifier"))
+    .action(bind(handleProjectTransfer));
 
   app.command("delete").description("Delete an application and all of its releases")
     .argument("<id>", "Application identifier")

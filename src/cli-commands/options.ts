@@ -1,4 +1,4 @@
-import { Option } from "commander";
+import { type Command, Option } from "commander";
 import { isResourceID } from "../generated/resource-ids.js";
 import { quotedRevision } from "../if-match.js";
 import { usageError } from "../problems.js";
@@ -59,6 +59,17 @@ export function toastDuration(value: string): string {
     throw usageError("--duration-ms must be a whole number between 2000 and 60000.");
   }
   return value;
+}
+
+/** Folder moves share the move command and have their own destination flags. */
+export function addTransferOptions(command: Command, folderMove = false): Command {
+  const target = new Option("--to-project <ID>", "Destination project ID from project list (same organization, Manage access on both)")
+    .argParser((value: string) => {
+      if (!isResourceID(value, "project")) throw usageError("--to-project requires a project ID (prj_...).");
+      return value;
+    });
+  return command.addOption(target.makeOptionMandatory(!folderMove))
+    .option("--expect-rev <REVISION>", "Require this source revision for the project transfer", revision);
 }
 
 export function revision(value: string): string {

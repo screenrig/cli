@@ -39,6 +39,7 @@ source layout, build and verification commands.
 - [Output](#output)
 - [Discover commands](#discover-commands)
 - [Choose a content path](#choose-a-content-path)
+- [Transfer between projects](#transfer-between-projects)
 - [Object context](#object-context)
 - [Configuration](#configuration)
 - [Develop](#develop)
@@ -112,6 +113,28 @@ in a playlist file); that page pauses the playlist soundtrack while it shows and
 cannot cue it. `screenrig screen volume ID --level 40` sets a screen's volume and
 `--mute` / `--unmute` silences or restores it, on a Player that supports remote
 volume.
+
+## Transfer between projects
+
+Use `screenrig project list` to find the project IDs. You need Manage access
+to both projects in the same organization. The selected project is the source.
+Specify `--project-id prj_SOURCE` to use a different source for one command.
+
+```sh
+screenrig screen move scr_SCREEN --to-project prj_BRANCH --copy-content
+screenrig playlist copy pl_MENU --to-project prj_BRANCH
+screenrig media move med_POSTER --to-project prj_BRANCH
+screenrig app copy app_MENU --to-project prj_BRANCH
+```
+
+An active screen stays paired. Include `--copy-content` to keep its default
+playlist and schedule with copies of the playlists, media and applications.
+Without it the screen uses the destination’s programming. Originals,
+campaigns, folders and tags stay in the source project.
+
+For a playlist, media file or application, use `copy` to keep the original
+or `move` to remove it. A move fails if the original is in use. Both playlist
+commands copy the dependencies. Read the destination ID from `data.id`.
 
 ## Object context
 

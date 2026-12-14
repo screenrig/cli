@@ -1,4 +1,5 @@
-import { NOTE_HELP, positiveInteger, reviewNoteOption, revision } from "./options.js";
+import { addTransferOptions, NOTE_HELP, positiveInteger, reviewNoteOption, revision } from "./options.js";
+import { handleProjectTransfer } from "../handlers/project-transfer.js";
 import type { CommandActionBinder } from "./types.js";
 import { handlePlaylistReplaceRelease, handlePlaylistInit, handlePlaylistValidate, handlePlaylistCreate, handlePlaylistUpdate, handlePlaylistPatch, handlePlaylistExport, handlePlaylistImport, handlePlaylistShow, handlePlaylistList, handlePlaylistDelete } from "../handlers/playlist.js";
 import { type Command, Option } from "commander";
@@ -217,6 +218,14 @@ export function registerPlaylistCommands(root: Command, bind: CommandActionBinde
     .option("--expect-rev <REVISION>", "Optionally require this resource revision", revision)
     .option("--note <TEXT>", NOTE_HELP, reviewNoteOption)
     .action(bind(handlePlaylistPageRemove));
+
+  addTransferOptions(playlist.command("copy").description("Copy a playlist to another project")
+    .argument("<id>", "Playlist identifier"))
+    .action(bind(handleProjectTransfer));
+
+  addTransferOptions(playlist.command("move").description("Move a playlist to another project")
+    .argument("<id>", "Playlist identifier"))
+    .action(bind(handleProjectTransfer));
 
   playlist.command("delete").description("Delete a playlist")
     .argument("<id>", "Playlist identifier")

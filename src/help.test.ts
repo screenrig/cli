@@ -141,6 +141,8 @@ test("root help is compact and every command is discoverable through immediate c
     "app list",
     "app show",
     "app delete",
+    "app copy",
+    "app move",
     "media upload",
     "media replace",
     "media versions",
@@ -154,6 +156,7 @@ test("root help is compact and every command is discoverable through immediate c
     "media update",
     "media availability",
     "media delete",
+    "media copy",
     "media move",
     "media folder list",
     "media folder show",
@@ -197,6 +200,8 @@ test("root help is compact and every command is discoverable through immediate c
     "playlist revision show",
     "playlist promote",
     "playlist delete",
+    "playlist copy",
+    "playlist move",
     "screen publish",
     "screen pair",
     "screen provision",
@@ -416,7 +421,7 @@ test("group help stays focused and still names descendant leaf paths", () => {
   assert.match(media.usage, /Usage: screenrig media \[options\] \[command\]/);
   assert.ok(media.commands.every((child) => child.path[0] === "media" && child.path.length === 2));
   assert.deepEqual(media.commands.map((child) => child.name), [
-    "upload", "replace", "versions", "restore", "version", "upload-batch", "show", "download", "list", "selector-preview", "update", "availability", "delete", "move", "folder", "sync",
+    "upload", "replace", "versions", "restore", "version", "upload-batch", "show", "download", "list", "selector-preview", "update", "availability", "copy", "delete", "move", "folder", "sync",
   ]);
   for (const path of leafCommandPaths(findCommand(createCommandTree([], undefined, ALL_COMMAND_REGISTRARS).root, ["media"])!)) {
     assert.ok(media.usage.includes(path), path);

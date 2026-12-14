@@ -1,3 +1,4 @@
+import { projectTransfer } from "./handlers/project-transfer.js";
 import type { ScreenFolder, ScreenFolderCreate, ScreenFolderDeleteResult, ScreenFolderList, ScreenFolderPatch, ScreenLevelChange, ScreenLevelChanges, ScreenMove, ScreenMoveResult } from "./adapters/protocol.js";
 import { requireToken } from "./client.js";
 import { flagBool, flagString } from "./command-input.js";
@@ -316,6 +317,7 @@ export const handleScreenFolderDelete = commandHandler(async (args, runtime, res
 });
 
 export const handleScreenMove = commandHandler(async (args, runtime, resolved) => {
+  if (flagString(args.flags, "to-project")) return projectTransfer(args, runtime, resolved);
   const destination = flagString(args.flags, "folder");
   const toRoot = flagBool(args.flags, "root");
   if ((destination === undefined) === !toRoot) throw usageError("screen move requires exactly one of --folder ID or --root.");

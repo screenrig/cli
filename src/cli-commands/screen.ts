@@ -1,5 +1,5 @@
 import { addCommandExamples, addCommandNotes, requireOptionGroup } from "./notes.js";
-import { NOTE_HELP, positiveInteger, reportFormatOption, reportOutputOption, reviewNoteOption, revision, screenTagOption, screenTagListOption, securityPatchDateOption, toastDuration, webEngineOption } from "./options.js";
+import { addTransferOptions, NOTE_HELP, positiveInteger, reportFormatOption, reportOutputOption, reviewNoteOption, revision, screenTagOption, screenTagListOption, securityPatchDateOption, toastDuration, webEngineOption } from "./options.js";
 import type { CommandActionBinder } from "./types.js";
 import { addContextOptions } from "./context-options.js";
 import type { CommandHandler } from "../commands.js";
@@ -343,13 +343,18 @@ export function registerScreenCommands(root: Command, bind: CommandActionBinder)
     .action(bind(handleScreenTag));
   requireOptionGroup(tag, "exactlyOne", ["--set", "--add", "--remove", "--clear"]);
 
-  const move = screen.command("move").description("Move screens and screen folders into a screen folder, or back to the project root")
-    .argument("<ids...>", "Screen (scr_...) and screen folder (sfd_...) identifiers, at most 1000")
+  const move = screen.command("move").description("Move one screen to another project, or organize screens and folders in this project")
+    .argument("<ids...>", "Screen (scr_...) and screen folder (sfd_...) identifiers, up to 1000 for folder moves")
     .option("--folder <ID>", "Destination screen folder (sfd_...)", screenFolderIdOption("--folder"))
     .option("--root", "Move to the project root, outside every folder")
     .option("--note <TEXT>", NOTE_HELP, reviewNoteOption)
+    .option("--copy-content", "Copy assigned playlists, their media and applications. Otherwise use destination programming")
     .action(bind(handleScreenMove));
-  requireOptionGroup(move, "exactlyOne", ["--folder", "--root"]);
+  addTransferOptions(move, true);
+  requireOptionGroup(move, "exactlyOne", ["--folder", "--root", "--to-project"]);
+  requireOptionGroup(move, "requires", ["--expect-rev", "--to-project"]);
+  requireOptionGroup(move, "requires", ["--copy-content", "--to-project"]);
+  requireOptionGroup(move, "atMostOne", ["--note", "--to-project"]);
 
   const folder = screen.command("folder").description("List, create, rename, move, and delete screen folders; a folder targets its screens and sets their default playlist");
   folder.command("list").description("List the project's screen folders as a tree, with the live screens directly in each and its default playlist")

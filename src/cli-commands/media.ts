@@ -1,5 +1,6 @@
-import { positiveInteger, positiveNumber, revision, reviewNoteOption } from "./options.js";
+import { addTransferOptions, positiveInteger, positiveNumber, revision, reviewNoteOption } from "./options.js";
 import { handleMediaReplace, handleMediaRestore, handleMediaVersionDelete, handleMediaVersions } from "../media-versions.js";
+import { handleProjectTransfer } from "../handlers/project-transfer.js";
 import type { CommandActionBinder } from "./types.js";
 import { handleSelectorPreview, handleMediaUpload, handleMediaUploadBatch, handleMediaShow, handleMediaDownload, handleMediaList, handleMediaUpdate, handleMediaAvailability, handleMediaDelete, handleMediaMove, handleMediaFolderList, handleMediaFolderShow, handleMediaFolderCreate, handleMediaFolderUpdate, handleMediaFolderDelete } from "../handlers/media.js";
 import { type Command, Option } from "commander";
@@ -144,18 +145,24 @@ export function registerMediaCommands(root: Command, bind: CommandActionBinder):
     .action(bind(handleMediaAvailability));
   requireOptionGroup(availability, "exactlyOne", ["--file", "--clear"]);
 
+  addTransferOptions(media.command("copy").description("Copy a media file to another project")
+    .argument("<id>", "Media identifier"))
+    .action(bind(handleProjectTransfer));
+
   media.command("delete").description("Delete media")
     .argument("<id>", "Media identifier")
     .option("--expect-rev <REVISION>", "Optionally require this resource revision", revision)
     .action(bind(handleMediaDelete));
   requireOptionGroup(media.commands.find(command => command.name() === "update")!, "exactlyOne", ["--tag", "--tags", "--clear-tag"]);
 
-  const move = media.command("move").description("Move media files and folders into a folder, or back to the library root")
-    .argument("<ids...>", "Media (med_...) and folder (mfd_...) identifiers, at most 1000")
+  const move = media.command("move").description("Move one media file to another project, or organize files and folders in this project")
+    .argument("<ids...>", "Media (med_...) and folder (mfd_...) identifiers, up to 1000 for folder moves")
     .option("--folder <ID>", "Destination folder (mfd_...)")
     .option("--root", "Move to the library root")
     .action(bind(handleMediaMove));
-  requireOptionGroup(move, "exactlyOne", ["--folder", "--root"]);
+  addTransferOptions(move, true);
+  requireOptionGroup(move, "exactlyOne", ["--folder", "--root", "--to-project"]);
+  requireOptionGroup(move, "requires", ["--expect-rev", "--to-project"]);
 
   const folder = media.command("folder").description("List, create, rename, move, and delete media library folders");
   folder.command("list").description("List the project's media folders; parent_id builds the tree")

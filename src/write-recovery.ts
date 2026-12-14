@@ -13,7 +13,7 @@ type Ledger = NonNullable<ScreenRigConfig["pending_writes"]>;
 // replaying a mutation after the server may have forgotten its key.
 const SAFE_REPLAY_MS = 23 * 60 * 60 * 1000;
 const commandGroups = ["kv", "context", "feedback", "support", "operations", "app", "playlist", "media", "screen", "project", "invitations", "dashboard", "webhooks", "notifications", "alerts", "source", "connection"];
-const commandActions = ["create", "update", "delete", "upload", "set", "put", "assign", "pair", "unpair", "clear", "toast", "screenshot", "reload", "restart", "cancel", "submit", "set-timezone", "archive", "unarchive", "rotate-public-id", "tag", "bug", "feature", "rename", "revoke", "reset-sign-in", "rotate-secret", "test", "schedule", "takeover", "ack", "snooze", "mute", "unmute", "refresh", "promote", "restore", "version", "connect"];
+const commandActions = ["copy", "move", "create", "update", "delete", "upload", "set", "put", "assign", "pair", "unpair", "clear", "toast", "screenshot", "reload", "restart", "cancel", "submit", "set-timezone", "archive", "unarchive", "rotate-public-id", "tag", "bug", "feature", "rename", "revoke", "reset-sign-in", "rotate-secret", "test", "schedule", "takeover", "ack", "snooze", "mute", "unmute", "refresh", "promote", "restore", "version", "connect"];
 function safeCommand(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const parts = value.split(" ");
@@ -91,7 +91,10 @@ export class WriteRecovery {
       if (body !== undefined) hash.update(body);
       return hash.digest("hex");
     };
-    const grant = this.command === "project create" ? accessClaims(this.resolved.token)?.sid : undefined;
+    // Project transfer routes include the selected source. Keep a lost copy's
+    // key across access-token renewals for the same grant.
+    const grant = this.command === "project create" || request.path.endsWith("/project-transfers")
+      ? accessClaims(this.resolved.token)?.sid : undefined;
     const fingerprint = fingerprintFor(grant ? `grant:${grant}` : this.resolved.token);
     const legacyFingerprint = fingerprintFor(this.resolved.token);
     const scope = supersede === undefined ? undefined : createHash("sha256")

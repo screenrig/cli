@@ -109,7 +109,12 @@ test("screen folder and move commands are in help, with the folder selector on e
     assert.ok(help.examples.length > 0, name);
   }
   assert.match(commandHelp(["screen", "move"]).synopsis[0]!, /screen move/);
-  assert.deepEqual(commandHelp(["screen", "move"]).relationships, [{ kind: "exactlyOne", options: ["--folder", "--root"] }]);
+  assert.deepEqual(commandHelp(["screen", "move"]).relationships, [
+    { kind: "exactlyOne", options: ["--folder", "--root", "--to-project"] },
+    { kind: "requires", options: ["--expect-rev", "--to-project"] },
+    { kind: "requires", options: ["--copy-content", "--to-project"] },
+    { kind: "atMostOne", options: ["--note", "--to-project"] },
+  ]);
   assert.match(commandHelp(["screen", "move"]).usage, /sfd_ IDs\) into --folder ID, or out of every folder with --root/);
   const update = commandHelp(["screen", "folder", "update"]);
   assert.deepEqual(update.relationships, [{ kind: "atLeastOne", options: ["--name", "--parent", "--root", "--default-playlist-id", "--clear-default", "--unprotect"] }]);

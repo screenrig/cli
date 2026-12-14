@@ -39,6 +39,11 @@ const ID_PATTERN: Record<Exclude<ContextType, "page">, { prefix: string; pattern
   media: { prefix: "med_", pattern: /^med_[A-Za-z0-9_-]+$/ },
   app: { prefix: "app_", pattern: new RegExp(`^${ENVIRONMENT}app_[A-Za-z0-9_-]+$`) },
 };
+/** Project objects use typed identifiers. A page instead uses a playlist-local name. */
+export function isObjectID(type: Exclude<ContextType, "page">, value: unknown): value is string {
+  return typeof value === "string" && ID_PATTERN[type].pattern.test(value);
+}
+
 const PAGE_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 
 export interface ContextTarget {
@@ -119,8 +124,8 @@ export function contextTarget(type: ContextType, id: string, playlistId: string 
     return { type, id, playlistId };
   }
   if (playlistId !== undefined) throw usageError(`--playlist-id applies to a page; a ${type} takes only its own ID.`);
-  const { prefix, pattern } = ID_PATTERN[type];
-  if (!pattern.test(id)) throw usageError(`A ${type} context needs a ${type} ID (${prefix}...); got ${id || "nothing"}.`);
+  const { prefix } = ID_PATTERN[type];
+  if (!isObjectID(type, id)) throw usageError(`A ${type} context needs a ${type} ID (${prefix}...); got ${id || "nothing"}.`);
   return { type, id };
 }
 

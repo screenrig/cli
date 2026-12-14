@@ -1,3 +1,4 @@
+import { projectTransfer } from "./project-transfer.js";
 // Command handlers for the media commands, loaded on demand.
 import { RESOURCE_ID_PATTERNS, isResourceID } from "../generated/resource-ids.js";
 import { readAuthoringJson, readAuthoringText } from "../authoring-input.js";
@@ -178,6 +179,7 @@ export const handleMediaFolderDelete = commandHandler(async (args, runtime, reso
 }, true);
 
 export const handleMediaMove = commandHandler(async (args, runtime, resolved) => {
+  if (flagString(args.flags, "to-project")) return projectTransfer(args, runtime, resolved);
   const destination = flagString(args.flags, "folder");
   const toRoot = flagBool(args.flags, "root");
   if ((destination === undefined) === !toRoot) throw usageError("media move requires exactly one of --folder ID or --root.");

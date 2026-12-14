@@ -508,3 +508,94 @@ test("identity without a current project creates in an explicit organization and
   assert.equal((await f.saved())?.projects?.[B]?.project_name, "Lobby");
   assert.doesNotMatch(created.out + recovery.out, /eyJ|idempotency_key/);
 });
+
+test("transfers send one guarded source-project write and preserve the selection", async t => {
+  const token = subset(A, B);
+  for (const [group, kind, id, newId, action, copyContent] of [
+    ["screen", "screen", "scr_SIGN", "scr_SIGN", "move", false],
+    ["screen", "screen", "scr_SIGN", "scr_SIGN", "move", true],
+    ["media", "media", "med_FILE", "med_COPY", "move", false],
+    ["media", "media", "med_FILE", "med_COPY", "copy", false],
+    ["playlist", "playlist", "pl_A", "pl_B", "move", false],
+    ["playlist", "playlist", "pl_A", "pl_B", "copy", false],
+    ["app", "application", "app_A", "app_B", "move", false],
+    ["app", "application", "app_A", "app_B", "copy", false],
+  ] as const) {
+    const f = await fixture(t, { ...initial(), token, identity_token: token });
+    const expected = { kind, source_id: id, id: newId, destination_project_id: B, action };
+    const path = `/api/projects/${A}/project-transfers`;
+    f.transport.on("POST", path, req => {
+      assert.deepEqual(req.body, { kind, id, destination_project_id: B, action, ...(copyContent ? { copy_content: true } : {}) });
+      assert.equal(req.headers?.["if-match"], '"3"');
+      assert.ok(req.headers?.["idempotency-key"]);
+      return { status: 200, headers: {}, body: expected };
+    });
+    const result = await f.invoke(group, action, id, "--to-project", B, "--expect-rev", "3", ...(copyContent ? ["--copy-content"] : []));
+    assert.equal(result.code, 0, result.out);
+    assert.deepEqual(result.result.data, expected);
+    assert.equal((await f.saved())?.project_id, A);
+    assert.equal(f.transport.calls.length, 1);
+  }
+});
+
+test("project transfers reject missing, conflicting and out-of-scope destinations before writing", async t => {
+  const token = subset(A, B);
+  const f = await fixture(t, { ...initial(), token, identity_token: token });
+  for (const args of [
+    ["playlist", "move", "pl_SIGN"], ["app", "copy", "app_APP", "--to-project", "typo"],
+    ["media", "move", "med_FILE", "--to-project", A],
+    ["screen", "move", "scr_SIGN", "--to-project", B, "--note", "folder"],
+    ["screen", "move", "scr_SIGN", "--root", "--copy-content"],
+    ["media", "move", "med_FILE", "--folder", "mfd_FOLDER", "--to-project", B],
+    ["media", "move", "med_FILE", "--root", "--expect-rev", "2"],
+    ["screen", "move", "sfd_FOLDER", "--to-project", B],
+    ["media", "move", "med_FILE", "med_OTHER", "--to-project", B],
+    ["app", "move", "rel_RELEASE", "--to-project", B],
+    ["playlist", "copy", "pl_A", "--to-project", B, "--copy-content"],
+  ]) {
+    const result = await f.invoke(...args);
+    assert.equal(result.result.error.code, "usage_error", args.join(" "));
+  }
+  const missing = await f.invoke("app", "move", "app_APP", "--to-project", C);
+  assert.equal(missing.result.error.code, "project_not_in_token");
+  assert.equal(f.transport.calls.length, 0);
+});
+
+test("a retried project copy reuses its write key and reports the destination ID", async t => {
+  const token = subset(A, B);
+  const f = await fixture(t, { ...initial(), token, identity_token: token });
+  const copy = () => f.invoke("--human", "playlist", "copy", "pl_SOURCE", "--to-project", B);
+  let key: string | undefined;
+  f.transport.on("POST", `/api/projects/${A}/project-transfers`, req => {
+    assert.ok(req.headers?.["idempotency-key"]);
+    if (!key) {
+      key = req.headers["idempotency-key"];
+      throw networkError("Response lost");
+    }
+    assert.equal(req.headers["idempotency-key"], key);
+    return { status: 200, headers: {}, body: { kind: "playlist", id: "pl_COPY", source_id: "pl_SOURCE", action: "copy", destination_project_id: B } };
+  });
+  assert.notEqual((await copy()).code, 0);
+  const renewed = subset(A, B, C);
+  await writeConfigAtomic(f.configPath, { ...(await f.saved())!, token: renewed, identity_token: renewed }, f.fs);
+  const retry = await copy();
+  assert.equal(retry.code, 0, retry.out);
+  assert.match(retry.out, new RegExp(`Copied playlist pl_SOURCE to project ${B} as pl_COPY`));
+});
+
+test("a project transfer uses the explicit source without changing the default and surfaces an in-use refusal", async t => {
+  const token = subset(A, B);
+  const f = await fixture(t, { ...initial(), token, identity_token: token, projects: {
+    [B]: { project_name: "Lobby", organization_id: initial().organization_id, organization_name: "Acme" },
+  } });
+  f.transport.on("POST", `/api/projects/${B}/project-transfers`, req => {
+    assert.deepEqual(req.body, { kind: "media", id: "med_FILE", action: "move", destination_project_id: A });
+    return { status: 409, headers: { "content-type": "application/problem+json" },
+      body: { errors: [{ status: 409, code: "resource_conflict", title: "Conflict", detail: "The original is still in use." }] } };
+  });
+  const result = await f.invoke("--project-id", B, "media", "move", "med_FILE", "--to-project", A);
+  assert.equal(result.result.error.code, "resource_conflict", result.out);
+  assert.equal(f.transport.calls.length, 1);
+  assert.equal((await f.saved())?.project_id, A);
+  assert.equal((await f.saved())?.projects?.[B]?.pending_writes, undefined);
+});
