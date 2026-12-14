@@ -54,7 +54,10 @@ function patchedDisplay(current: Screen["display"], patch: ScreenPatch["display"
   const idle = patch === null ? undefined : patch?.idle === undefined ? current?.idle : patch.idle ?? undefined;
   const brightness = patch === null ? undefined : patch?.brightness === undefined ? current?.brightness : patch.brightness ?? undefined;
   const output = patch === null ? undefined : patch?.output === undefined ? current?.output : patch.output ?? undefined;
-  const cec = patch === null ? undefined : patch?.cec === undefined ? current?.cec : patch.cec ?? undefined;
+  const cec = patch === null || patch?.cec === null ? undefined : patch?.cec === undefined ? current?.cec : {
+    take_input: patch.cec.take_input ?? current?.cec?.take_input ?? false,
+    ...(patch.cec.keep_awake ?? current?.cec?.keep_awake ? { keep_awake: true } : {}),
+  };
   return { ...kept, ...(idle ? { idle } : {}), ...(brightness ? { brightness } : {}), ...(output ? { output } : {}), ...(cec ? { cec } : {}) };
 }
 

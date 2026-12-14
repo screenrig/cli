@@ -191,14 +191,15 @@ export function registerScreenCommands(root: Command, bind: CommandActionBinder)
     .action(bind(handleScreenCec));
   requireOptionGroup(cec, "exactlyOne", ["--action", "--input"]);
 
-  const displayCec = screen.command("display-cec").description("Have a screen's Player take the TV's HDMI input over CEC, or stop")
+  const displayCec = screen.command("display-cec").description("Set automatic HDMI input selection or wake the TV from unexpected standby")
     .argument("<id>", "Screen identifier")
     .addOption(new Option("--on", "Assert HDMI-CEC active source at start and whenever display power turns on").conflicts(["off", "clear"]))
     .addOption(new Option("--off", "Do not take the TV's input").conflicts(["on", "clear"]))
-    .addOption(new Option("--clear", "Remove the setting").conflicts(["on", "off"]))
+    .addOption(new Option("--keep-awake <STATE>", "Wake the TV from standby while the display should be on").choices(["on", "off"]).conflicts(["on", "off", "clear"]))
+    .addOption(new Option("--clear", "Remove both HDMI-CEC settings").conflicts(["on", "off"]))
     .option("--expect-rev <REVISION>", "Optionally require this resource revision", revision)
     .action(bind(handleScreenDisplayCec));
-  requireOptionGroup(displayCec, "exactlyOne", ["--on", "--off", "--clear"]);
+  requireOptionGroup(displayCec, "exactlyOne", ["--on", "--off", "--clear", "--keep-awake"]);
 
   const kioskLock = screen.command("kiosk-lock").description("Pin a screen's Player to the screen, or release it")
     .argument("<id>", "Screen identifier")

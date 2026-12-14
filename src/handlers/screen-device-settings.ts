@@ -106,10 +106,10 @@ export const handleScreenCec = commandHandler(async (args, runtime, resolved) =>
 }, true);
 
 export const handleScreenDisplayCec = commandHandler(async (args, runtime, resolved) => {
-  const patch = displayCecPatch(flagBool(args.flags, "on"), flagBool(args.flags, "off"), flagBool(args.flags, "clear"));
+  const patch = displayCecPatch(flagBool(args.flags, "on"), flagBool(args.flags, "off"), flagBool(args.flags, "clear"), flagString(args.flags, "keep-awake"));
   const cec = patch.display?.cec;
   return patchDeviceSetting(args, runtime, resolved, "screen display-cec", patch,
-    (id) => (cec ? `Set display CEC on ${id}: ${cec.take_input ? "the Player takes the TV's input" : "the Player leaves the TV's input alone"}` : `Cleared the display CEC setting on ${id}`));
+    (id) => cec?.keep_awake !== undefined ? `Keep screen awake on ${id}: ${cec.keep_awake ? "on" : "off"}` : (cec ? `Set display CEC on ${id}: ${cec.take_input ? "the Player takes the TV's input" : "the Player leaves the TV's input alone"}` : `Cleared the display CEC setting on ${id}`));
 }, true);
 
 export const handleScreenKioskLock = commandHandler(async (args, runtime, resolved) => {

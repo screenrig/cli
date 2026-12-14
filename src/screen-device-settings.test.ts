@@ -185,8 +185,8 @@ test("--mode is auto or a video mode WIDTHxHEIGHTxFPS with an optional p or i", 
   assert.deepEqual(displayCecPatch(true, false, false), { display: { cec: { take_input: true } } });
   assert.deepEqual(displayCecPatch(false, true, false), { display: { cec: { take_input: false } } });
   assert.deepEqual(displayCecPatch(false, false, true), { display: { cec: null } });
-  assert.throws(() => displayCecPatch(false, false, false), /exactly one of --on, --off or --clear/);
-  assert.throws(() => displayCecPatch(true, true, false), /exactly one of --on, --off or --clear/);
+  assert.throws(() => displayCecPatch(false, false, false), /exactly one of --on, --off, --clear or --keep-awake/);
+  assert.throws(() => displayCecPatch(true, true, false), /exactly one of --on, --off, --clear or --keep-awake/);
 });
 
 test("screen display-output and display-cec patch only their own member; the other settings stay", async () => {
@@ -207,6 +207,13 @@ test("screen display-output and display-cec patch only their own member; the oth
   assert.deepEqual(cec.envelope.data.display.output, { mode: "3840x2160x60p" });
   const off = await cli(["--json", "screen", "display-cec", LOBBY, "--off"], transport, env);
   assert.deepEqual(off.envelope.data.display.cec, { take_input: false });
+  for (const value of ["on", "off"]) {
+    const awake = await cli(["--json", "screen", "display-cec", LOBBY, "--keep-awake", value], transport, env);
+    assert.equal(awake.code, ExitCode.Success, awake.stdout);
+    assert.equal(awake.envelope.data.display.cec.take_input, false);
+    assert.equal(awake.envelope.data.display.cec.keep_awake ?? false, value === "on");
+    assert.deepEqual(patches(transport).at(-1)!.body, { display: { cec: { keep_awake: value === "on" } } });
+  }
   const cleared = await cli(["--json", "screen", "display-cec", LOBBY, "--clear"], transport, env);
   assert.deepEqual(patches(transport).at(-1)!.body, { display: { cec: null } });
   assert.equal(cleared.envelope.data.display.cec, undefined);
@@ -222,13 +229,14 @@ test("screen show lists the display output, CEC and the modes the Player reports
   const env = await enrolled();
   const modes = ["1920x1080x60p", "3840x2160x30p", "3840x2160x60p"];
   const transport = seeded({
-    display: { requested: "on", source: "default", output: { mode: "3840x2160x60p" }, cec: { take_input: true } },
+    display: { requested: "on", source: "default", output: { mode: "3840x2160x60p" }, cec: { take_input: true, keep_awake: true } },
     observation: { observed_at: "2026-08-14T16:00:00Z", surfaces: [], display_output: { mode: "1920x1080x60p", modes } },
   } as Partial<Screen>);
   const json = await cli(["--json", "screen", "show", LOBBY], transport, env);
   assert.deepEqual(json.envelope.data.observation.display_output, { mode: "1920x1080x60p", modes }, "the modes are in the envelope");
   const human = await cli(["--human", "screen", "show", LOBBY], transport, env);
   assert.match(human.stdout, /^Display output: 3840x2160x60p$/m);
+  assert.match(human.stdout, /^Keep screen awake: on/m);
   assert.match(human.stdout, /^Display CEC: takes the TV's input/m);
   assert.match(human.stdout, /^Output mode in force: 1920x1080x60p$/m);
   assert.match(human.stdout, /^Output modes the Player can set \(3\): 1920x1080x60p, 3840x2160x30p, 3840x2160x60p$/m);
@@ -255,6 +263,7 @@ test("invalid input is refused before any request", async () => {
     [["display-output", LOBBY], /Provide exactly one of --mode or --clear/],
     [["display-output", LOBBY, "--mode", "4k"], /--mode takes auto or a video mode/],
     [["display-output", LOBBY, "--mode", "auto", "--clear"], /cannot be used with|Provide exactly one of --mode or --clear/],
+    [["display-cec", LOBBY, "--keep-awake", "maybe"], /--keep-awake must be on or off/],
     [["display-cec", LOBBY], /Provide exactly one of --on or --off or --clear/],
     [["display-cec", LOBBY, "--on", "--off"], /cannot be used with|Provide exactly one of --on or --off or --clear/],
     [["kiosk-lock", LOBBY], /Provide exactly one of --on or --off/],
