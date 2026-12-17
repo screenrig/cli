@@ -12,7 +12,7 @@ import { installationName } from "./installation-name.js";
 import { CLI_VERSION } from "./version.js";
 import { run } from "./main.js";
 import { type CliRuntime } from "./runtime.js";
-import { FakeTransport, memoryBackend } from "./transport/fake.js";
+import { fakeSessionJwt, FakeTransport, memoryBackend } from "./transport/fake.js";
 import type { TransportResponse } from "./transport/types.js";
 import { ExitCode } from "./exit-codes.js";
 import { CliError, makeProblem, networkError, timeoutError } from "./problems.js";
@@ -482,6 +482,95 @@ function backendLosingFirstEnrollment(): FakeTransport {
 }
 
 const ENROLL_BY_EMAIL = ["--json", "agent", "enroll", "--email", "owner@example.com", "--organization", "Example organization"];
+
+test("an incomplete enrollment success replays the same request and installs the complete answer", async () => {
+  for (const missing of ["refresh_token", "agent", "cache-control"]) {
+    const home = await testTemp("enroll-incomplete-");
+    const fs: ConfigFs = { mkdir, open, rename, rm, chmod, stat, homedir: () => home, settings: { XDG_CONFIG_HOME: home } };
+    const configPath = path.join(home, "screenrig", "config.json");
+    const transport = memoryBackend();
+    const serve = transport.request.bind(transport);
+    transport.request = async (req) => {
+      const response = await serve(req);
+      if (req.path !== "/api/enrollments") return response;
+      if (missing === "cache-control") return { ...response, headers: {} };
+      return { ...response, body: { ...response.body as object, [missing]: undefined } };
+    };
+    try {
+      const failed = await withRuntime(ENROLL_BY_EMAIL, transport, { fs });
+      assert.equal(JSON.parse(failed.stdout).error.code, "unexpected_response", failed.stdout);
+      const pending = await readConfigFile(configPath, fs);
+      assert.ok(pending?.enrollment?.idempotency_key);
+      assert.equal(pending.token, undefined);
+      transport.request = serve;
+      const resumed = await withRuntime(["--json", "agent", "enroll"], transport, { fs });
+      assert.equal(resumed.code, ExitCode.Success, resumed.stdout);
+      const calls = transport.calls.filter((req) => req.path === "/api/enrollments");
+      assert.equal(calls.length, 2);
+      assert.deepEqual(calls[0]?.body, calls[1]?.body);
+      for (const call of calls) assert.equal(call.headers?.["idempotency-key"], pending.enrollment.idempotency_key);
+      const completed = await readConfigFile(configPath, fs);
+      assert.ok(completed?.oauth?.refresh_token);
+      assert.equal(completed.enrollment, undefined);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  }
+});
+
+test("an issued enrollment survives --force and finishes with a renewed credential on the first try or resume", async () => {
+  for (const interrupt of [false, true]) {
+    const home = await testTemp("enroll-renew-");
+    const fs: ConfigFs = { mkdir, open, rename, rm, chmod, stat, homedir: () => home, settings: { XDG_CONFIG_HOME: home } };
+    const configPath = path.join(home, "screenrig", "config.json");
+    const issuer = "https://api.screenrig.ai";
+    const transport = memoryBackend();
+    const serve = transport.request.bind(transport);
+    let renewed = "";
+    const successor = fakeSessionJwt({ sid: "grt_fake", gen: 2, exp: 4102444800 });
+    transport.on("GET", "/.well-known/oauth-authorization-server", () => ({
+      status: 200, headers: {}, body: { issuer, token_endpoint: issuer + "/oauth/token" },
+    })).on("POST", "/oauth/token", () => ({
+      status: 200, headers: {}, body: { token_type: "Bearer", access_token: renewed, refresh_token: successor },
+    }));
+    let interrupted = false;
+    transport.request = async (req) => {
+      const response = await serve(req);
+      if (req.path === "/api/project" && !renewed) {
+        if (interrupt && !interrupted) {
+          interrupted = true;
+          throw networkError("connection reset during verification");
+        }
+        renewed = fakeSessionJwt({ sid: "grt_fake", prj: (response.body as { id: string }).id, exp: 4102444800, scope: "project identity" });
+        return { status: 401, headers: { "www-authenticate": 'Bearer error="invalid_token"' }, body: { code: "unauthorized" } };
+      }
+      return response;
+    };
+    try {
+      let result = await withRuntime(ENROLL_BY_EMAIL, transport, { fs });
+      if (interrupt) {
+        assert.equal(result.code, ExitCode.Network, result.stdout);
+        const issued = await readConfigFile(configPath, fs);
+        assert.ok(issued?.token && issued.oauth && issued.enrollment);
+        const forced = await withRuntime([...ENROLL_BY_EMAIL, "--force"], transport, { fs });
+        assert.equal(forced.code, ExitCode.Config, forced.stdout);
+        assert.match(forced.stdout, /without --force/);
+        assert.deepEqual(await readConfigFile(configPath, fs), issued);
+        result = await withRuntime(["--json", "agent", "enroll"], transport, { fs });
+      }
+      assert.equal(result.code, ExitCode.Success, result.stdout);
+      assert.equal(transport.calls.filter((req) => req.path === "/api/enrollments").length, 1);
+      assert.equal(transport.oauthCalls.filter((req) => req.path === "/oauth/token").length, 1);
+      const completed = await readConfigFile(configPath, fs);
+      assert.equal(completed?.enrollment, undefined);
+      assert.equal(completed?.token, renewed);
+      assert.equal(completed?.oauth?.refresh_token, successor);
+      assert.equal(transport.calls.find((req) => req.path === "/api/agents/self")?.headers?.authorization, "Bearer " + renewed);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  }
+});
 
 test("an interrupted enrollment keeps its original installation after a change of client", async () => {
   const configDir = await testTemp("enroll-installation-");
@@ -4324,7 +4413,8 @@ test("dashboard reset-sign-in rejects a response that deviates from the closed a
     body: { status: "accepted" },
   }));
   const withPolicy = await withRuntime(["--json", "dashboard", "reset-sign-in", "--email", "owner@example.com"], missingPolicy);
-  assert.equal(withPolicy.code, ExitCode.Usage, withPolicy.stdout);
+  assert.equal(withPolicy.code, ExitCode.Unexpected, withPolicy.stdout);
+  assert.match(withPolicy.stdout, /write_recovery_saved/);
   assert.match(withPolicy.stdout, /private, no-store/);
 
   await rm(withExtra.configDir, { recursive: true, force: true });

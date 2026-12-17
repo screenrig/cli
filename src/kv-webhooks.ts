@@ -92,8 +92,8 @@ export function kvWebhookSecretWarning(id: string, target: KvWebhookTarget, acti
   return {
     code: "kv_webhook_secret_shown_once",
     message: action === "create"
-      ? `data.secret is this webhook's secret and is shown only in this answer. Store it in the sending system now; screenrig does not save it in its config, logs, or recovery state. ${send} After an interrupted or ambiguous create, rerun the identical command within 24 hours to get this same answer and secret back. Replace a lost secret with screenrig kv webhook rotate-secret ${id} --app-id ${applicationId}.`
-      : `data.secret is the webhook's new secret and is shown only in this answer. The previous secret stopped working: put the new one in the sending system now; screenrig does not save it. ${send} After an interrupted or ambiguous rotation, rerun the identical command within 24 hours to get this same secret back.`,
+      ? `data.secret is this webhook's secret and is shown only in this answer. Store it in the sending system now; screenrig does not save it in its config, logs, or recovery state. ${send} After an interrupted or ambiguous create, rerun the identical command within 23 hours to get this same answer and secret back. Replace a lost secret with screenrig kv webhook rotate-secret ${id} --app-id ${applicationId}.`
+      : `data.secret is the webhook's new secret and is shown only in this answer. The previous secret stopped working: put the new one in the sending system now; screenrig does not save it. ${send} After an interrupted or ambiguous rotation, rerun the identical command within 23 hours to get this same secret back.`,
   };
 }
 
@@ -176,8 +176,8 @@ function cardWebhookSecretWarning(id: string, target: KvWebhookTarget, action: "
   return {
     code: "kv_webhook_secret_shown_once",
     message: action === "create"
-      ? `data.secret is this webhook's secret${signing ? " and data.signing_secret its signing secret" : ""}, shown only in this answer. Store ${signing ? "them" : "it"} in the sending system now; screenrig does not save ${signing ? "them" : "it"} in its config, logs, or recovery state. ${send} After an interrupted or ambiguous create, rerun the identical command within 24 hours to get this same answer back. Replace a lost secret with screenrig kv webhook rotate-secret ${id} ${flag}.`
-      : `data.secret is the webhook's new secret and is shown only in this answer. The previous secret stopped working: put the new one in the sending system now; screenrig does not save it. ${send} After an interrupted or ambiguous rotation, rerun the identical command within 24 hours to get this same secret back.`,
+      ? `data.secret is this webhook's secret${signing ? " and data.signing_secret its signing secret" : ""}, shown only in this answer. Store ${signing ? "them" : "it"} in the sending system now; screenrig does not save ${signing ? "them" : "it"} in its config, logs, or recovery state. ${send} After an interrupted or ambiguous create, rerun the identical command within 23 hours to get this same answer back. Replace a lost secret with screenrig kv webhook rotate-secret ${id} ${flag}.`
+      : `data.secret is the webhook's new secret and is shown only in this answer. The previous secret stopped working: put the new one in the sending system now; screenrig does not save it. ${send} After an interrupted or ambiguous rotation, rerun the identical command within 23 hours to get this same secret back.`,
   };
 }
 

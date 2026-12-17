@@ -405,7 +405,7 @@ test("a secret answer that stdout cannot accept keeps the saved key for a replay
   });
   stderr.end();
   assert.equal(code, ExitCode.Unexpected, "a lost secret answer is a failure");
-  assert.match(await errP, /saved write key is kept; rerun the identical command within 24 hours/);
+  assert.match(await errP, /saved write key is kept.*recovery list.*rerun the identical command/);
   const pending = await readFile(env.configPath, "utf8");
   assert.match(pending, /pending_writes/, "the key survives the failed write");
   assert.doesNotMatch(pending, /whsec_/);

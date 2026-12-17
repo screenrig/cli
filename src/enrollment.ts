@@ -1,7 +1,10 @@
 import type { DataRegion, EnrollmentIntent } from "./adapters/protocol.js";
 import {
+  assertCredentialOrigin,
+  assertSignIn,
   preserveLogSocket,
   readConfigFile,
+  sameCredential,
   withConfigLock,
   writeConfigAtomic,
   type ConfigFs,
@@ -60,6 +63,7 @@ export async function ensureCredential(options: {
   resolved: ResolvedConfig;
   runtime: EnrollmentRuntime;
   enroll: (state: EnrollmentState) => Promise<EnrollmentCredential>;
+  installed?: (config: ScreenRigConfig) => void;
   verify: (token: string, projectId?: string) => Promise<void>;
   /** Exact validated, trimmed contact address for a new or pending enrollment. */
   enrollmentEmail?: string;
@@ -96,7 +100,18 @@ export async function ensureCredential(options: {
     { sleep: runtime.sleep, now: () => runtime.now().getTime() },
     async () => {
       const current = await readConfigFile(resolved.configPath, runtime.fs);
+      if (current?.service_client || current?.login?.id !== resolved.login?.id) {
+        throw configError("The stored sign-in changed before enrollment. Check screenrig agent status.");
+      }
+      if (!current?.token && (current?.oauth || current?.identity_token)) {
+        throw configError("This config already holds a sign-in. Run screenrig project list or use another --config to enroll.");
+      }
       if (current?.token) {
+        if (resolved.token || !current.enrollment) assertSignIn(current, resolved.signInKey);
+        if (current.enrollment && resolved.enrollment && current.enrollment.idempotency_key !== resolved.enrollment.idempotency_key) {
+          throw configError("The pending enrollment changed. Check screenrig agent status.");
+        }
+        assertCredentialOrigin(current, resolved.apiUrl, current.api_url);
         return {
           ...resolved,
           token: current.token,
@@ -231,6 +246,7 @@ export async function ensureCredential(options: {
         updated_at: runtime.now().toISOString(),
       });
       await writeConfigAtomic(resolved.configPath, config, runtime.fs);
+      options.installed?.(config);
       return {
         ...resolved,
         token: credential.token,
@@ -256,16 +272,17 @@ export async function ensureCredential(options: {
     { sleep: runtime.sleep, now: () => runtime.now().getTime() },
     async () => {
       const current = await readConfigFile(enrolled.configPath, runtime.fs);
-      if (!current?.token || !current.enrollment) {
-        return enrolled;
-      }
-      if (current.token !== enrolled.token || current.enrollment.idempotency_key !== enrolled.enrollment?.idempotency_key) {
+      // Verification may have refreshed this grant, or a peer may have
+      // finished verifying it. Keep the latest token only for this project.
+      if (!current?.token || !sameCredential(current.token, enrolled.token) || current.project_id !== enrolled.projectId
+        || (current.enrollment && current.enrollment.idempotency_key !== enrolled.enrollment?.idempotency_key)) {
         throw configError("Enrollment state changed before verification cleanup.");
       }
+      assertCredentialOrigin(current, enrolled.apiUrl, current.api_url);
       const { enrollment: _verified, ...verified } = current;
-      await writeConfigAtomic(enrolled.configPath, verified, runtime.fs);
+      if (current.enrollment) await writeConfigAtomic(enrolled.configPath, verified, runtime.fs);
       const { enrollment: _cleared, ...complete } = enrolled;
-      return complete;
+      return { ...complete, token: current.token, identityToken: current.identity_token };
     },
   );
 }

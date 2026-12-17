@@ -5,7 +5,7 @@ import { projectConfigFor, withProjectConfig, assertProjectCredential } from "..
 import { type Project, type Agent, type AgentDisconnectRequest, type CLIEnrollmentOAuth, type CLIEnrollmentRequest, type DataRegion, type EnrollmentIntent } from "../adapters/protocol.js";
 import { flagBool, flagString, type ParsedArgs } from "../command-input.js";
 import { requireToken } from "../client.js";
-import { preserveLogSocket, resolveConfig, isRetiredCredential, readConfigFile, sameCredential, withConfigLock, writeConfigAtomic, type ScreenRigConfig } from "../config.js";
+import { assertSignIn, preserveLogSocket, resolveConfig, isRetiredCredential, readConfigFile, sameCredential, withConfigLock, writeConfigAtomic, type ScreenRigConfig } from "../config.js";
 import { loggerOf } from "../log/index.js";
 import { accessClaims, accessFromScope, ACCESS_LEVELS, isSessionJwt, SCOPE_IDENTITY, type AccessLevel } from "../oauth.js";
 import { accessFields } from "../reviews.js";
@@ -13,7 +13,7 @@ import { DeviceLogin, pendingSignIn, type LoginOutcome } from "../login.js";
 import { ensureCredential } from "../enrollment.js";
 import { successEnvelope } from "../envelope.js";
 import { ExitCode } from "../exit-codes.js";
-import { CliError, configError, screenScopeText, usageError } from "../problems.js";
+import { CliError, configError, screenScopeText, unexpectedResponseError, usageError } from "../problems.js";
 import type { CliRuntime } from "../runtime.js";
 import { installationName } from "../installation-name.js";
 import { installSource } from "../install-source.js";
@@ -164,6 +164,7 @@ export async function login(args: ParsedArgs, runtime: CliRuntime, resolved: Res
   }
   const signedIn = await resolveConfig({ flags: { ...(typeof args.flags.config === "string" ? { config: args.flags.config } : {}), ...(typeof args.flags["api-url"] === "string" ? { "api-url": args.flags["api-url"] } : {}) },
     fs: { ...runtime.fs, settings: runtime.settings, homedir: runtime.homedir } });
+  assertSignIn(await session.read(), signedIn.signInKey);
   const token = requireToken(signedIn.token);
   const client = clientFor(runtime, args, signedIn.apiUrl, token);
   const response = await client.call({ method: "GET", path: "/api/project" });
@@ -193,7 +194,7 @@ export async function login(args: ParsedArgs, runtime: CliRuntime, resolved: Res
 export async function logout(_args: ParsedArgs, runtime: CliRuntime, resolved: ResolvedCommandConfig): Promise<CommandResult> {
   const service = await serviceLogout(runtime, resolved);
   if (service) return service;
-  const { revoked } = await oauthSessionFor(runtime, resolved).logout();
+  const { revoked } = await oauthSessionFor(runtime, resolved).logout(resolved);
   return {
     envelope: successEnvelope({ status: "signed_out", revoked }),
     exitCode: ExitCode.Success,
@@ -315,7 +316,7 @@ export async function agentStatus(
       ]), ...selfContextLines(context), ...selfWaitingMessagesLines(waitingMessages)].join("\n"),
     };
   } catch (err) {
-    if (!(err instanceof CliError) || err.problem.code !== "unauthorized") throw err;
+    if (!(err instanceof CliError) || err.problem.code !== "unauthorized" || accessClaims(resolved.token)?.sid) throw err;
     const next = {
       command: "screenrig agent disconnect --yes",
       reason: "The stored credential is no longer accepted. Complete local cleanup before connecting or enrolling.",
@@ -469,6 +470,11 @@ export async function dropDeadCredential(
   await withConfigLock(resolved.configPath, fsLike, { sleep: runtime.sleep, now: () => runtime.now().getTime() }, async () => {
     const current = await readConfigFile(resolved.configPath, fsLike);
     if (!current) return;
+    // An access-token refusal alone cannot retire a refresh family. An
+    // authoritative invalid_grant already removed the family under its lock.
+    if (current.oauth || current.service_client || current.login?.id !== resolved.login?.id) {
+      throw configError("The stored sign-in changed during enrollment. Check screenrig agent status.");
+    }
     // Another process may have signed this installation in meanwhile: keep a credential that is not the dead one.
     if (current.token && !isRetiredCredential(current.token) && !sameCredential(current.token, resolved.token)) {
       throw configError("The stored credential changed during enrollment. Run the command again.");
@@ -493,7 +499,12 @@ export async function clearPendingEnrollment(
   await withConfigLock(resolved.configPath, fsLike, { sleep: runtime.sleep, now: () => runtime.now().getTime() }, async () => {
     const current = await readConfigFile(resolved.configPath, fsLike);
     if (!current?.enrollment) return;
-    const { enrollment: _pending, token: _token, project_id: _project, project_name: _projectName, agent_id: _agent, ...rest } = current;
+    assertSignIn(current, resolved.signInKey);
+    if (current.enrollment.idempotency_key !== resolved.enrollment?.idempotency_key) throw configError("The pending enrollment changed. Check screenrig agent status.");
+    if (current.token || current.oauth || current.identity_token || current.service_client) {
+      throw configError("This enrollment already issued a credential. Run screenrig agent enroll without --force to finish verification.");
+    }
+    const { enrollment: _pending, ...rest } = current;
     await writeConfigAtomic(resolved.configPath, { ...rest, updated_at: runtime.now().toISOString() }, fsLike);
   });
 }
@@ -510,6 +521,7 @@ export async function removeLocalAgentCredential(
     if (!current) {
       throw configError("The stored agent credential changed before local disconnect cleanup.");
     }
+    assertSignIn(current, resolved.signInKey);
     const scoped = projectConfigFor(current, resolved);
     assertProjectCredential(scoped, { ...resolved, token });
     if (current.identity_token || current.projects) {
@@ -531,6 +543,7 @@ export async function removeLocalAgentCredential(
     } : current.last_agent;
     await writeConfigAtomic(resolved.configPath, preserveLogSocket(current, {
       api_url: current.api_url,
+      ...(current.login && !current.login.extends_grant ? { login: current.login } : {}),
       ...(lastAgent ? { last_agent: lastAgent } : {}),
       updated_at: runtime.now().toISOString(),
     }), fsLike);
@@ -560,7 +573,7 @@ export async function agentDisconnect(
     requirePrivateNoStore(current.headers, "Agent status response");
     agent = validateAgentSelfStatus(current.body).agent;
   } catch (err) {
-    if (!(err instanceof CliError) || err.problem.code !== "unauthorized") throw err;
+    if (!(err instanceof CliError) || err.problem.code !== "unauthorized" || accessClaims(resolved.token)?.sid) throw err;
     credentialRejected = true;
   }
   if (!credentialRejected) {
@@ -573,6 +586,7 @@ export async function agentDisconnect(
         ...(request.allow_last_agent ? { body: request } : {}),
       });
     } catch (err) {
+      if (err instanceof CliError && (err.problem.code === "config_error" || err.problem.status === 401 && accessClaims(token)?.sid)) throw err;
       if (err instanceof CliError && err.problem.code === "unauthorized") {
         credentialRejected = true;
       } else if (err instanceof CliError) {
@@ -603,6 +617,7 @@ export async function agentDisconnect(
   try {
     await removeLocalAgentCredential(runtime, resolved, token, agent);
   } catch (err) {
+    if (err instanceof CliError && err.problem.code === "config_error") throw err;
     const prefix = credentialRejected
       ? "The stored credential is no longer accepted, but atomic local cleanup failed"
       : "The server disconnected this agent, but atomic local cleanup failed";
@@ -636,18 +651,12 @@ export async function agentRevokeIdentity(args: ParsedArgs, runtime: CliRuntime,
   if (!flagBool(args.flags, "yes")) throw usageError("agent revoke-identity requires --yes. It revokes this identity and all of its project memberships.");
   const identity = await identityForCommand(runtime, resolved);
   const client = clientFor(runtime, args, identity.apiUrl, identity.identityToken);
-  let alreadyRejected = false;
-  try {
-    const response = await client.call({ method: "POST", path: "/api/agent-identity/revoke" });
-    if (response.status !== 204 || response.body !== undefined) throw configError("Identity revocation did not return an empty 204; local credentials were retained.");
-    requirePrivateNoStore(response.headers, "Identity revocation response");
-  } catch (error) {
-    if (!(error instanceof CliError) || error.problem.code !== "unauthorized") throw error;
-    alreadyRejected = true;
-  }
+  const response = await client.call({ method: "POST", path: "/api/agent-identity/revoke" });
+  if (response.status !== 204 || response.body !== undefined) throw configError("Identity revocation did not return an empty 204; local credentials were retained.");
+  requirePrivateNoStore(response.headers, "Identity revocation response");
   const fs = { ...runtime.fs, settings: runtime.settings, homedir: runtime.homedir };
   await withConfigLock(resolved.configPath, fs, { sleep: runtime.sleep, now: () => runtime.now().getTime() }, async () => {
-    const current = await readConfigFile(resolved.configPath, fs);
+    const current = await oauthSessionFor(runtime, resolved).read();
     if (!current || !sameCredential(current.identity_token, identity.identityToken, "identity")) throw configError("Identity changed before revocation cleanup. Local credentials were retained.");
     const scrub = (value: ScreenRigConfig): ScreenRigConfig => {
       const { token: _token, token_projects: _subset, screen_provision: _provision, browser_setup: _browser, pending_writes: _writes, ...rest } = value;
@@ -657,9 +666,10 @@ export async function agentRevokeIdentity(args: ParsedArgs, runtime: CliRuntime,
     const { identity_token: _identity, identity_writes: _writes, enrollment: _enrollment, oauth: _grant, login: _login, ...rest } = scrub(current);
     const projects = current.projects ? Object.fromEntries(Object.entries(current.projects).map(([id, value]) => [id, scrub({ api_url: current.api_url, ...value })])) : undefined;
     if (projects) for (const slot of Object.values(projects)) delete (slot as Partial<ScreenRigConfig>).api_url;
-    await writeConfigAtomic(resolved.configPath, { ...rest, ...(projects ? { projects } : {}), updated_at: runtime.now().toISOString() }, fs);
+    await writeConfigAtomic(resolved.configPath, { ...rest, ...(_login && !_login.extends_grant ? { login: _login } : {}),
+      ...(projects ? { projects } : {}), updated_at: runtime.now().toISOString() }, fs);
   });
-  return { envelope: successEnvelope({ status: "revoked", all_memberships_revoked: true, local_credentials_removed: true, ...(alreadyRejected ? { credential_accepted: false } : {}) }, { request_id: client.requestId }),
+  return { envelope: successEnvelope({ status: "revoked", all_memberships_revoked: true, local_credentials_removed: true }, { request_id: client.requestId }),
     exitCode: ExitCode.Success, human: "Agent identity and all project memberships revoked." };
 }
 
@@ -699,6 +709,7 @@ export async function enrollForCommand(
     const dataRegion = flagString(args.flags, "data-region") as DataRegion | undefined;
     const source = installSource(runtime.settings);
     return await ensureCredential({
+      installed: (config) => oauthSessionFor(runtime, resolved).installed(config),
       enrollmentName: options.name,
       newInstallation: () => ({
         name: options.name ?? installationName(runtime.settings, source),
@@ -775,12 +786,12 @@ export async function enrollForCommand(
         }
         requirePrivateNoStore(response.headers, "Enrollment response");
         const delivered = response.body as CLIEnrollmentOAuth;
-        const agent = validateAgent(delivered.agent, "active");
+        const agent = validateAgent(delivered?.agent, "active");
         if (!delivered.project?.id || !delivered.project.name || !delivered.invitation?.id
           || delivered.connection_ready !== false || !isSessionJwt(delivered.access_token) || (typeof delivered.refresh_token !== "string" || !delivered.refresh_token)
           || delivered.token_type !== "Bearer" || typeof delivered.scope !== "string"
           || !delivered.issuance_id || !delivered.issuance_expires_at) {
-          throw usageError("Enrollment response does not match the generated CLIEnrollmentOAuth contract.");
+          throw unexpectedResponseError("Enrollment response does not match the generated CLIEnrollmentOAuth contract.");
         }
         const identity = delivered.scope.split(" ").includes(SCOPE_IDENTITY);
         return {

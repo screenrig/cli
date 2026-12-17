@@ -1,13 +1,13 @@
 import { assertProjectCredential, projectConfigFor, withProjectConfig } from "./project-state.js";
 import { createHash } from "node:crypto";
-import { readConfigFile, sameCredential, withConfigLock, writeConfigAtomic, type ResolvedConfig, type ScreenRigConfig } from "./config.js";
+import { assertSignIn, readConfigFile, sameCredential, withConfigLock, writeConfigAtomic, type ResolvedConfig, type ScreenRigConfig } from "./config.js";
 import { accessClaims } from "./oauth.js";
 import { isValidIdempotencyKey, newIdempotencyKey } from "./ids.js";
 import { configError, usageError } from "./problems.js";
 import type { CliRuntime } from "./runtime.js";
 import type { TransportRequest } from "./transport/types.js";
 
-interface PendingWrite { fingerprint: string; key: string }
+interface PendingWrite { fingerprint: string; key: string; reused: boolean }
 type Ledger = NonNullable<ScreenRigConfig["pending_writes"]>;
 // Server replay records last 24 hours. Stop earlier rather than silently
 // replaying a mutation after the server may have forgotten its key.
@@ -34,7 +34,8 @@ function ledger(config: ScreenRigConfig): Ledger {
 /** Per-invocation coordinator. Only hashes, keys, timestamps and command names reach disk. */
 export class WriteRecovery {
   private readonly touched = new Map<string, PendingWrite>();
-  constructor(private readonly resolved: ResolvedConfig, private readonly runtime: CliRuntime, private readonly command?: string) {}
+  constructor(private readonly resolved: ResolvedConfig, private readonly runtime: CliRuntime, private readonly command?: string,
+    private readonly originalToken = resolved.token) {}
 
   private async update<T>(work: (config: ScreenRigConfig, pending: Ledger) => T): Promise<T> {
     const fs = { ...this.runtime.fs, settings: this.runtime.settings, homedir: this.runtime.homedir };
@@ -49,7 +50,10 @@ export class WriteRecovery {
         }
         // Project creation is an identity write and refreshes its own subset
         // before finishing. That rotation must not strand its recovery key.
-        if (this.command === "project create") {
+        if (config.service_client) {
+          assertSignIn(config, this.resolved.signInKey);
+          if (config.service_client.client_id !== accessClaims(this.resolved.token)?.clientId) throw configError("The saved service client changed.");
+        } else if (this.command === "project create") {
           if (!sameCredential(config.token ?? config.identity_token, this.resolved.token, "identity")) {
             throw configError("The sign-in changed during project creation. Retry with the current sign-in.");
           }
@@ -96,7 +100,7 @@ export class WriteRecovery {
     const claims = accessClaims(this.resolved.token);
     const holder = claims?.sid ? `grant:${claims.sid}` : claims?.clientId ? `client:${claims.clientId}` : this.resolved.token;
     const fingerprint = fingerprintFor(holder);
-    const legacyFingerprint = fingerprintFor(this.resolved.token);
+    const legacyFingerprint = fingerprintFor(this.originalToken);
     const scope = supersede === undefined ? undefined : createHash("sha256")
       .update(JSON.stringify([this.resolved.apiUrl, holder, "supersede", supersede])).digest("hex");
     const pending = await this.update((_config, entries) => {
@@ -119,14 +123,14 @@ export class WriteRecovery {
       entries[fingerprint] = reuse ? existing : { idempotency_key: key, created_at: this.runtime.now().toISOString(),
         ...(safeCommand(this.command) ? { command: safeCommand(this.command)! } : {}),
         ...(scope ? { supersede: scope } : {}) };
-      return { fingerprint, key };
+      return { fingerprint, key, reused: Boolean(reuse) };
     });
     this.touched.set(fingerprint, pending);
     return pending;
   }
 
   async clear(pending: PendingWrite): Promise<void> {
-    await this.update((_config, entries) => {
+    if (!pending.reused) await this.update((_config, entries) => {
       if (entries[pending.fingerprint]?.idempotency_key === pending.key) delete entries[pending.fingerprint];
     });
     this.touched.delete(pending.fingerprint);

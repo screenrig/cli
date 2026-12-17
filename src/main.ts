@@ -81,7 +81,7 @@ export async function run(runtime: CliRuntime = processRuntime()): Promise<numbe
           await confirmedWrite(runtime.stdout, text);
         } catch {
           try {
-            runtime.stderr.write("error: the answer could not be written to stdout. The saved write key is kept; rerun the identical command within 24 hours to receive the same answer again.\n");
+            runtime.stderr.write("error: the answer could not be written to stdout. The saved write key is kept. Check screenrig recovery list for its replay window, then rerun the identical command within that window.\n");
           } catch {
             // stderr may be gone too; the exit code still reports the failure.
           }

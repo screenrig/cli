@@ -127,8 +127,8 @@ export function triggerPasswordWarning(id: string, action: "create" | "rotate", 
   return {
     code: "trigger_password_shown_once",
     message: action === "create"
-      ? `data.password is this trigger's ${kind === "overlay" ? "secret" : "HTTP Basic password"} and is shown only in this answer. ${enter} screenrig does not save the password in its config, logs, or recovery state. After an interrupted or ambiguous create, rerun the identical command within 24 hours to get this same answer and password back. Replace a lost password with screenrig triggers rotate-secret ${id}.`
-      : `data.password is the trigger's new ${kind === "overlay" ? "secret" : "HTTP Basic password"} and is shown only in this answer. The previous password stopped working: enter the new one in ${sender} now; screenrig does not save it. After an interrupted or ambiguous rotation, rerun the identical command within 24 hours to get this same password back.`,
+      ? `data.password is this trigger's ${kind === "overlay" ? "secret" : "HTTP Basic password"} and is shown only in this answer. ${enter} screenrig does not save the password in its config, logs, or recovery state. After an interrupted or ambiguous create, rerun the identical command within 23 hours to get this same answer and password back. Replace a lost password with screenrig triggers rotate-secret ${id}.`
+      : `data.password is the trigger's new ${kind === "overlay" ? "secret" : "HTTP Basic password"} and is shown only in this answer. The previous password stopped working: enter the new one in ${sender} now; screenrig does not save it. After an interrupted or ambiguous rotation, rerun the identical command within 23 hours to get this same password back.`,
   };
 }
 

@@ -1,7 +1,7 @@
 import { createHash, createPrivateKey, createPublicKey, randomBytes, sign, type KeyObject } from "node:crypto";
 import { ExitCode, OAUTH_PROBLEMS } from "./exit-codes.js";
 import { CliError, makeProblem, parseRetryAfter, withRetryAfter } from "./problems.js";
-import { redactText, redactTextForSurface } from "./redact.js";
+import { redactTextForSurface } from "./redact.js";
 import type { Transport, TransportResponse } from "./transport/types.js";
 
 /** The first-party CLI and the plugin's bundled CLI: a public client. */
@@ -99,11 +99,12 @@ function oauthProblem(error: string, status: number, description: string | undef
       "A selected project is no longer available. Use screenrig project list to find remaining projects. If none remain, ask an administrator for access.",
       { next: { command: "screenrig project token --projects <project-id>", reason: "Select a project already approved for this sign-in." } }), ExitCode.Auth);
   }
-  const row = OAUTH_PROBLEMS[error];
+  const row = Object.hasOwn(OAUTH_PROBLEMS, error) ? OAUTH_PROBLEMS[error] : undefined;
   const rawDetail = description ? `${description} (${error})` : `The authorization server answered ${error}.`;
   const detail = redactTextForSurface(rawDetail, "oauth_error");
   if (!row) {
-    return new CliError(makeProblem(redactText(error).replace(/[^a-z0-9_]/gi, "_") || "oauth_error", "Authorization failed", status, detail));
+    // An unrecognized wire code must never alias an internal decision such as session_ended.
+    return new CliError(makeProblem("oauth_error", "Authorization failed", status, detail));
   }
   const problem = withRetryAfter(makeProblem(row.code, row.title, status, detail, row.next ? { next: row.next } : undefined),
     parseRetryAfter(retryAfter, Date.now()));
@@ -138,13 +139,17 @@ function unexpected(status: number, detail: string): CliError {
 function refusal(response: TransportResponse, what: string): CliError {
   const body = errorBody(jsonObject(response));
   const retryAfter = response.headers["retry-after"];
+  if (response.status === 429) return oauthProblem("rate_limited", 429, undefined, retryAfter);
+  if (body?.error === "invalid_grant" && response.status !== 400 && response.status !== 401) {
+    if (response.status >= 500) return oauthProblem("temporarily_unavailable", response.status, undefined, retryAfter);
+    return unexpected(response.status, "The authorization server returned an inconsistent grant refusal. Retry the request.");
+  }
   if (body) {
     if (body.error === "authorization_pending" || body.error === "slow_down") {
       return new CliError(makeProblem(body.error, body.error, response.status, redactTextForSurface(body.error_description ?? body.error, "oauth_error")));
     }
     return oauthProblem(body.error, response.status, body.error_description, retryAfter);
   }
-  if (response.status === 429) return oauthProblem("rate_limited", 429, undefined, retryAfter);
   return unexpected(response.status, `The authorization server answered ${what} with HTTP ${response.status} and no OAuth error.`);
 }
 
@@ -278,14 +283,20 @@ export class OAuthClient {
     return tokenSet(response);
   }
 
-  refresh(refreshToken: string, options: { requestId: string; projects?: string[] }): Promise<TokenSet> {
-    return this.grant({
+  async refresh(refreshToken: string, options: { requestId: string; projects?: string[] }): Promise<TokenSet & { refreshToken: string }> {
+    const tokens = await this.grant({
       grant_type: "refresh_token",
       resource: `${this.issuer}/api`,
       refresh_token: refreshToken,
       request_id: options.requestId,
       ...(options.projects?.length ? { projects: options.projects.join(" ") } : options.projects ? { scope: SCOPE_IDENTITY } : {}),
     });
+    // Every successful rotation returns a successor. A partial 200 must
+    // preserve the pending request ID so the issuer can replay that rotation.
+    if (!tokens.refreshToken?.trim() || tokens.refreshToken.trim() !== tokens.refreshToken || tokens.refreshToken === refreshToken) {
+      throw unexpected(200, "The renewal response was incomplete. Retry the same command.");
+    }
+    return { ...tokens, refreshToken: tokens.refreshToken };
   }
 
   async startDevice(options: { access: AccessLevel; projectId?: string; name?: string; platform?: string; version?: string; installSource?: string; bearer?: string }): Promise<DeviceStart> {

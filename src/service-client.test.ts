@@ -3,11 +3,12 @@ import { createHash, generateKeyPairSync, verify, type KeyObject } from "node:cr
 import { renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { PassThrough } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import { test } from "node:test";
 import { writeConfigAtomic, type ConfigFs } from "./config.js";
 import { ExitCode } from "./exit-codes.js";
 import { run } from "./main.js";
+import { networkError } from "./problems.js";
 import { publicJwk, readKeyFile } from "./oauth.js";
 import type { SignedRawPut } from "./runtime.js";
 import { testTemp } from "./test-temp.js";
@@ -518,4 +519,79 @@ test("a key file is EC P-384 (ES384), Ed25519, EC P-256 or RSA; another curve is
 test("publicJwk strips RFC 9964 AKP priv and symmetric k members alongside classical private fields", () => {
   const cleaned = publicJwk({ kty: "AKP", alg: "ML-DSA-87", pub: "public-bytes", priv: "secret-seed", d: "ec", k: "sym", key_ops: ["sign"], ext: true });
   assert.deepEqual(cleaned, { kty: "AKP", alg: "ML-DSA-87", pub: "public-bytes" });
+});
+
+test("a saved service client stays bound to its origin and separate from device sign-in", async t => {
+  const dir = await testTemp("service-origin-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await saveClient(dir, { secretFile: await writeSecret(dir) });
+  const config = path.join(dir, "screenrig", "config.json");
+  const before = await readFile(config, "utf8");
+  const transport = new FakeTransport();
+  for (const argv of [["--api-url", "https://other.example.com", "project", "show"], ["login", "--no-wait"]]) {
+    const result = await cli(dir, argv, transport);
+    assert.equal(result.code, ExitCode.Config);
+    assert.equal(transport.oauthCalls.length + transport.calls.length, 0);
+    assert.equal(await readFile(config, "utf8"), before);
+  }
+});
+
+test("service clients recover a lost response across a refusal, broken output and token remints", async t => {
+  const dir = await testTemp("service-output-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await saveClient(dir, { secretFile: await writeSecret(dir) });
+  const config = path.join(dir, "screenrig", "config.json");
+  const before = await readFile(config, "utf8");
+  const argv = ["--json", "webhooks", "create", "--url", "https://hooks.example.com/events", "--event-types", "screen.*"];
+  const keys: string[] = [];
+  const transport = server(() => json(200, { access_token: serviceToken(), token_type: "Bearer" }))
+    .on("POST", "/api/webhooks", req => {
+      keys.push(req.headers!["idempotency-key"]!);
+      if (keys.length === 1) throw networkError("answer lost");
+      if (keys.length === 2) return json(429, { status: 429, code: "rate_limited", title: "Slow down", detail: "Wait" });
+      return json(201, { id: "whk_AAAAAAAAAAAAAAAAAAAAAAAA", secret: "private", url: argv[4], event_types: ["screen.*"] });
+    });
+  const result = await cli(dir, argv, transport);
+  assert.equal(result.code, ExitCode.Network);
+  assert.match(result.stdout, /write_recovery_saved/);
+  const saved = JSON.parse(await readFile(config, "utf8")).pending_writes;
+  assert.equal(Object.keys(saved).length, 1);
+  assert.ok(![SECRET, CLIENT, argv[4]!, serviceToken().split(".")[0]! + "."].some(value => JSON.stringify(saved).includes(value)));
+  assert.equal((await cli(dir, argv, transport)).code, ExitCode.RateLimited);
+  const listed = await cli(dir, ["recovery", "list"], new FakeTransport());
+  assert.equal(JSON.parse(listed.stdout).data.entries.length, 1);
+  const stdout = new Writable({ write(_chunk, _encoding, callback) { callback(new Error("broken output")); } });
+  stdout.on("error", () => undefined);
+  const stderr = new PassThrough();
+  const fs = result.fs;
+  const code = await run({ argv, settings: fs.settings, stdout, stderr, fs, transport, now: () => NOW, sleep: async () => undefined,
+    homedir: fs.homedir, cwd: () => dir });
+  assert.equal(code, ExitCode.Unexpected);
+  assert.match(stderr.read().toString(), /saved write key is kept/);
+  assert.equal((await cli(dir, argv, transport)).code, 0);
+  assert.equal(keys.length, 4);
+  assert.ok(keys[0] && keys.every(key => key === keys[0]));
+  assert.equal(await readFile(config, "utf8"), before);
+});
+
+test("a partial success never issues a second reboot on retry", async t => {
+  const dir = await testTemp("service-reboot-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await saveClient(dir, { secretFile: await writeSecret(dir) });
+  const screen = "scr_DARKAAAAAAAAAAAAAAAAAAAA";
+  const argv = ["--json", "screen", "reboot", screen];
+  const keys: string[] = [];
+  const transport = server(() => json(200, { access_token: serviceToken(), token_type: "Bearer" }))
+    .on("POST", "/api/screens/" + screen + "/reboot", req => {
+      keys.push(req.headers!["idempotency-key"]!);
+      return json(202, { reboot_id: "rbt_12345678", state: "queued",
+        ...(keys.length > 1 ? { expires_at: "2026-12-20T17:00:00Z" } : {}) });
+    });
+  const first = await cli(dir, argv, transport);
+  assert.notEqual(first.code, ExitCode.Success);
+  assert.match(first.stdout, /write_recovery_saved/);
+  const second = await cli(dir, argv, transport);
+  assert.equal(second.code, ExitCode.Success, second.stdout);
+  assert.equal(keys.length, 2);
+  assert.ok(keys[0] && keys[1] === keys[0]);
 });

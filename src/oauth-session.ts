@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import {
+  assertSignIn,
+  signInKey,
   readConfigFile,
   sameCredential,
   withConfigLock,
@@ -17,7 +19,6 @@ import {
   OAuthClient,
   SCOPE_IDENTITY,
   type ServiceClientCredentials,
-  type TokenSet,
 } from "./oauth.js";
 import { CliError, configError, makeProblem } from "./problems.js";
 import { ExitCode } from "./exit-codes.js";
@@ -93,6 +94,7 @@ export class OAuthSession {
     transport: Transport,
     private readonly runtime: SessionRuntime,
     private readonly service?: ServiceClientCredentials,
+    private expected?: string,
   ) {
     this.client = new OAuthClient(apiUrl, transport, service);
   }
@@ -108,6 +110,10 @@ export class OAuthSession {
       return this.serviceAccess;
     }
     const tokens = await this.client.clientCredentials();
+    if (accessClaims(tokens.accessToken)?.clientId !== this.service?.clientId ||
+        (this.serviceAccess && !sameCredential(this.serviceAccess, tokens.accessToken))) {
+      throw configError("The issued token does not match this service client and project.");
+    }
     this.serviceAccess = tokens.accessToken;
     await this.locked(async () => {
       const current = (await this.read()) ?? { api_url: this.apiUrl };
@@ -124,8 +130,19 @@ export class OAuthSession {
     return this.runtime.now().getTime();
   }
 
-  private read(): Promise<ScreenRigConfig | undefined> {
-    return readConfigFile(this.configPath, this.runtime.fs);
+  /** Never adopt another process's replacement sign-in on a retry or reconnect. */
+  async read(): Promise<ScreenRigConfig | undefined> {
+    const file = await readConfigFile(this.configPath, this.runtime.fs);
+    if (!this.service) {
+      this.expected ??= signInKey(file);
+      assertSignIn(file, this.expected);
+    }
+    return file;
+  }
+
+  /** Called only after this invocation has installed its own credential. */
+  installed(file: ScreenRigConfig): void {
+    this.expected = signInKey(file);
   }
 
   private write(config: ScreenRigConfig): Promise<void> {
@@ -167,7 +184,13 @@ export class OAuthSession {
     if (this.service) return invalidToken ? this.serviceToken(token) : undefined;
     const claims = accessClaims(token);
     if (!claims?.sid) return undefined;
-    return invalidToken ? this.accessFor(undefined, token) : undefined;
+    if (!invalidToken) return undefined;
+    const renewed = await this.accessFor(undefined, token);
+    // Old single-project requests have no explicit target on the wire.
+    if (renewed && !sameCredential(token, renewed, claims.prj && !claims.projects ? "project" : "identity")) {
+      throw configError("The sign-in or project changed. Check screenrig agent status before continuing.");
+    }
+    return renewed;
   }
 
   /**
@@ -210,13 +233,14 @@ export class OAuthSession {
     // A config can be replaced externally while the issuer is answering.
     // Only the rotation that wrote this request ID may settle it.
     const currentRotation = async () => {
-      const current = await this.read();
+      const current = await readConfigFile(this.configPath, this.runtime.fs);
       if (current?.oauth?.refresh_token !== grant.refresh_token || current.oauth.refresh_request?.request_id !== pending.request_id) {
         throw configError("The stored sign-in changed during a refresh. Run the command again.");
       }
+      assertSignIn(current, this.expected);
       return current;
     };
-    let tokens: TokenSet;
+    let tokens: Awaited<ReturnType<OAuthClient["refresh"]>>;
     try {
       tokens = await this.client.refresh(grant.refresh_token, { requestId: pending.request_id, ...(pending.projects ? { projects: pending.projects } : {}) });
     } catch (err) {
@@ -226,7 +250,8 @@ export class OAuthSession {
         await this.write({ ...withoutSession(current), ...(login && !login.extends_grant ? { login } : {}),
           signed_out_at: this.runtime.now().toISOString() });
       }
-      if (err instanceof CliError && !isSessionEnded(err) && err.problem.status >= 400 && err.problem.status < 500 && ![408, 429].includes(err.problem.status)) {
+      if (err instanceof CliError && !isSessionEnded(err) && err.problem.status >= 400 && err.problem.status < 500 &&
+        ![408, 429].includes(err.problem.status) && !["unexpected_response", "oauth_error"].includes(err.problem.code)) {
         // A definite refusal did not rotate: allow a corrected subset on the next request.
         const { refresh_request: _refused, ...kept } = grant;
         const settled = { ...await currentRotation(), oauth: kept };
@@ -241,18 +266,23 @@ export class OAuthSession {
       throw err;
     }
     const current = await currentRotation();
+    const previous = current.token ?? current.identity_token;
+    if (accessClaims(previous)?.sid && !sameCredential(previous, tokens.accessToken, "identity")) {
+      throw configError("The server returned a different sign-in during renewal. The stored grant was preserved.");
+    }
     const { refresh_request: _done, ...settled } = grant;
     const next = placeAccessToken(current, tokens.accessToken, tokens.scope);
     const updated: ScreenRigConfig = {
       ...next,
       oauth: {
         ...settled,
-        refresh_token: tokens.refreshToken ?? grant.refresh_token,
+        refresh_token: tokens.refreshToken,
         ...(tokens.refreshExpiresAt !== undefined ? { refresh_expires_at: tokens.refreshExpiresAt } : {}),
         identity: Boolean(grant.identity || tokens.scope.includes(SCOPE_IDENTITY)),
       },
     };
     await this.write(updated);
+    this.installed(updated);
     // A lost response may be recovered days later. Store its successor before
     // renewing the expired access token with that successor, under the same lock.
     // A broken issuer cannot cause an unbounded loop or erase the latest session.
@@ -293,13 +323,14 @@ export class OAuthSession {
    * the grant and its access tokens leave the config. A failure that might
    * not have reached the server keeps them.
    */
-  async logout(): Promise<{ revoked: boolean }> {
+  async logout(resolved?: ResolvedConfig): Promise<{ revoked: boolean }> {
     const file = await this.read();
+    const loginId = resolved ? resolved.login?.id : file?.login?.id;
     const grant = file?.oauth;
     if (!grant) {
       if (file?.login) await this.locked(async () => {
         const current = await this.read();
-        if (current?.login && current.login.id === file.login?.id) {
+        if (current?.login && current.login.id === loginId) {
           const { login: _pending, ...rest } = current;
           await this.write(rest);
         }
@@ -308,14 +339,14 @@ export class OAuthSession {
     }
     await this.client.revoke(grant.refresh_token);
     await this.locked(async () => {
-      const current = await this.read();
+      const current = await readConfigFile(this.configPath, this.runtime.fs);
       const active = current?.oauth;
       if (!active || active.issuer !== grant.issuer || active.client_id !== grant.client_id) return;
       const token = file.token ?? file.identity_token;
       // A concurrent refresh can replace both tokens without changing the grant.
       if (active.refresh_token !== grant.refresh_token && !(accessClaims(token)?.sid &&
           sameCredential(token, current.token ?? current.identity_token, "identity"))) return;
-      const replacement = current.login?.id !== file.login?.id ? current.login : undefined;
+      const replacement = current.login?.id !== loginId && !current.login?.extends_grant ? current.login : undefined;
       await this.write({ ...withoutSession(current), ...(replacement ? { login: replacement } : {}), signed_out_at: this.runtime.now().toISOString() });
     });
     return { revoked: true };

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { preserveLogSocket, readConfigFile, withConfigLock, writeConfigAtomic, type PendingLogin, type ScreenRigConfig } from "./config.js";
+import { preserveLogSocket, sameCredential, withConfigLock, writeConfigAtomic, type PendingLogin, type ScreenRigConfig } from "./config.js";
 import { installationName } from "./installation-name.js";
 import { ExitCode } from "./exit-codes.js";
 import { accessClaims, OAUTH_CLIENT_ID, SCOPE_IDENTITY, type AccessLevel, type TokenSet } from "./oauth.js";
@@ -68,7 +68,7 @@ export class DeviceLogin {
   ) {}
 
   private read(): Promise<ScreenRigConfig | undefined> {
-    return readConfigFile(this.configPath, this.runtime.fs);
+    return this.session.read();
   }
 
   private locked<T>(action: () => Promise<T>): Promise<T> {
@@ -94,9 +94,7 @@ export class DeviceLogin {
   }
 
   /** The pending sign-in to continue: the one --resume names, or one started with the same request. */
-  private async pending(request: LoginRequest): Promise<PendingLogin | undefined> {
-    const file = await this.read();
-    const login = file?.login;
+  private async pending(request: LoginRequest, login?: PendingLogin): Promise<PendingLogin | undefined> {
     if (request.resume !== undefined) {
       if (!LOGIN_ID_RE.test(request.resume)) throw usageError("login --resume takes the login_ handle a pending sign-in printed.");
       if (!login || login.id !== request.resume) throw loginProblem("login_not_found", `No pending sign-in ${request.resume} is stored in this config.`);
@@ -111,16 +109,19 @@ export class DeviceLogin {
   }
 
   async run(request: LoginRequest, onPending: (login: PendingLogin, resumed: boolean) => void): Promise<LoginOutcome> {
-    let login = await this.pending(request);
+    const file = await this.read();
+    if (file?.service_client) throw configError("This config signs in as a service client. Use another --config or run screenrig logout first.");
+    if (file?.login && file.login.issuer !== this.session.oauth.issuer) throw configError("The pending sign-in belongs to another issuer.");
+    let login = await this.pending(request, file?.login);
     const resumed = login !== undefined;
-    if (!login) login = await this.start(request);
+    if (!login) login = await this.start(request, file?.login?.id);
     if (!request.wait) return { status: "pending", login, resumed };
     onPending(login, resumed);
     const tokens = await this.poll(login);
     return this.store(login, tokens);
   }
 
-  private async start(request: LoginRequest): Promise<PendingLogin> {
+  private async start(request: LoginRequest, previousId?: string): Promise<PendingLogin> {
     // An installation that already holds identity access extends its grant; anything else starts a new installation.
     const bearer = await this.session.identityToken();
     const name = request.name ?? (bearer ? undefined : installationName(this.runtime.fs.settings, request.installSource));
@@ -148,7 +149,10 @@ export class DeviceLogin {
     };
     await this.locked(async () => {
       const current = await this.read();
-      await this.write({ ...(current ?? { api_url: this.session.oauth.issuer }), login });
+      if (current?.login?.id !== previousId) throw configError("Another sign-in started or finished. Check screenrig agent status.");
+      const next = { ...(current ?? { api_url: this.session.oauth.issuer }), login };
+      await this.write(next);
+      this.session.installed(next);
     });
     return login;
   }
@@ -161,6 +165,7 @@ export class DeviceLogin {
     for (let attempt = 0; attempt < budget; attempt += 1) {
       if (this.expired(login)) break;
       await this.runtime.sleep(interval * 1000);
+      if ((await this.read())?.login?.id !== login.id) throw configError("The pending sign-in changed. Check screenrig agent status.");
       let result;
       try {
         result = await this.session.oauth.pollDevice(login.device_code);
@@ -192,9 +197,10 @@ export class DeviceLogin {
       const { login: _done, signed_out_at: _signedOut, ...rest } = current;
       let next: ScreenRigConfig;
       if (extended) {
-        if (!rest.oauth) throw configError("The sign-in extended a grant this config no longer holds. Run screenrig login again.");
+        if (!login.extends_grant || !rest.oauth || !sameCredential(rest.token ?? rest.identity_token, tokens.accessToken, "identity")) throw configError("The sign-in extended a grant this config no longer holds. Run screenrig login again.");
         next = placeAccessToken(rest, tokens.accessToken, tokens.scope);
       } else {
+        if (login.extends_grant) throw configError("The approval returned an unexpected new sign-in. The current sign-in was kept.");
         // A new installation: nothing of a previous credential, its projects or its state carries over.
         next = placeAccessToken(preserveLogSocket(rest, { api_url: rest.api_url ?? this.session.oauth.issuer }), tokens.accessToken, tokens.scope);
         next.oauth = {
@@ -208,6 +214,7 @@ export class DeviceLogin {
       }
       if (claims?.prj && next.project_id !== claims.prj) next = selectProject(next, claims.prj);
       await this.write(next);
+      this.session.installed(next);
     });
     return { status: "signed_in", login, ...(claims?.prj ? { projectId: claims.prj } : {}), ...(agentId ? { agentId } : {}), scope: tokens.scope, extended };
   }

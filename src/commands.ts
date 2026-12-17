@@ -12,7 +12,7 @@ import { TEMPORARY_PROTOCOL_VERSION, type Project, type ProjectContextList, type
 import { flagBool, flagNumber, flagString, type ParsedArgs } from "./command-input.js";
 import { ApiClient, RequestIds, requireToken, type ListAllOptions } from "./client.js";
 import { UPTIME_MAX_DAYS } from "./series.js";
-import { defaultConfigPath, resolveConfig, readConfigFile, type ScreenRigConfig } from "./config.js";
+import { assertCredentialOrigin, signInKey, DEFAULT_API_URL, defaultConfigPath, resolveConfig, readConfigFile, type ScreenRigConfig } from "./config.js";
 import { attachOperationLogger, loggerOf, loggingTransport } from "./log/index.js";
 import { accessClaims, serviceCredentialsFromConfig, type ServiceClientCredentials } from "./oauth.js";
 import { pendingReviewLines, pendingReviewWarning, reviewNext, reviewNoteHeaders } from "./reviews.js";
@@ -20,7 +20,7 @@ import { OAuthSession, refreshExpiryDays, type SessionRuntime } from "./oauth-se
 import { successEnvelope, type Warning } from "./envelope.js";
 import { contextSectionLines, liftContextWarnings, withoutContextMembers, type ContextTarget } from "./object-context.js";
 import { ExitCode } from "./exit-codes.js";
-import { CliError, configError, makeProblem, notEnrolledError, usageError } from "./problems.js";
+import { CliError, configError, makeProblem, notEnrolledError, unexpectedResponseError, usageError } from "./problems.js";
 import type { Transport } from "./transport/types.js";
 import type { CliRuntime } from "./runtime.js";
 import { FetchTransport } from "./transport/http.js";
@@ -74,10 +74,10 @@ export function sessionRuntime(runtime: CliRuntime): SessionRuntime {
   return { fs: { ...runtime.fs, settings: runtime.settings, homedir: runtime.homedir }, now: runtime.now, sleep: runtime.sleep, logger: loggerOf(runtime) };
 }
 
-export function oauthSessionFor(runtime: CliRuntime, resolved: { configPath: string; apiUrl: string }): OAuthSession {
+export function oauthSessionFor(runtime: CliRuntime, resolved: ResolvedCommandConfig): OAuthSession {
   let session = oauthSessions.get(runtime);
   if (!session) {
-    session = new OAuthSession(resolved.configPath, resolved.apiUrl, transportFor(runtime, resolved.apiUrl), sessionRuntime(runtime), serviceCredentials.get(runtime));
+    session = new OAuthSession(resolved.configPath, resolved.apiUrl, transportFor(runtime, resolved.apiUrl), sessionRuntime(runtime), serviceCredentials.get(runtime), resolved.signInKey);
     oauthSessions.set(runtime, session);
   }
   return session;
@@ -87,7 +87,7 @@ export function oauthSessionFor(runtime: CliRuntime, resolved: { configPath: str
 export async function streamToken(runtime: CliRuntime, token: string): Promise<string> {
   const claims = accessClaims(token);
   const session = oauthSessions.get(runtime);
-  if (!session || !claims?.sid) return token;
+  if (!session || !(claims?.sid || session.serviceMode)) return token;
   return (await session.accessFor(undefined)) ?? token;
 }
 
@@ -220,7 +220,7 @@ export type CommandHandler = (args: ParsedArgs, runtime: CliRuntime) => Promise<
 export type ResolvedCommandConfig = Awaited<ReturnType<typeof resolveConfig>>;
 
 /** A service client's credentials for this invocation (a config saved by login --client-id). */
-const serviceCredentials = new WeakMap<CliRuntime, ServiceClientCredentials>();
+const serviceCredentials = new WeakMap<CliRuntime, ServiceClientCredentials & { configPath: string; signInKey: string }>();
 
 /** Commands that act as an agent installation; a service-client run has none. */
 const AGENT_ONLY_COMMANDS = new Set(["project token", "agent enroll", "agent disconnect", "agent revoke-identity"]);
@@ -228,8 +228,8 @@ const AGENT_ONLY_COMMANDS = new Set(["project token", "agent enroll", "agent dis
 /**
  * A config saved by `screenrig login --client-id` makes every run a service
  * client: the key or secret is read from the file the config names, and the
- * run keeps its token, lock and project state in memory, so the stored config
- * is neither read again nor written. login and logout manage the saved client.
+ * run keeps its token and project state in memory. Only ordinary writes
+ * persist opaque retry keys in the saved client’s config.
  */
 function withServiceClient(run: CommandHandler): CommandHandler {
   return async (args, runtime) => {
@@ -243,11 +243,13 @@ function withServiceClient(run: CommandHandler): CommandHandler {
     if (AGENT_ONLY_COMMANDS.has(command) || AGENT_ONLY_COMMANDS.has(top)) {
       throw usageError(`${command} acts as an agent installation; ${configPath} signs in as service client ${saved.client_id}. Use another --config, or screenrig logout to remove the service client. Nothing was sent.`);
     }
+    const issuer = stored.api_url || DEFAULT_API_URL;
+    assertCredentialOrigin(stored, flagString(args.flags, "api-url") || runtime.settings.SCREENRIG_API_URL || issuer, issuer);
     const service = await serviceCredentialsFromConfig(saved, (file) => readFile(file, "utf8"));
     const root = path.join(tmpdir(), `screenrig-service-${process.pid}-${randomBytes(8).toString("hex")}`);
     const storedFs = runtime.fs;
     runtime.fs = memoryConfigFs(storedFs, root);
-    serviceCredentials.set(runtime, service);
+    serviceCredentials.set(runtime, { ...service, configPath, signInKey: signInKey(stored) });
     const origin: Record<string, string> = flagString(args.flags, "api-url") === undefined && !runtime.settings.SCREENRIG_API_URL && stored?.api_url ? { "api-url": stored.api_url } : {};
     try {
       return await run({ ...args, flags: { ...args.flags, ...origin, config: path.join(root, "config.json") } }, runtime);
@@ -332,6 +334,7 @@ export function commandHandler(
       || STORED_CREDENTIAL_COMMANDS.has(commandName) || STORED_CREDENTIAL_COMMANDS.has(args.command[0] ?? ""))) {
       throw credentialRetiredError();
     }
+    const originalToken = resolved.token;
     const session = oauthSessionFor(runtime, resolved);
     if (authenticated || CREDENTIAL_COMMANDS.has(commandName)) {
       try {
@@ -369,7 +372,11 @@ export function commandHandler(
         && !(args.command[0] === "project" && ["list", "create", "use"].includes(args.command[1] ?? ""))) {
         resolved = await resolveProjectContext(args, runtime, resolved);
       }
-      recovery = ordinary ? new WriteRecovery(resolved, runtime, args.command.slice(0, 2).join(" ")) : undefined;
+      // A saved service client owns one ledger. Never copy its temporary
+      // project config or minted access token into the saved config.
+      const service = serviceCredentials.get(runtime);
+      const target = service ? { ...resolved, configPath: service.configPath, signInKey: service.signInKey, projectId: undefined } : resolved;
+      recovery = ordinary ? new WriteRecovery(target, runtime, args.command.slice(0, 2).join(" "), originalToken) : undefined;
       if (recovery) writeRecoveries.set(runtime, recovery);
       let result = await handler(args, runtime, resolved);
       const expiring = signInExpiryWarning((await readConfigFile(resolved.configPath, { ...runtime.fs, settings: runtime.settings, homedir: runtime.homedir }).catch(() => undefined))?.oauth, runtime.now());
@@ -391,19 +398,8 @@ export function commandHandler(
         ? serviceClientAccessRefusal(caught)
         : caught;
       if (recovery?.hasPending && error instanceof CliError) {
-        // Only an unknown outcome (timeout, network, 5xx) keeps a replayable key.
-        // A refusal or a local validation error means a rerun must start afresh.
-        const status = error.problem.status;
-        if (typeof status === "number" && status < 500 && status !== 408) {
-          await recovery.finish();
-          throw error;
-        }
-        if (serviceCredentials.has(runtime)) {
-          throw new CliError(error.problem, error.exitCode, [...error.warnings, {
-            code: "write_outcome_unknown",
-            message: "The write may have succeeded. Service clients keep no local recovery record. Check the result before retrying and reuse the original --idempotency-key if you supplied one.",
-          }]);
-        }
+        // The HTTP client already settled definite wire refusals. A local
+        // validation error can follow a committed write with an incomplete reply.
         throw new CliError(error.problem, error.exitCode, [...error.warnings, {
           code: "write_recovery_saved",
           message: "The outcome of this write is unknown, so its key is saved locally. Rerun the same command with unchanged input to reuse it; the server returns work that already happened instead of repeating it. screenrig recovery list shows writes still unresolved.",
@@ -443,7 +439,7 @@ export const handleVersion: CommandHandler = async () => {
 
 export function requirePrivateNoStore(headers: Record<string, string>, context: string): void {
   if (headers["cache-control"] !== "private, no-store") {
-    throw usageError(`${context} did not return the required private, no-store cache policy.`);
+    throw unexpectedResponseError(`${context} did not return the required private, no-store cache policy.`);
   }
 }
 

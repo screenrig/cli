@@ -93,7 +93,7 @@ test("a timeout keeps the pending key; it is the one ambiguous 4xx", async (t) =
   assert.equal(key(second), key(first));
 });
 
-test("a local validation error after the server answered leaves no replayable entry", async (t) => {
+test("a local validation error after the server answered retains the same key", async (t) => {
   const f = await fixture(t);
   const empty = new FakeTransport().on("PATCH", "/api/screens/scr_TEST", () => ({ status: 200, headers: {}, body: "not json" }));
   // A 2xx without a JSON body is an unknown outcome (5xx class): the key stays.
@@ -105,7 +105,13 @@ test("a local validation error after the server answered leaves no replayable en
   const rejected = await f.invoke(malformed, ["screen", "reboot", "scr_TEST"]);
   assert.equal(rejected.result.error.code, "usage_error", JSON.stringify(rejected.result));
   assert.equal(malformed.calls.length, 1);
-  assert.equal(rejected.result.warnings?.some((warning: { code: string }) => warning.code === "write_recovery_saved") ?? false, false);
+  assert.ok(rejected.result.warnings?.some((warning: { code: string }) => warning.code === "write_recovery_saved"));
+  assert.equal(Object.keys((await f.read()).pending_writes ?? {}).length, 1);
+  const replay = new FakeTransport().on("POST", "/api/screens/scr_TEST/reboot", () => ({
+    status: 202, headers: {}, body: { reboot_id: "rbt_00000001", expires_at: "2026-09-12T12:00:00Z", state: "queued" },
+  }));
+  assert.equal((await f.invoke(replay, ["screen", "reboot", "scr_TEST"])).code, 0);
+  assert.equal(key(replay), key(malformed));
   assert.equal((await f.read()).pending_writes, undefined);
 });
 

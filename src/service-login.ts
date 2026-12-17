@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { flagBool, flagString, type ParsedArgs } from "./command-input.js";
 import type { CommandResult, ResolvedCommandConfig } from "./commands.js";
-import { preserveLogSocket, readConfigFile, withConfigLock, writeConfigAtomic, type ScreenRigConfig } from "./config.js";
+import { assertSignIn, preserveLogSocket, readConfigFile, withConfigLock, writeConfigAtomic, type ScreenRigConfig } from "./config.js";
 import { successEnvelope } from "./envelope.js";
 import { ExitCode } from "./exit-codes.js";
 import { isServiceClientId, serviceCredentialsFromConfig, type StoredServiceClient } from "./oauth.js";
@@ -42,12 +42,14 @@ export async function serviceLogin(args: ParsedArgs, runtime: CliRuntime, resolv
   const fs = runtime.fs;
   await withConfigLock(resolved.configPath, fs, { sleep: runtime.sleep, now: () => runtime.now().getTime() }, async () => {
     const current = await readConfigFile(resolved.configPath, fs);
+    assertSignIn(current, resolved.signInKey);
     if (holdsAgentSignIn(current)) {
       throw usageError(`${resolved.configPath} holds this installation's agent sign-in. Save the service client in a config of its own: screenrig --config PATH login --client-id ${clientId} ...`);
     }
     await writeConfigAtomic(resolved.configPath, {
       ...preserveLogSocket(current, { api_url: resolved.apiUrl }),
       service_client: saved,
+      ...(current?.service_client?.client_id === clientId && current.pending_writes ? { pending_writes: current.pending_writes } : {}),
       updated_at: runtime.now().toISOString(),
     }, fs);
   });
@@ -70,9 +72,10 @@ export async function serviceLogout(runtime: CliRuntime, resolved: ResolvedComma
   const fs = runtime.fs;
   return withConfigLock(resolved.configPath, fs, { sleep: runtime.sleep, now: () => runtime.now().getTime() }, async () => {
     const current = await readConfigFile(resolved.configPath, fs);
+    assertSignIn(current, resolved.signInKey);
     const saved = current?.service_client;
     if (!current || !saved) return undefined;
-    const { service_client: _removed, ...rest } = current;
+    const { service_client: _removed, pending_writes: _writes, ...rest } = current;
     await writeConfigAtomic(resolved.configPath, { ...rest, updated_at: runtime.now().toISOString() }, fs);
     return {
       envelope: successEnvelope({ status: "signed_out", service_client_id: saved.client_id, revoked: false }),

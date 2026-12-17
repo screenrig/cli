@@ -48,12 +48,14 @@ async function fixture(t: TestContext, config?: ScreenRigConfig) {
   const renews = (tokens: Record<string, string>, before?: () => void) => {
     transport.on("GET", "/.well-known/oauth-authorization-server", () => ({ status: 200, headers: { "content-type": "application/json" },
       body: { issuer: API, token_endpoint: `${API}/oauth/token`, revocation_endpoint: `${API}/oauth/revoke`, device_authorization_endpoint: `${API}/oauth/device_authorization` } }));
+    let generation = 1;
     transport.on("POST", "/oauth/token", req => {
       before?.();
       const token = tokens[new URLSearchParams(String(req.body)).get("projects") ?? ""];
       assert.ok(token, "a renewal names a project this test expects");
       return { status: 200, headers: { "content-type": "application/json", "cache-control": "no-store" },
-        body: { access_token: token, token_type: "Bearer", expires_in: 900, scope: SCOPE } };
+        body: { access_token: token, token_type: "Bearer", expires_in: 900, scope: SCOPE,
+          refresh_token: fakeSessionJwt({ sub: `agent:${AGENT.id}`, sid: "grt_PRINCIPALS", gen: ++generation, exp: 4102444800 }) } };
     });
   };
   return { fs, configPath, transport, invoke, renews, saved: () => readConfigFile(configPath, fs) };
@@ -467,15 +469,15 @@ test("a successful rename whose response lacks the organization name reconciles 
   assert.equal((await f.saved())?.pending_writes, undefined);
 });
 
-test("a rename whose response and re-read both fail validation leaves no replayable recovery entry", async t => {
+test("a rename whose response and re-read both fail validation retains a recovery key", async t => {
   const f = await fixture(t, initial());
   const { organization_name: _omitted, ...project } = context(A, "Renamed").project;
   f.transport.on("PATCH", "/api/project", () => ({ status: 200, headers: {}, body: project }));
   f.transport.on("GET", "/api/project", () => ({ status: 200, headers: {}, body: project }));
   const failed = await f.invoke("project", "rename", "Renamed");
   assert.equal(failed.result.error.code, "config_error");
-  assert.equal(failed.result.warnings?.some((warning: { code: string }) => warning.code === "write_recovery_saved") ?? false, false);
-  assert.equal((await f.saved())?.pending_writes, undefined);
+  assert.ok(failed.result.warnings?.some((warning: { code: string }) => warning.code === "write_recovery_saved"));
+  assert.equal(Object.keys((await f.saved())?.pending_writes ?? {}).length, 1);
 });
 
 test("identity without a current project creates in an explicit organization and survives a concurrent selection", async t => {

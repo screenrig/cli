@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { chmod, mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
@@ -7,8 +8,9 @@ import { readConfigFile, resolveConfig, writeConfigAtomic, type ConfigFs, type P
 import { ExitCode } from "./exit-codes.js";
 import { DeviceLogin } from "./login.js";
 import { credentialCheck } from "./handlers/doctor.js";
+import { serviceLogout } from "./service-login.js";
 import { run } from "./main.js";
-import { type CliRuntime } from "./runtime.js";
+import { processRuntime, type CliRuntime } from "./runtime.js";
 import { OAuthClient } from "./oauth.js";
 import { OAuthSession } from "./oauth-session.js";
 import { CliError, networkError } from "./problems.js";
@@ -246,6 +248,33 @@ test("an issuer repeatedly returning expired access is bounded and keeps the lat
     assert.equal(stored.oauth?.refresh_token, "opaque-successor-2");
     assert.equal(stored.oauth?.refresh_request, undefined);
     assert.equal(stored.signed_out_at, undefined);
+  } finally { await h.done(); }
+});
+
+test("a partial rotation or ambiguous refusal preserves the exact retry until a successor arrives", async () => {
+  const original = grantConfig();
+  const h = await harness(original);
+  const answers = [
+    tokenResponse(access()), tokenResponse(access(), original.oauth!.refresh_token),
+    oauthError("invalid_grant", 503), oauthError("invalid_grant", 429), oauthError("session_ended", 400),
+    oauthError("invalid_grant", 408),
+  ];
+  const ids = new Set<string>();
+  const successor = refresh(2);
+  const transport = withDiscovery(new FakeTransport()).on("POST", "/oauth/token", req => {
+    ids.add(form(req).get("request_id")!);
+    return answers.shift() ?? tokenResponse(access(), successor);
+  });
+  try {
+    for (let left = answers.length; left > 0; left--) {
+      await assert.rejects(h.session(transport).accessFor(PROJECT), (err: CliError) => err.problem.code !== "session_ended");
+      const kept = await h.read();
+      assert.equal(kept?.oauth?.refresh_token, original.oauth!.refresh_token);
+      assert.ok(kept?.oauth?.refresh_request?.request_id);
+    }
+    assert.ok(await h.session(transport).accessFor(PROJECT));
+    assert.equal(ids.size, 1);
+    assert.ok((await h.read())?.oauth?.refresh_token === successor);
   } finally { await h.done(); }
 });
 
@@ -1303,4 +1332,171 @@ test("refresh cannot settle against a removed config or a newer sign-in", async 
       assert.equal((await h.read())?.oauth?.refresh_token, outcome === "success" ? undefined : "new-grant");
     } finally { await h.done(); }
   }
+});
+
+test("a refused write or disconnect never retries as a replacement sign-in", async () => {
+  for (const disconnect of [false, true]) {
+    const h = await harness(grantConfig({}, access()));
+    const newer = grantConfig({ oauth: { ...grantConfig().oauth!, refresh_token: "replacement" } }, access({ sid: "other" }));
+    const transport = withDiscovery(new FakeTransport())
+      .on("GET", "/api/agents/self", agentSelf)
+      .on(disconnect ? "POST" : "PATCH", disconnect ? "/api/agents/self/disconnect" : "/api/project", async () => {
+        await writeConfigAtomic(h.configPath, newer, h.fs);
+        return json(401, { status: 401, code: "unauthorized", title: "Unauthorized", detail: "Expired." },
+          { "www-authenticate": 'Bearer error="invalid_token"', "content-type": "application/problem+json" });
+      });
+    try {
+      const result = await h.cli(disconnect ? ["agent", "disconnect", "--yes"] : ["project", "rename", "Lobby"], transport);
+      assert.equal(result.code, ExitCode.Config);
+      assert.equal(transport.calls.filter(call => call.method !== "GET").length, 1);
+      assert.doesNotMatch(JSON.parse(result.stdout).error.next?.command ?? "", /disconnect/);
+      assert.deepEqual(await h.read(), newer);
+    } finally { await h.done(); }
+  }
+});
+
+test("a delayed approval start preserves a replacement sign-in or newer pending approval", async () => {
+  for (const replace of [false, true]) {
+    const original = grantConfig({}, access());
+    const h = await harness(original);
+    const newer = replace ? grantConfig({ oauth: { ...original.oauth!, refresh_token: "other" } }, access({ sid: "other" }))
+      : { ...original, login: pendingLogin() };
+    const transport = withDiscovery(new FakeTransport()).on("POST", "/oauth/device_authorization", async () => {
+      await writeConfigAtomic(h.configPath, newer, h.fs);
+      return json(200, { ...pendingLogin(), device_code: "E".repeat(43), expires_in: 600 });
+    });
+    try {
+      const result = await h.cli(["login", "--project", OTHER_PROJECT], transport);
+      assert.equal(result.code, ExitCode.Config);
+      assert.deepEqual(await h.read(), newer);
+      assert.ok(!transport.oauthCalls.some(call => call.path === "/oauth/token"));
+    } finally { await h.done(); }
+  }
+});
+
+test("an approval for another grant cannot replace access while keeping this refresh family", async () => {
+  const login = { ...pendingLogin(), extends_grant: true };
+  const original = grantConfig({ login }, access());
+  const h = await harness(original);
+  const transport = withDiscovery(new FakeTransport()).on("POST", "/oauth/token", () => tokenResponse(access({ sid: "other" })));
+  try {
+    const result = await h.cli(["login", "--resume", login.id], transport);
+    assert.equal(result.code, ExitCode.Config);
+    assert.deepEqual(await h.read(), original);
+  } finally { await h.done(); }
+});
+
+test("a successful disconnect that races a new login never recommends disconnecting the replacement", async () => {
+  const h = await harness(grantConfig({}, access()));
+  const newer = grantConfig({ oauth: { ...grantConfig().oauth!, refresh_token: "other" } }, access({ sid: "other" }));
+  const transport = new FakeTransport().on("GET", "/api/agents/self", agentSelf).on("POST", "/api/agents/self/disconnect", async () => {
+    await writeConfigAtomic(h.configPath, newer, h.fs);
+    return { status: 204, headers: { "cache-control": "private, no-store" }, body: undefined };
+  });
+  try {
+    const result = await h.cli(["agent", "disconnect", "--yes"], transport);
+    assert.equal(result.code, ExitCode.Config);
+    assert.doesNotMatch(JSON.parse(result.stdout).error.next?.command ?? "", /disconnect/);
+    assert.deepEqual(await h.read(), newer);
+  } finally { await h.done(); }
+});
+
+test("a released CLI's pending write survives renewal on its first retry", async () => {
+  const original = access({ exp: NOW_S - 10 });
+  const hash = createHash("sha256").update(JSON.stringify([API, original, "PATCH", "/api/project", [], [], "present"]))
+    .update(JSON.stringify({ name: "Lobby" })).digest("hex");
+  const pending = { idempotency_key: "saved-write-key", command: "project rename", created_at: NOW.toISOString() };
+  const h = await harness(grantConfig({ pending_writes: { [hash]: pending } }, original));
+  const transport = withDiscovery(new FakeTransport())
+    .on("POST", "/oauth/token", () => tokenResponse(access(), refresh(2)))
+    .on("PATCH", "/api/project", () => projectBody(PROJECT, "Lobby"));
+  try {
+    const result = await h.cli(["project", "rename", "Lobby"], transport);
+    assert.equal(result.code, 0, result.stdout);
+    assert.equal(transport.calls[0]?.headers?.["idempotency-key"], pending.idempotency_key);
+    assert.equal((await h.read())?.pending_writes, undefined);
+  } finally { await h.done(); }
+});
+
+test("an old logout or reconnect cannot take over a new service client or grant", async () => {
+  const h = await harness(grantConfig({}, access()));
+  const transport = withDiscovery(new FakeTransport());
+  const runtime = { fs: h.fs, now: () => NOW, sleep: async () => undefined };
+  try {
+    const original = await resolveConfig({ flags: {}, fs: h.fs });
+    const session = new OAuthSession(h.configPath, API, transport, runtime, undefined, original.signInKey);
+    const service = { api_url: API, service_client: { client_id: "scl_test", secret_file: "unused" } };
+    await writeConfigAtomic(h.configPath, service, h.fs);
+    await assert.rejects(serviceLogout({ ...processRuntime(), ...runtime }, original), /sign-in changed/);
+    assert.deepEqual(await h.read(), service);
+    const next = grantConfig({ oauth: { ...grantConfig().oauth!, refresh_token: "replacement" } }, access({ sid: "other" }));
+    await writeConfigAtomic(h.configPath, next, h.fs);
+    await assert.rejects(session.logout(original), /sign-in changed/);
+    await assert.rejects(session.accessFor(undefined), /sign-in changed/);
+    assert.equal(transport.oauthCalls.length, 0);
+    assert.deepEqual(await h.read(), next);
+  } finally { await h.done(); }
+});
+
+test("a superseded device approval stops polling before consuming a code", async () => {
+  const login = pendingLogin();
+  const h = await harness({ api_url: API, login });
+  const transport = withDiscovery(new FakeTransport());
+  const replacement = { api_url: API, login: { ...login, id: "login_BBBBBBBBBBBBBBBBBBBBBB" } };
+  const device = new DeviceLogin(h.session(transport), h.configPath, {
+    fs: h.fs, now: () => NOW, sleep: () => writeConfigAtomic(h.configPath, replacement, h.fs),
+  });
+  try {
+    await assert.rejects(device.run({ access: "manage", wait: true, resume: login.id }, () => {}), /pending sign-in changed/);
+    assert.equal(transport.oauthCalls.length, 0);
+    assert.deepEqual(await h.read(), replacement);
+  } finally { await h.done(); }
+});
+
+test("an access-token refusal cannot replace a working refresh family during enrollment", async () => {
+  for (const renew of [false, true]) {
+    const h = await harness(grantConfig({}, access()));
+    const transport = withDiscovery(new FakeTransport())
+      .on("GET", "/api/agents/self", () => json(401, { code: "unauthorized", title: "Unauthorized", status: 401, detail: "Refused" },
+        { "content-type": "application/problem+json", ...(renew ? { "www-authenticate": 'Bearer error="invalid_token"' } : {}) }))
+      .on("POST", "/oauth/token", () => tokenResponse(access(), refresh(2)));
+    try {
+      const result = await h.cli(["agent", "enroll", "--email", "owner@example.com", "--organization", "Lobby"], transport);
+      assert.notEqual(result.code, 0);
+      assert.ok((await h.read())?.oauth?.refresh_token);
+      assert.ok(!transport.calls.some(call => call.path === "/api/enrollments"));
+    } finally { await h.done(); }
+  }
+});
+
+test("a 401 cannot confirm a disconnect or global revocation", async () => {
+  for (const command of ["disconnect", "revoke-identity"]) {
+    const original = grantConfig({}, access());
+    const h = await harness(original);
+    const transport = new FakeTransport().on("GET", "/api/agents/self", agentSelf)
+      .on("POST", command === "disconnect" ? "/api/agents/self/disconnect" : "/api/agent-identity/revoke",
+        () => json(401, { status: 401, code: "unauthorized", title: "Unauthorized", detail: "Refused" },
+          { "content-type": "application/problem+json" }));
+    try {
+      const result = await h.cli(["agent", command, "--yes"], transport);
+      assert.equal(result.code, ExitCode.Auth);
+      assert.deepEqual(await h.read(), original);
+    } finally { await h.done(); }
+  }
+});
+
+test("a grant without an access token survives enrollment and can still be revoked explicitly", async () => {
+  const grant = grantConfig({ token: undefined, identity_token: undefined, oauth: { ...grantConfig().oauth!, refresh_token: "opaque" } });
+  const h = await harness(grant);
+  const transport = withDiscovery(new FakeTransport())
+    .on("POST", "/oauth/token", () => tokenResponse(access(), refresh(2)))
+    .on("POST", "/api/agent-identity/revoke", () => ({ status: 204, headers: { "cache-control": "private, no-store" }, body: undefined }));
+  try {
+    const result = await h.cli(["agent", "enroll", "--email", "owner@example.com", "--organization", "Lobby"], transport);
+    assert.equal(result.code, ExitCode.Config);
+    assert.equal((await h.read())?.oauth?.refresh_token, "opaque");
+    const revoked = await h.cli(["agent", "revoke-identity", "--yes"], transport);
+    assert.equal(revoked.code, 0, revoked.stdout);
+    assert.equal((await h.read())?.oauth, undefined);
+  } finally { await h.done(); }
 });

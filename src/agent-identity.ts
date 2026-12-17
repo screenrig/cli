@@ -1,6 +1,6 @@
 import { RESOURCE_ID_PATTERNS } from "./generated/resource-ids.js";
 import type { AccessLevel, Agent, AgentSelfStatus } from "./adapters/protocol.js";
-import { screenScopeOf, usageError } from "./problems.js";
+import { screenScopeOf, unexpectedResponseError, usageError } from "./problems.js";
 
 const AGENT_ID = RESOURCE_ID_PATTERNS.agent;
 
@@ -22,7 +22,7 @@ export function validateAgent(value: unknown, expectedState?: Agent["state"]): A
     || !Array.isArray(agent.capabilities) || agent.capabilities.length === 0
     || agent.capabilities.some((name) => typeof name !== "string")
     || !isDateTime(agent.created_at) || (expectedState !== undefined && agent.state !== expectedState)) {
-    throw usageError("Agent response does not match the generated Agent contract.");
+    throw unexpectedResponseError("Agent response does not match the generated Agent contract.");
   }
   return agent as Agent;
 }

@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, open, rename, rm, stat } from "node:fs/promises";
 import type { AgentCapability } from "./adapters/protocol.js";
 import { accessClaims, type StoredServiceClient } from "./oauth.js";
@@ -560,6 +560,8 @@ import { isResourceID } from "./generated/resource-ids.js";
 
     export interface ResolvedConfig {
       apiUrl: string;
+      /** The sign-in this invocation resolved, stable across access-token rotations. */
+      signInKey?: string;
       token?: string;
       projectId?: string;
       projectName?: string;
@@ -613,7 +615,7 @@ import { isResourceID } from "./generated/resource-ids.js";
     }
 
     function holdsCredential(file: ScreenRigConfig): boolean {
-      return Boolean(file.token || file.identity_token || file.oauth?.refresh_token || file.login?.device_code
+      return Boolean(file.service_client || file.token || file.identity_token || file.oauth?.refresh_token || file.login?.device_code
         || Object.values(file.projects ?? {}).some((project) => project?.token));
     }
 
@@ -644,7 +646,7 @@ import { isResourceID } from "./generated/resource-ids.js";
      * never sent to another origin chosen by --api-url or SCREENRIG_API_URL,
      * and never over plain http beyond this machine.
      */
-    function assertCredentialOrigin(file: ScreenRigConfig | undefined, apiUrl: string, issuedFor: string): void {
+    export function assertCredentialOrigin(file: ScreenRigConfig | undefined, apiUrl: string, issuedFor: string): void {
       const target = parsedOrigin(apiUrl);
       if (target.protocol !== "https:" && !(target.protocol === "http:" && loopbackHost(target.hostname))) {
         throw configError(`API URL ${target.origin} is not HTTPS. ScreenRig sends credentials only over HTTPS, or plain http to localhost.`, {
@@ -719,6 +721,7 @@ import { isResourceID } from "./generated/resource-ids.js";
       }
       const logSocket = await validateLogSocketPath(file?.log_socket, options.fs);
       return {
+        signInKey: signInKey(file),
         apiUrl: apiUrl.replace(/\/+$/, ""),
         token,
         projectId: selectedId,
@@ -736,6 +739,22 @@ import { isResourceID } from "./generated/resource-ids.js";
         logSocket,
         source: { apiUrl: apiSource, token: tokenSource },
       };
+    }
+
+    /** Only a local race guard. The issuer remains responsible for authentication. */
+    export function signInKey(file: ScreenRigConfig | undefined): string {
+      const token = file?.token ?? file?.identity_token;
+      const grant = file?.oauth;
+      const holder = grant
+        ? [grant.issuer, grant.client_id, accessClaims(token)?.sid ?? accessClaims(grant.refresh_token)?.sid ?? grant.refresh_token]
+        : file?.service_client ?? token;
+      return createHash("sha256").update(JSON.stringify([file?.api_url, holder])).digest("hex");
+    }
+
+    export function assertSignIn(file: ScreenRigConfig | undefined, key: string | undefined): void {
+      if (key !== undefined && key !== signInKey(file)) {
+        throw configError("The stored sign-in changed during this command. Check screenrig agent status before continuing.");
+      }
     }
 
     /**

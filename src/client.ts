@@ -316,8 +316,7 @@ export class ApiClient {
         response = await send(this.headers(idempotent === true, req.headers, pending?.key ?? idempotencyKey));
       }
     }
-    // A 4xx is a definite refusal: the server did not do the work, so a rerun
-    // must send it afresh rather than reuse this key. Only a timeout keeps it.
+    // A definite refusal can release a fresh key, never a prior ambiguous write.
     if (pending && !retainRecoveryOnRefusal && response.status >= 400 && response.status < 500 && response.status !== 408) {
       await recovery!.clear(pending);
     }

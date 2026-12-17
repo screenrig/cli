@@ -6,6 +6,7 @@ import { ensureCredential } from "./enrollment.js";
 import { readConfigFile, resolveConfig, writeConfigAtomic, type ConfigFs, type ResolvedConfig } from "./config.js";
 import { testTemp } from "./test-temp.js";
 import { CliError } from "./problems.js";
+import { fakeSessionJwt } from "./transport/fake.js";
 
 const REFRESH = "eyJhbGciOiJub25lIn0.eyJ0ZXN0Ijp0cnVlfQ.signature_refresh_secret";
 const OAUTH = { refreshToken: REFRESH, identity: false };
@@ -190,6 +191,25 @@ test("ambiguous enrollment retries reuse the persisted client, contact email, an
   assert.deepEqual(seen[0], seen[1]);
   assert.equal((await readConfigFile(resolved.configPath, fs))?.enrollment, undefined);
   await rm(home, { recursive: true, force: true });
+});
+
+test("verification never adopts a replacement login or project even after pending enrollment was cleared", async () => {
+  for (const replacement of [{ sid: "other", prj: "prj_first" }, { sid: "same", prj: "prj_other" }]) {
+    const home = await testTemp("enrollment-replaced-");
+    const { fs, resolved } = fixture(home);
+    const current = { api_url: resolved.apiUrl, project_id: replacement.prj, token: fakeSessionJwt({ ...replacement, exp: 4102444800 }) };
+    try {
+      await assert.rejects(ensureCredential({
+        resolved, runtime: { fs, now: () => new Date(), sleep: async () => undefined },
+        enrollmentEmail: "owner@example.com",
+        enroll: async () => ({ token: fakeSessionJwt({ sid: "same", prj: "prj_first", exp: 4102444800 }), projectId: "prj_first", oauth: OAUTH }),
+        verify: async () => { await writeConfigAtomic(resolved.configPath, current, fs); },
+      }), /Enrollment state changed/);
+      assert.deepEqual(await readConfigFile(resolved.configPath, fs), current);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  }
 });
 
 test("verification failure preserves the permanent token and exact enrollment retry state", async () => {
