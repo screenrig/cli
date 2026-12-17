@@ -1668,7 +1668,7 @@ paths:
     post:
       operationId: oauthToken
       description: >-
-        OAuth 2.0 token endpoint (RFC 6749 §3.2) for agent JWTs. grant_type refresh_token rotates an opaque refresh credential (RFC 9700): every use returns a new pair; a request_id (16 to 200 characters) makes an exact retry return the same response while its credential and grant are live and the successor is still current, without an elapsed-time retry deadline. Any other reuse of a superseded refresh token revokes the whole family (invalid_grant). A removed selected membership or project returns invalid_scope with error_description beginning "project_selection_inactive:"; the refresh credential is not consumed. Discover live memberships with GET /api/projects, intersect them with the previously consented selection, and retry with projects= and a new request_id. Never end the refresh family for this selection error. Requested scope narrowing applies independently to every project and to identity authority; an explicit scope without identity excludes identity authority. grant_type urn:ietf:params:oauth:grant-type:token-exchange (RFC 8693) with subject_token_type urn:screenrig:token-type:identity-credential or urn:screenrig:token-type:project-token answers unsupported_token_type: legacy credentials are retired, and the installation signs in again with screenrig login. resource (RFC 8707) is https://api.<domain>/api or absent; projects selects up to 64 consented project IDs. Omission selects all only when the set fits; otherwise the client must choose a subset. project_id selects one during the compatibility release. A connected app's grant has the single resource https://api.<domain>/mcp, which a refresh may omit. Clients are public (client_id only), or a connected app whose metadata declares private_key_jwt authenticates with client_assertion_type urn:ietf:params:oauth:client-assertion-type:jwt-bearer and a client_assertion (iss and sub its client_id, aud the issuer or this endpoint as one string, exp within 5 minutes of iat, a jti used once, kid naming one of its keys; EdDSA, ES256, ES384, ML-DSA-44, ML-DSA-65, ML-DSA-87, RS256 or PS384). grant_type authorization_code redeems a connected app's code within 60 seconds with the exact redirect_uri and the PKCE code_verifier; resource must be absent or the one authorized; a second redemption revokes the grant the code created. grant_type client_credentials is a service client's: it authenticates with a client assertion (one of its registered keys) or its secret by HTTP Basic (client_secret_basic; a secret in the body is refused) and receives a one-hour service token for its project, audience api or (resource https://api.<domain>/mcp) mcp, scope within its capabilities and access level, and no refresh token; 600 per client per hour. A GitHub trust (a service client with github and application_id) sends client_id and, as its client_assertion, a GitHub Actions OIDC token: issuer https://token.actions.githubusercontent.com, RS256 by one of GitHub's published keys, aud the issuer of this server as one string, at most 5 minutes long, its jti used once, and its repository and ref or environment the trust's (the first token pins the repository's and owner's ids); it receives the API audience only (invalid_target for mcp). Errors are RFC 6749 JSON {error, error_description} with Cache-Control no-store; while the server does not issue it answers temporarily_unavailable (503). Rate limits answer 429 rate_limited with Retry-After: 1200 requests per client address per hour on this and the revocation endpoint, 60 refreshes per grant per hour, 30 exchanges per legacy credential per hour. grant_type urn:ietf:params:oauth:grant-type:device_code (RFC 8628 §3.4) polls a device sign-in: authorization_pending until a person approves it, slow_down when polled sooner than the interval (which then grows by 5 seconds), access_denied when denied, expired_token after 10 minutes, then the token response. A new installation receives a token pair; a sign-in started with an existing installation's access token adds the approved project to that grant and receives an access token only, without rotating the refresh token. Polling the same device_code again returns the same response until the grant first rotates or 10 minutes pass, then invalid_grant. POST only, form-encoded, no query string.
+        OAuth 2.0 token endpoint (RFC 6749 §3.2) for agent JWTs. grant_type refresh_token rotates an opaque refresh credential. Each successful rotation returns a new pair. A request_id (16 to 200 characters) makes an exact retry return the same response while its credential and grant are live and the successor is still current, without an elapsed-time retry deadline. Without a request_id, retrying the previous token within 5 minutes of a rotation that also omitted request_id returns its successor. Other uses of a superseded refresh token return invalid_grant. A stale CLI copy leaves the current sign-in active when both requests supply request_id and match the same released CLI build and public network (IPv4 address or IPv6 /64). Otherwise reuse revokes the whole family. A removed selected membership or project returns invalid_scope with error_description beginning "project_selection_inactive:"; the refresh credential is not consumed. Discover live memberships with GET /api/projects, intersect them with the previously consented selection, and retry with projects= and a new request_id. The CLI can refresh with scope=identity alone and no project selection to obtain directory access without any project capabilities. Never end the refresh family for this selection error. A suspended grant refuses refresh with temporarily_unavailable (503) until reinstated. Expired and revoked grants remain invalid. Requested scope narrowing applies independently to every project and to identity authority; an explicit scope without identity excludes identity authority. grant_type urn:ietf:params:oauth:grant-type:token-exchange (RFC 8693) with subject_token_type urn:screenrig:token-type:identity-credential or urn:screenrig:token-type:project-token answers unsupported_token_type: legacy credentials are retired, and the installation signs in again with screenrig login. resource (RFC 8707) is https://api.<domain>/api or absent; projects selects up to 64 consented project IDs. Except for the CLI identity-only refresh, omission selects all only when the set fits; otherwise the client must choose a subset. project_id selects one during the compatibility release. A connected app's grant has the single resource https://api.<domain>/mcp, which a refresh may omit. Clients are public (client_id only), or a connected app whose metadata declares private_key_jwt authenticates with client_assertion_type urn:ietf:params:oauth:client-assertion-type:jwt-bearer and a client_assertion (iss and sub its client_id, aud the issuer or this endpoint as one string, exp within 5 minutes of iat, a jti used once, kid naming one of its keys; EdDSA, ES256, ES384, ML-DSA-44, ML-DSA-65, ML-DSA-87, RS256 or PS384). grant_type authorization_code redeems a connected app's code within 60 seconds with the exact redirect_uri and the PKCE code_verifier; resource must be absent or the one authorized; a second redemption revokes the grant the code created. grant_type client_credentials is a service client's: it authenticates with a client assertion (one of its registered keys) or its secret by HTTP Basic (client_secret_basic; a secret in the body is refused) and receives a one-hour service token for its project, audience api or (resource https://api.<domain>/mcp) mcp, scope within its capabilities and access level, and no refresh token; 600 per client per hour. A GitHub trust (a service client with github and application_id) sends client_id and, as its client_assertion, a GitHub Actions OIDC token: issuer https://token.actions.githubusercontent.com, RS256 by one of GitHub's published keys, aud the issuer of this server as one string, at most 5 minutes long, its jti used once, and its repository and ref or environment the trust's (the first token pins the repository's and owner's ids); it receives the API audience only (invalid_target for mcp). Errors are RFC 6749 JSON {error, error_description} with Cache-Control no-store; while the server does not issue it answers temporarily_unavailable (503). Rate limits answer 429 rate_limited with Retry-After: 1200 requests per client address per hour on this and the revocation endpoint, 60 refreshes per grant per hour, 30 exchanges per legacy credential per hour. grant_type urn:ietf:params:oauth:grant-type:device_code (RFC 8628 §3.4) polls a device sign-in: authorization_pending until a person approves it, slow_down when polled sooner than the interval (which then grows by 5 seconds), access_denied when denied, expired_token after 10 minutes, then the token response. A new installation receives a token pair; a sign-in started with an existing installation's access token adds the approved project to that grant and receives an access token only, without rotating the refresh token. Polling the same device_code again returns the same response until the grant first rotates or 10 minutes pass, then invalid_grant. POST only, form-encoded, no query string.
       security: []
       requestBody:
         required: true
@@ -3524,6 +3524,11 @@ paths:
       operationId: previewScheduleImport
       description: >-
         Reads a sheet of schedule rows against the project and answers what committing it would do, writing nothing. Each row names a target (a screen by id, by the value of a screen field such as a room code, or by name; folder:NAME; tag:NAME; several separated by ; or |), content (a media file name, or playlist:NAME or a playlist id), a start and an end (a date alone as the end closes that day), and optionally timezone, days (Mon-Fri), a daily window (daily_start, daily_end), priority 0 to 100, a name and display numbers. Times are read on each screen's own clock; a timezone column converts them from another zone. Every row is checked and reports its errors by column: unknown or ambiguous screen, folder or tag, missing or ambiguous file, a file that cannot fill a screen, invalid or reversed times, an end in the past, no timing at all, a screen without a default playlist, two rows holding at once on a screen at the same priority, and more levels than a screen holds (32), or more campaigns than its organization holds across its projects (100; each shared level is one). Rows that agree on content, times, priority and name become one level: one screen is an entry of that screen's own schedule; several screens, a folder or a tag are one shared level (a campaign), which outranks a screen's own levels. The answer lists the levels with what a commit does to each (create, update, unchanged), the levels an earlier run of the same import made that the sheet no longer has (removals), the stacks of the screens as they would be (calendar), and a fingerprint to send to the commit. The body is JSON rows, at most 5,000 rows; clients parse CSV and XLSX spreadsheets locally into JSON rows before posting. Not available to a caller limited to screens (outside_screen_scope). Schedule import is part of the Enterprise plan; a project whose plan lacks it is refused with feature_not_in_plan (402). The template is open on every plan.
+      parameters:
+        - name: decide
+          in: query
+          schema: {type: boolean, default: false}
+          description: Send eligible ignored column headings to OpenRouter for suggested mappings. No cells are sent. Requires Fleet Intelligence. Suggestions never change the mapping.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -13464,6 +13469,12 @@ paths:
       operationId: testSource
       description: >-
         Previews a data source without saving or writing anything: fetches the address, shapes the answer for the target card and validates the document against the card, then returns the document, whether the card accepts it (valid, with validation_error naming the path when it does not), the run's warnings and counts. Pass source_id to test a saved source with the other members as overrides (settings override a preset source's own); otherwise target and either kind and config, or preset, settings and secrets, are required. A secret a saved source keeps is used as stored, unless the override changes where it points (source_secret_required). A fetch or shaping failure is source_test_failed with the fixed source_error. At most 30 previews a minute per organization.
+      parameters:
+        - name: decide
+          in: query
+          schema: {type: boolean, default: false}
+          description: >-
+            For unkeyed CSV, Sheets and JSON sources without presets, preview a suggested mapping instead of config.mapping. Sends only eligible column names, inferred types and target field names to OpenRouter. Requires Fleet Intelligence. If the card accepts the result, suggested_mapping contains the template. Nothing is saved.
       security:
         - projectBearer: []
       requestBody:
@@ -13650,7 +13661,13 @@ paths:
       operationId: getSourceRooms
       description: >-
         The room mapping of a data source that reads a booking system's rooms (kind momentus): which rooms it offers that no screen shows (summary.unmapped_rooms), and which screens read a room or area document without a value that names one (screens with status missing or unknown, with a suggestion when the value is a room written another way). The rooms are those of the source's last good refresh; nothing is fetched. A kind with no rooms answers source_has_no_rooms.
+      parameters:
+        - name: decide
+          in: query
+          schema: {type: boolean, default: false}
+          description: Send eligible unmatched room labels and candidate labels to OpenRouter for suggestions. Requires Fleet Intelligence. Suggestions never change the mapping.
       security:
+        - dashboardSession: []
         - projectBearer: []
       responses:
         '200':
@@ -21323,7 +21340,7 @@ paths:
       responses:
         '303':
           description: >-
-            To /dashboard/sso/finish#code=CODE, the one-time code of the answer kept on the sign-in it answers (no more than that sign-in's own ten minutes), or to /dashboard/#sso_error=CODE (bad_state, expired) when the state names no live sign-in, which also expires the transaction cookie. No session is set.
+            To /dashboard/sso/finish#code=CODE, the one-time code of the answer kept on the sign-in it answers (no more than that sign-in's own ten minutes), or to /dashboard/#sso_error=CODE (bad_state, expired) when the state names no live sign-in. The browser binding remains until expiry. No session is set.
           headers:
             Location:
               required: true
@@ -21405,7 +21422,7 @@ paths:
       responses:
         '303':
           description: >-
-            To /dashboard/sso/finish#code=CODE, the one-time code of the answer kept on the sign-in it answers (no more than that sign-in's own ten minutes), or to /dashboard/#sso_error=CODE (bad_state, expired) when the state names no live sign-in, which also expires the transaction cookie. No session is set.
+            To /dashboard/sso/finish#code=CODE, the one-time code of the answer kept on the sign-in it answers (no more than that sign-in's own ten minutes), or to /dashboard/#sso_error=CODE (bad_state, expired) when the state names no live sign-in. The browser binding remains until expiry. No session is set.
           headers:
             Location:
               required: true
@@ -21436,7 +21453,7 @@ paths:
     post:
       operationId: finishDashboardSSO
       description: >-
-        Finishes a single sign-in on the dashboard origin, where the __Host-screenrig-sso cookie arrives. The form is state, the connection the answer arrived for, and the identity provider's answer as the callback page copied it: code, error, error_description and iss for OIDC, SAMLResponse for SAML (state is the RelayState). The route binds state to the cookie, refuses an answer that arrived for another connection than the sign-in started through, verifies the provider's token or assertion, applies the account adoption and linking rules, checks the organization's sign-in policy and answers 303. A sign-in, renewal or re-authentication mints a dashboard session with auth_method sso, which lasts 24 hours from this sign-in and is not extended by use, accepts the invitation the sign-in carries, sets the __Host-screenrig-dashboard cookie, expires the transaction cookie and redirects to return_to, or to /dashboard/. A link adds the identity to the signed-in person's account and keeps their session. A test records its outcome on the connection (last_test) and signs nobody in. Every failure also answers 303, to /dashboard/#sso_error=<code>, and never with a problem document. The codes are no_email, email_unverified, domain_not_allowed, account_exists (the person signs in as before and links from their account), managed_elsewhere, subject_mismatch, not_provisioned, sso_required, staff_account, expired, bad_state, interaction_required (a silent renewal needs the person), provider_refused, provider_unavailable, provider_suspended, verification_failed and deactivated (SSOErrorCode). Finish requests have a separate limit of 120 per client address per 10 minutes.
+        Finishes a single sign-in on the dashboard origin, where the __Host-screenrig-sso cookie arrives. The form is state, the connection the answer arrived for, and the identity provider's answer as the callback page copied it: code, error, error_description and iss for OIDC, SAMLResponse for SAML (state is the RelayState). The route binds state to the cookie, refuses an answer that arrived for another connection than the sign-in started through, verifies the provider's token or assertion, applies the account adoption and linking rules, checks the organization's sign-in policy and answers 303. A sign-in, renewal or re-authentication mints a dashboard session with auth_method sso, which lasts 24 hours from this sign-in and is not extended by use, accepts the invitation the sign-in carries, sets the __Host-screenrig-dashboard cookie and redirects to return_to, or to /dashboard/. A link adds the identity to the signed-in person's account and keeps their session. A test records its outcome on the connection (last_test) and signs nobody in. Every failure also answers 303, to /dashboard/#sso_error=<code>, and never with a problem document. The codes are no_email, email_unverified, domain_not_allowed, account_exists (the person signs in as before and links from their account), managed_elsewhere, subject_mismatch, not_provisioned, sso_required, staff_account, expired, bad_state, interaction_required (a silent renewal needs the person), provider_refused, provider_unavailable, provider_suspended, verification_failed and deactivated (SSOErrorCode). Finish requests have a separate limit of 120 per client address per 10 minutes.
       security:
         - ssoTransaction: []
       requestBody:
@@ -21928,6 +21945,51 @@ paths:
           $ref: '#/components/responses/OutsideScreenScope'
         default:
           $ref: '#/components/responses/Problem'
+  /api/fleet-intelligence:
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned project dashboard origin
+    get:
+      operationId: getFleetIntelligence
+      description: A daily briefing for the current project on Plus and above. Give a screen for its health and optionally a playlist for publish readiness, or a pending review for change analysis. Screen-scoped members can read their own screens and visible reviews. Advice never changes alerts or applies commands. When analyzed is false, findings use local rules only. A partial briefing covers only available evidence.
+      security:
+        - dashboardSession: []
+      parameters:
+        - {name: screen_id, in: query, schema: {type: string}}
+        - {name: playlist_id, in: query, schema: {type: string}}
+        - {name: review_id, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: Ranked findings, with affected screens and recommended actions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [generated_at, screens, healthy, level, partial, analyzed, findings]
+                properties:
+                  generated_at: {type: string, format: date-time}
+                  screens: {type: integer}
+                  healthy: {type: integer}
+                  level: {type: string, enum: [healthy, watch, attention, critical, unknown]}
+                  partial: {type: boolean}
+                  analyzed: {type: boolean}
+                  findings:
+                    type: array
+                    items:
+                      type: object
+                      required: [kind, level, evidence, action, count]
+                      properties:
+                        kind: {type: string}
+                        level: {type: string}
+                        evidence: {type: string}
+                        action: {type: string}
+                        count: {type: integer}
+                        screen_ids: {type: array, items: {type: string}}
+                        resource_id: {type: string}
+        '402':
+          description: Fleet Intelligence requires Plus.
+        default:
+          description: The request was refused.
   /api/dashboard/boot:
     servers:
       - url: https://screenrig.ai
@@ -30558,7 +30620,7 @@ paths:
     post:
       operationId: runRiglyTurn
       description: >-
-        Run a paid assistant turn for the active project. Requires a full member. The server runs read-only project lookups and metered inference until it has an answer or needs a native callback. Supply only supported native callbacks in tools (show, search_help for source cards, preview_page_change, create_playlist, add_to_playlist, schedule_playlist). Append only returned callbacks and receipts to history. Economy uses GPT-6 Luna High and Intelligent uses GPT-6.3 Astra Medium. Local inference never calls this route. Send a fresh task UUID at step zero with credits set to the smaller of the available balance and mode maximum. When the offer includes staff_daily_credits, send staff_allowance set to true on every step. Otherwise omit the field. A change of credit source requires a fresh quote and consent. For each subsequent step keep the same task, tools, prompt, mode and ceiling. Append the returned call and its result to history. Use a new Idempotency-Key per step. A repeated step, repeated key or stale quote returns 409, insufficient credits 402, exhausted daily budget 429. Each successful step settles cumulative metered usage up to the authorized task maximum. Unused credits stay reserved for 30 seconds between read steps. At most five tool calls across server reads and native callbacks combined. Get explicit consent to send the question and tool results through OpenRouter to OpenAI, including the maximum charge, before starting. The client renders previews from names or opaque handles using show, and reviews edits with preview_page_change. A creative tool request without the required plan returns 402 feature_not_in_plan without charging for that step. The client executes and separately confirms any changes. No credentials, personal sources, screenshots or attachments. Maximum body 64 KiB.
+        Run a paid assistant turn for the active project. Requires a full member. The server runs read-only project lookups and metered inference until it has an answer or needs a native callback. Supply only supported native callbacks in tools (show, search_help for source cards, preview_page_change, create_playlist, add_to_playlist, schedule_playlist). Append only returned callbacks and receipts to history. Use the Eco or Smart model label from the current credit offer as quoted_model on every step. A changed label requires a fresh review. Local inference never calls this route. Send a fresh task UUID at step zero with credits set to the smaller of the available balance and mode maximum. When the offer includes staff_daily_credits, send staff_allowance set to true on every step. Otherwise omit the field. A change of credit source requires a fresh quote and consent. For each subsequent step keep the same task, tools, prompt, mode and ceiling. Append the returned call and its result to history. Use a new Idempotency-Key per step. A repeated step, repeated key or stale quote returns 409, insufficient credits 402, exhausted daily budget 429. Each successful step settles cumulative metered usage up to the authorized task maximum. Unused credits stay reserved for 30 seconds between read steps. At most five tool calls across server reads and native callbacks combined. Get explicit consent to send the question and tool results through OpenRouter to OpenAI, including the maximum charge, before starting. The client renders previews from names or opaque handles using show, and reviews edits with preview_page_change. A creative tool request without the required plan returns 402 feature_not_in_plan without charging for that step. The client executes and separately confirms any changes. No credentials, personal sources, screenshots or attachments. Maximum body 64 KiB.
       security:
         - dashboardSession: []
       parameters:
@@ -30795,7 +30857,7 @@ components:
     PlaybackDayFrom: {name: day_from, in: query, required: false, schema: {type: string, format: date, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, description: "First UTC day, inclusive. Excludes day. With day_to spans at most 366 days."}
     PlaybackDayTo: {name: day_to, in: query, required: false, schema: {type: string, format: date, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, description: "Last UTC day, inclusive. Excludes day."}
     ReportFormat: {name: format, in: query, required: false, schema: {type: string, enum: [json, pdf], default: json}, description: "json (default) returns the report as JSON. pdf returns the same rows as a PDF file attachment served by the edge (every page of a paged report, up to 50000 rows). CSV and XLSX files are built client-side from the JSON response."}
-    ReportKind: {name: kind, in: path, required: true, schema: {type: string, enum: [fleet_health, uptime, publishing, alerts, alert_log, proof_of_play]}, description: "The report kind (GET /api/reports)."}
+    ReportKind: {name: kind, in: path, required: true, schema: {type: string, enum: [fleet_health, fleet_intelligence, uptime, publishing, alerts, alert_log, proof_of_play]}, description: "The report kind (GET /api/reports)."}
     PlaybackFormat: {name: format, in: query, required: false, schema: {type: string, enum: [json, pdf]}, description: "json (default) or pdf. pdf writes the first 50000 rows of the same list as an edge-served PDF and is a log export, part of the Premium plan (log_exports; feature_not_in_plan, 402, otherwise). CSV and XLSX exports are built client-side from JSON reads."}
     PlaysFrom: {name: from, in: query, required: false, schema: {type: string, format: date-time}, description: "Inclusive lower bound on received_at. Defaults to 24 hours before to."}
     PlaysTo: {name: to, in: query, required: false, schema: {type: string, format: date-time}, description: "Exclusive upper bound on received_at. Defaults to now. to - from is at most 31 days."}
@@ -30872,7 +30934,7 @@ components:
       type: apiKey
       in: cookie
       name: __Host-screenrig-dashboard
-      description: "Person session cookie. HttpOnly, Secure, SameSite=Strict, Path=/. The current project can be absent; project-scoped operations then return no_project. A response that refuses a presented invalid, expired or revoked session expires the cookie; a dependency failure preserves it for retry. A session is bound to the country (Cloudflare's country, Tor, or unknown) of the request that signed it in: a request from another country ends the session, expires the cookie and answers 401 unauthorized, and the person signs in again. A state change carries X-ScreenRig-CSRF (the csrf_token of GET /api/session)."
+      description: "Person session cookie. HttpOnly, Secure, SameSite=Strict, Path=/. The current project can be absent; project-scoped operations then return no_project. Rejected reads leave the shared cookie untouched. Explicit logout expires it. Sessions are bound to the sign-in country (Cloudflare's country, Tor, or unknown). A different country requires fresh sign-in (401 reauthentication_required) while the original session remains usable from its bound country. A state change carries X-ScreenRig-CSRF (the csrf_token of GET /api/session)."
     releaseGrantCookie: {type: apiKey, in: cookie, name: __Host-screenrig-release, description: Exact-host release/screen/generation/grant cookie; never valid on runtime or project routes.}
     releaseLaunchTicket: {type: apiKey, in: query, name: ticket, description: Random single-use 30-second ticket consumed only on its exact release host.}
     operatorBearer: {type: http, scheme: bearer}
@@ -36372,7 +36434,7 @@ components:
       properties:
         id:
           type: string
-          enum: [video_walls, alert_routing, reports, media_sync, uploaders, api_keys, campaigns, weighted_rotation, takeover, play_totals, health_history, ad_network, review_decisions, activity, connectors, screen_scope, data_conditions, cap_alerts, log_exports, direct_campaigns, library, playlist_templates, sso, audit_log, schedule_calendar, playlist_revisions, screen_map, tags, approvals, scim, bi_dashboards, alert_paging, live_view, schedule_import, keyed_data, agent_controls, security_controls, data_export, player_releases, protected_folders, change_control, momentus, large_walls]
+          enum: [video_walls, alert_routing, reports, media_sync, uploaders, api_keys, campaigns, weighted_rotation, takeover, play_totals, health_history, fleet_intelligence, ad_network, review_decisions, activity, connectors, screen_scope, data_conditions, cap_alerts, log_exports, direct_campaigns, library, playlist_templates, sso, audit_log, schedule_calendar, playlist_revisions, screen_map, tags, approvals, scim, bi_dashboards, alert_paging, live_view, schedule_import, keyed_data, agent_controls, security_controls, data_export, player_releases, protected_folders, change_control, momentus, large_walls]
         enabled: {type: boolean, description: "Whether the project has the feature now."}
         required_plan: {type: string, enum: [plus, premium, enterprise], description: "The lowest generally sold plan that includes the feature, whether or not the project has it. Education, a plan staff assign to verified K-12 schools, is never named."}
         pack: {type: string, enum: [enterprise_governance, enterprise_venue], description: "Present on the four features sold in an Enterprise pack (change_control and protected_folders in enterprise_governance; large_walls and momentus in enterprise_venue): the pack the feature needs beside required_plan, so an Enterprise organization without the pack does not have it. Absent on every other feature."}
@@ -38663,6 +38725,7 @@ components:
         source: {type: string, description: "File name the rows came from."}
         timezone: {type: string, description: "Time zone the sheet's times are written in, unless a row's timezone column overrides it."}
         columns: {type: array, items: {type: string}, description: "The columns the sheet had."}
+        column_suggestions: {type: object, additionalProperties: {type: string}, description: "Optional mappings for ignored headers. Edit the sheet and preview again to use them."}
         ignored_columns: {type: array, items: {type: string}, description: "Headers nothing reads."}
         valid: {type: boolean, description: "No row has an error; only then can the import commit."}
         fingerprint: {type: string, description: "Identifies the writes a commit would make; a commit sends the fingerprint of the preview it follows."}
@@ -40462,6 +40525,7 @@ components:
       properties:
         document: {type: object, additionalProperties: true, description: "The dynamic properties the source would write to the card."}
         valid: {type: boolean, description: Whether the target card accepts the document.}
+        suggested_mapping: {type: object, additionalProperties: true, description: "A validated config.mapping template for review, only on an explicit decide request with a usable match."}
         validation_error:
           type: object
           additionalProperties: false
@@ -41506,7 +41570,7 @@ components:
     ReportSubscriptionRecipient: {type: object, additionalProperties: false, required: [user_id], properties: {user_id: {type: string}}}
     ReportSubscription: {type: object, additionalProperties: false, required: [id, name, kind, filters, schedule, format, enabled, recipients, revision, created_at, updated_at], properties: {id: {type: string, description: "ID of the report subscription."}, project_id: {type: string, description: "ID of the project the subscription belongs to."}, name: {type: string, description: "Name the project gives the subscription."}, kind: {type: string, description: "Report kind built on every run."}, filters: {type: object, additionalProperties: {type: string}, description: "Report filters applied on every run, by filter name."}, schedule: {$ref: "#/components/schemas/ReportSchedule", description: "Cadence, day and hour at which the report is built and mailed."}, format: {type: string, enum: [pdf, xlsx, csv], description: "File format the mailed report is attached in."}, enabled: {type: boolean, description: "Whether the subscription is delivered on its schedule."}, recipients: {type: array, items: {$ref: "#/components/schemas/ReportSubscriptionRecipient"}, description: "Project members the report is mailed to."}, next_run_at: {type: string, format: date-time, nullable: true, description: "When the next scheduled run is due."}, last_run_at: {type: string, format: date-time, nullable: true, description: "When the most recent run, scheduled or manual, started."}, last_status: {type: string, enum: ["", delivered, failed], description: "Outcome of the most recent run; empty before the first run."}, last_error: {type: string, description: "Why the last run failed, in a sentence; empty after a delivery."}, last_delivered: {type: integer, description: "Number of people the most recent run mailed the report to."}, last_from: {type: string, description: "First day covered by the report of the most recent run."}, last_to: {type: string, description: "Last day covered by the report of the most recent run."}, revision: {type: integer, description: "Counter that increases with each edit; edits against an older revision are refused."}, created_by: {type: string, description: "ID of the person or agent that created the subscription."}, created_at: {type: string, format: date-time, description: "When the subscription was created."}, updated_at: {type: string, format: date-time, description: "When the subscription record last changed, by an edit or a run."}}}
     ReportSubscriptionList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 50, items: {$ref: "#/components/schemas/ReportSubscription"}, description: "The project's scheduled reports, oldest first, at most 50."}}}
-    ReportSubscriptionWrite: {type: object, additionalProperties: false, required: [name, kind, schedule, format, recipients], properties: {name: {type: string, minLength: 1, maxLength: 100}, kind: {type: string, enum: [fleet_health, uptime, publishing, alerts, alert_log, proof_of_play]}, filters: {type: object, additionalProperties: {type: string, maxLength: 200}, description: "The report's filters other than the days (GET /api/reports lists them)."}, schedule: {$ref: "#/components/schemas/ReportSchedule"}, format: {type: string, enum: [pdf, xlsx, csv]}, recipients: {type: array, minItems: 1, maxItems: 25, items: {type: string, maxLength: 254}, description: "user_id or email address of project members."}, enabled: {type: boolean, default: true}}}
+    ReportSubscriptionWrite: {type: object, additionalProperties: false, required: [name, kind, schedule, format, recipients], properties: {name: {type: string, minLength: 1, maxLength: 100}, kind: {type: string, enum: [fleet_health, fleet_intelligence, uptime, publishing, alerts, alert_log, proof_of_play]}, filters: {type: object, additionalProperties: {type: string, maxLength: 200}, description: "The report's filters other than the days (GET /api/reports lists them)."}, schedule: {$ref: "#/components/schemas/ReportSchedule"}, format: {type: string, enum: [pdf, xlsx, csv]}, recipients: {type: array, minItems: 1, maxItems: 25, items: {type: string, maxLength: 254}, description: "user_id or email address of project members."}, enabled: {type: boolean, default: true}}}
     ReportSubscriptionPatch: {type: object, additionalProperties: false, properties: {name: {type: string, minLength: 1, maxLength: 100}, filters: {type: object, additionalProperties: {type: string, maxLength: 200}}, schedule: {$ref: "#/components/schemas/ReportSchedule"}, format: {type: string, enum: [pdf, xlsx, csv]}, recipients: {type: array, minItems: 1, maxItems: 25, items: {type: string, maxLength: 254}}, enabled: {type: boolean}}}
     OrganizationNotificationList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 50, items: {$ref: "#/components/schemas/Notification"}}}}
     OrganizationEventSubscriptionList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 100, items: {$ref: "#/components/schemas/OrganizationEventSubscription"}}}}
@@ -45253,15 +45317,17 @@ components:
     RiglyCredits:
       type: object
       additionalProperties: false
-      required: [credits, available, can_purchase, account_token, products, economy_credits, intelligent_credits]
+      required: [credits, available, can_purchase, account_token, products, economy_credits, intelligent_credits, economy_model, intelligent_model]
       properties:
         credits: {type: integer, minimum: 0, description: "Unspent personal test credits for staff or shared organization credits for other members, including any remaining monthly allowance and purchased credits. Pending reservations are not debits and can temporarily prevent another request."}
         staff_daily_credits: {type: integer, minimum: 1, description: Daily personal testing allowance. Present only for authenticated staff.}
         available: {type: boolean}
         can_purchase: {type: boolean}
         account_token: {type: string}
-        economy_credits: {type: integer, minimum: 1, description: Maximum charge for one Economy task.}
-        intelligent_credits: {type: integer, minimum: 1, description: Maximum charge for one Intelligent task.}
+        economy_credits: {type: integer, minimum: 1, description: Maximum charge for one Eco task.}
+        intelligent_credits: {type: integer, minimum: 1, description: Maximum charge for one Smart task.}
+        economy_model: {type: string, description: Display label for the Eco model and reasoning effort.}
+        intelligent_model: {type: string, description: Display label for the Smart model and reasoning effort.}
         products:
           type: array
           items:
@@ -45274,12 +45340,13 @@ components:
     RiglyTurn:
       type: object
       additionalProperties: false
-      required: [project_id, task_id, mode, credits, prompt, step, tools, history]
+      required: [project_id, task_id, mode, quoted_model, credits, prompt, step, tools, history]
       properties:
         project_id: {type: string}
         task_id: {type: string, format: uuid}
         staff_allowance: {type: boolean, default: false, description: Set true when the quote carries staff_daily_credits. Must match the authenticated staff role.}
-        mode: {type: string, enum: [economy, intelligent]}
+        mode: {type: string, enum: [economy, intelligent], description: Eco and Smart respectively.}
+        quoted_model: {type: string, description: Model label reviewed for this mode. A missing or stale label returns 409.}
         credits: {type: integer, minimum: 1}
         prompt: {type: string, minLength: 1, maxLength: 8000}
         step: {type: integer, minimum: 0, maximum: 5}
