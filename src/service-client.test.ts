@@ -554,7 +554,10 @@ test("service clients recover a lost response across a refusal, broken output an
   const result = await cli(dir, argv, transport);
   assert.equal(result.code, ExitCode.Network);
   assert.match(result.stdout, /write_recovery_saved/);
-  const saved = JSON.parse(await readFile(config, "utf8")).pending_writes;
+  assert.equal(await readFile(config, "utf8"), before);
+  const ledgerDirectory = path.join(dir, "screenrig", "service-writes");
+  const [file] = await readdirSafe(ledgerDirectory);
+  const saved = JSON.parse(await readFile(path.join(ledgerDirectory, file!), "utf8")).pending_writes;
   assert.equal(Object.keys(saved).length, 1);
   assert.ok(![SECRET, CLIENT, argv[4]!, serviceToken().split(".")[0]! + "."].some(value => JSON.stringify(saved).includes(value)));
   assert.equal((await cli(dir, argv, transport)).code, ExitCode.RateLimited);
@@ -594,4 +597,82 @@ test("a partial success never issues a second reboot on retry", async t => {
   assert.equal(second.code, ExitCode.Success, second.stdout);
   assert.equal(keys.length, 2);
   assert.ok(keys[0] && keys[1] === keys[0]);
+});
+
+test("public sign-in recovery needs no service secret and preserves its retry key", async t => {
+  const dir = await testTemp("service-public-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const secretFile = await writeSecret(dir);
+  await saveClient(dir, { secretFile });
+  const argv = ["--json", "dashboard", "reset-sign-in", "--email", "operator@example.com"];
+  const config = path.join(dir, "screenrig", "config.json");
+  const before = await readFile(config, "utf8");
+  const keys: string[] = [];
+  const transport = new FakeTransport().on("POST", "/api/sign-in-resets", req => {
+    assert.ok(!req.headers?.authorization);
+    keys.push(req.headers!["idempotency-key"]!);
+    if (keys.length === 1) throw networkError("answer lost");
+    return json(202, { status: "accepted" }, { "cache-control": "private, no-store" });
+  });
+  assert.equal((await cli(dir, argv, transport)).code, ExitCode.Network);
+  assert.equal(keys.length, 1);
+  await rm(secretFile);
+  assert.equal((await cli(dir, argv, transport)).code, ExitCode.Success);
+  assert.equal(transport.oauthCalls.length, 0);
+  assert.equal(keys.length, 2);
+  assert.ok(keys[0] && keys[0] === keys[1]);
+  assert.equal(await readFile(config, "utf8"), before);
+});
+
+test("signing back into the same service client recovers a lost reboot only for that client", async t => {
+  const dir = await testTemp("service-relogin-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const secretFile = await writeSecret(dir);
+  await saveClient(dir, { secretFile });
+  const screen = "scr_DARKAAAAAAAAAAAAAAAAAAAA";
+  const argv = ["--json", "screen", "reboot", screen];
+  const keys: string[] = [];
+  const transport = server(() => json(200, { access_token: serviceToken(), token_type: "Bearer" }))
+    .on("POST", "/api/screens/" + screen + "/reboot", req => {
+      keys.push(req.headers!["idempotency-key"]!);
+      if (keys.length === 1) throw networkError("answer lost");
+      return json(202, { reboot_id: "rbt_12345678", state: "queued", expires_at: "2026-12-20T17:00:00Z" });
+    });
+  assert.equal((await cli(dir, argv, transport)).code, ExitCode.Network);
+  assert.equal((await cli(dir, ["--json", "logout"], transport)).code, ExitCode.Success);
+  const config = path.join(dir, "screenrig", "config.json");
+  const signedOut = await readFile(config, "utf8");
+  assert.ok(!signedOut.includes(CLIENT) && !signedOut.includes(secretFile));
+  assert.equal((await cli(dir, ["login", "--client-id", "scl_BBBBBBBBBBBBBBBBBBBBBBBB", "--client-secret-file", secretFile], transport)).code, ExitCode.Success);
+  assert.equal(JSON.parse((await cli(dir, ["--json", "recovery", "list"], transport)).stdout).data.entries.length, 0);
+  await saveClient(dir, { secretFile });
+  assert.equal(JSON.parse((await cli(dir, ["--json", "recovery", "list"], transport)).stdout).data.entries.length, 1);
+  assert.equal((await cli(dir, argv, transport)).code, ExitCode.Success);
+  assert.ok(keys.length === 2 && keys[0] && keys[0] === keys[1]);
+  assert.equal(JSON.parse(await readFile(config, "utf8")).pending_writes, undefined);
+});
+
+test("a read-only service config keeps its recovery outside the mounted directory", async t => {
+  if (process.platform === "win32") return t.skip("POSIX directory modes");
+  const dir = await testTemp("service-mounted-");
+  const mount = path.join(dir, "mount");
+  await mkdir(mount, { mode: 0o700 });
+  t.after(async () => { await chmod(mount, 0o700); await rm(dir, { recursive: true, force: true }); });
+  await saveClient(dir, { secretFile: await writeSecret(dir) });
+  const config = path.join(mount, "config.json");
+  await rename(path.join(dir, "screenrig", "config.json"), config);
+  await chmod(mount, 0o555);
+  const flags = ["--json", "--config", config, "--project-id", PROJECT];
+  const screen = "scr_DARKAAAAAAAAAAAAAAAAAAAA";
+  const transport = server(() => json(200, { access_token: serviceToken(), token_type: "Bearer" }))
+    .on("POST", "/api/screens/" + screen + "/reboot", () => { throw networkError("answer lost"); });
+  assert.equal((await cli(dir, [...flags, "screen", "reboot", screen], transport)).code, ExitCode.Network);
+  const list = await cli(dir, [...flags, "recovery", "list"], transport);
+  assert.equal(list.code, ExitCode.Success);
+  const entries = JSON.parse(list.stdout).data.entries;
+  assert.equal(entries.length, 1);
+  assert.equal((await cli(dir, [...flags, "recovery", "reconcile", entries[0].id], transport)).code, ExitCode.Success);
+  assert.equal(JSON.parse((await cli(dir, [...flags, "recovery", "list"], transport)).stdout).data.entries.length, 0);
+  assert.equal((await stat(mount)).mode & 0o777, 0o555);
+  assert.deepEqual(await readdirSafe(mount), ["config.json"]);
 });

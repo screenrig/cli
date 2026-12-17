@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { preserveLogSocket, sameCredential, withConfigLock, writeConfigAtomic, type PendingLogin, type ScreenRigConfig } from "./config.js";
 import { installationName } from "./installation-name.js";
 import { ExitCode } from "./exit-codes.js";
-import { accessClaims, OAUTH_CLIENT_ID, SCOPE_IDENTITY, type AccessLevel, type TokenSet } from "./oauth.js";
+import { accessClaims, ACCESS_LEVELS, OAUTH_CLIENT_ID, SCOPE_IDENTITY, type AccessLevel, type TokenSet } from "./oauth.js";
 import { placeAccessToken, type OAuthSession, type SessionRuntime } from "./oauth-session.js";
 import { CliError, configError, makeProblem, usageError } from "./problems.js";
 import { selectProject } from "./project-state.js";
@@ -42,7 +42,7 @@ export interface LoginRequest {
 
 export type LoginOutcome =
   | { status: "pending"; login: PendingLogin; resumed: boolean }
-  | { status: "signed_in"; login: PendingLogin; projectId?: string; agentId?: string; scope: string[]; extended: boolean };
+  | { status: "signed_in"; login: PendingLogin; projectId: string; agentId?: string; scope: string[]; extended: boolean };
 
 function loginProblem(code: "login_expired" | "login_not_found", detail: string): CliError {
   return code === "login_expired"
@@ -189,6 +189,18 @@ export class DeviceLogin {
   /** Store the tokens under the lock and select the approved project. */
   private async store(login: PendingLogin, tokens: TokenSet): Promise<LoginOutcome> {
     const claims = accessClaims(tokens.accessToken);
+    // Device approval issues exactly one project. The optional prj mirror
+    // is absent when project access differs from identity access.
+    const ids = claims?.projects ? Object.keys(claims.projects) : claims?.prj ? [claims.prj] : [];
+    const projectId = ids[0];
+    if (!projectId || ids.length !== 1 || (claims?.prj && claims.prj !== projectId) ||
+        (login.project_id && login.project_id !== projectId)) {
+      throw configError("The approved sign-in did not match the requested project. The stored sign-in was kept.");
+    }
+    const scopes = claims?.projects ? claims.projects[projectId] : tokens.scope;
+    if (!Array.isArray(scopes) || ACCESS_LEVELS.filter(level => scopes.includes(`access:${level}`)).length !== 1) {
+      throw configError("The approval did not specify the project's access level. The stored sign-in was kept.");
+    }
     const agentId = claims?.sub?.startsWith("agent:") ? claims.sub.slice("agent:".length) : undefined;
     const extended = tokens.refreshToken === undefined;
     await this.locked(async () => {
@@ -212,10 +224,10 @@ export class DeviceLogin {
         };
         if (agentId) next.agent_id = agentId;
       }
-      if (claims?.prj && next.project_id !== claims.prj) next = selectProject(next, claims.prj);
+      if (next.project_id !== projectId) next = selectProject(next, projectId);
       await this.write(next);
       this.session.installed(next);
     });
-    return { status: "signed_in", login, ...(claims?.prj ? { projectId: claims.prj } : {}), ...(agentId ? { agentId } : {}), scope: tokens.scope, extended };
+    return { status: "signed_in", login, projectId, ...(agentId ? { agentId } : {}), scope: tokens.scope, extended };
   }
 }

@@ -16,9 +16,8 @@ function errno(code: string, target: string): NodeJS.ErrnoException {
 
 /**
  * A ConfigFs whose paths under `root` live only in this process's memory.
- * Service-client runs keep their config, lock and token here, so nothing is
- * written to disk and the user's config is never read or changed. Paths
- * outside `root` go to `base`.
+ * Service-client runs keep minted credentials and temporary project state
+ * here. Paths outside `root`, including the separate retry file, go to `base`.
  */
 export function memoryConfigFs(base: ConfigFs, root: string): ConfigFs {
   const entries = new Map<string, Entry>([[root, { kind: "dir", data: "", mode: 0o700, mtimeMs: Date.now() }]]);

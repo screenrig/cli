@@ -22,6 +22,7 @@ import {
 } from "./oauth.js";
 import { CliError, configError, makeProblem } from "./problems.js";
 import { ExitCode } from "./exit-codes.js";
+import { selectProject } from "./project-state.js";
 import type { Transport } from "./transport/types.js";
 
 /** An access token is renewed when it expires within this many seconds. */
@@ -258,7 +259,8 @@ export class OAuthSession {
         await this.write(settled);
         // A removed membership must not prevent discovery of the remaining
         // projects. Never retry with the server's default (all consents).
-        if (err.problem.code === "project_selection_inactive" && grant.identity && projects === undefined && pending.projects?.length) {
+        if (err.problem.code === "project_selection_inactive" && grant.identity &&
+            (projects === undefined || grant.refresh_request?.from === from) && pending.projects?.length) {
           return this.refreshLocked(settled, kept, [], recoveredExpiredAccess);
         }
       }
@@ -271,7 +273,13 @@ export class OAuthSession {
       throw configError("The server returned a different sign-in during renewal. The stored grant was preserved.");
     }
     const { refresh_request: _done, ...settled } = grant;
-    const next = placeAccessToken(current, tokens.accessToken, tokens.scope);
+    let next = placeAccessToken(current, tokens.accessToken, tokens.scope);
+    // An explicit singleton selection replaces an inactive project. An
+    // ordinary renewal or a choice of several projects keeps the user's target.
+    const selected = projects?.length === 1 ? projects[0] : undefined;
+    if (selected && next.project_id !== selected && next.token_projects?.length === 1 && next.token_projects[0] === selected) {
+      next = selectProject(next, selected);
+    }
     const updated: ScreenRigConfig = {
       ...next,
       oauth: {
@@ -305,7 +313,7 @@ export class OAuthSession {
       const file = await this.read();
       if (!file?.oauth) throw configError("Sign in before selecting token projects.");
       if (file.oauth.refresh_request) {
-        const token = await this.refreshLocked(file, file.oauth);
+        const token = await this.refreshLocked(file, file.oauth, projects);
         // An inactive selection can settle with directory access only.
         // Check what was actually issued before reporting selection success.
         const claims = accessClaims(token);

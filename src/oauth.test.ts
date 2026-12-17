@@ -871,6 +871,47 @@ test("login --access propose asks for access:propose and reports the level the p
   }
 });
 
+test("device approval selects its sole project and reports project access when identity is read-only", async () => {
+  const login = { ...pendingLogin(), access: "propose" as const, project_id: OTHER_PROJECT, extends_grant: true };
+  const original = grantConfig({ login }, subset([PROJECT]));
+  const h = await harness(original);
+  const approved = jwt({ sub: `agent:${AGENT}`, sid: "grt_AAAA", client_id: "screenrig-cli", exp: NOW_S + 900,
+    scope: "access:read screens identity", projects: { [OTHER_PROJECT]: ["access:propose", "screens", "identity"] } });
+  const transport = withDiscovery(new FakeTransport())
+    .on("POST", "/oauth/token", () => tokenResponse(approved, undefined, "access:read screens identity"))
+    .on("GET", "/api/project", () => projectBody(OTHER_PROJECT, "Lobby"));
+  try {
+    const result = await h.cli(["--json", "login", "--resume", login.id], transport);
+    assert.equal(result.code, ExitCode.Success, result.stdout);
+    const data = JSON.parse(result.stdout).data;
+    assert.equal(data.access, "propose");
+    assert.equal(data.identity, true);
+    assert.equal(data.project.id, OTHER_PROJECT);
+    const stored = await h.read();
+    assert.equal(stored?.project_id, OTHER_PROJECT);
+    assert.equal(stored?.project_name, "Lobby");
+    assert.equal(stored?.projects?.[PROJECT]?.project_name, "Screens");
+    assert.equal(stored?.oauth?.refresh_token, original.oauth?.refresh_token);
+  } finally { await h.done(); }
+});
+
+test("a mismatched or ambiguous device approval preserves the existing grant and selection", async () => {
+  const login = { ...pendingLogin(), project_id: OTHER_PROJECT, extends_grant: true };
+  const original = grantConfig({ login }, subset([PROJECT]));
+  const incomplete = jwt({ sub: `agent:${AGENT}`, sid: "grt_AAAA", exp: NOW_S + 900,
+    scope: "access:manage identity", projects: { [OTHER_PROJECT]: ["screens"] } });
+  for (const issued of [subset([PROJECT]), subset([PROJECT, OTHER_PROJECT]), subset([]), incomplete]) {
+    const h = await harness(original);
+    const transport = withDiscovery(new FakeTransport()).on("POST", "/oauth/token", () => tokenResponse(issued));
+    try {
+      const result = await h.cli(["--json", "login", "--resume", login.id], transport);
+      assert.equal(result.code, ExitCode.Config);
+      assert.deepEqual(await h.read(), original);
+      assert.equal(transport.calls.length, 0);
+    } finally { await h.done(); }
+  }
+});
+
 test("login from a signed-in installation extends its grant and selects the approved project", async () => {
   const live = access();
   const config = grantConfig({}, live);
@@ -1080,6 +1121,19 @@ test("project token requests a consented subset; project directory retains in_to
   } finally { await h.done(); }
 });
 
+test("selecting several consented projects preserves the current choice and its recovery state", async () => {
+  const pending = { ["a".repeat(64)]: { created_at: NOW.toISOString(), idempotency_key: "old-write-recovery" } };
+  const h = await harness(grantConfig({ pending_writes: pending }, subset([PROJECT])));
+  const selected = subset([OTHER_PROJECT, PROJECT]);
+  const transport = withDiscovery(new FakeTransport()).on("POST", "/oauth/token", () => tokenResponse(selected, refresh(2)));
+  try {
+    await h.session(transport).selectProjects([OTHER_PROJECT, PROJECT]);
+    const stored = await h.read();
+    assert.equal(stored?.project_id, PROJECT);
+    assert.deepEqual(stored?.pending_writes, pending);
+  } finally { await h.done(); }
+});
+
 test("subset selection rejects zero, duplicate and more than 64 IDs before network access", async () => {
   const h = await harness(grantConfig({}, subset([PROJECT])));
   const transport = withDiscovery(new FakeTransport());
@@ -1127,6 +1181,7 @@ test("retrying explicit subset selection replays one rotation without minting ag
     assert.equal(ids.length, 2);
     assert.equal(ids[0], ids[1]);
     assert.equal((await h.read())?.oauth?.refresh_request, undefined);
+    assert.equal((await h.read())?.project_id, OTHER_PROJECT);
   } finally { await h.done(); }
 });
 
@@ -1268,7 +1323,8 @@ test("suspension retains the rotation, final revocation preserves independent lo
 
 test("inactive selection permits directory discovery without automatically adding any project", async () => {
   for (const remaining of [true, false]) {
-    const h = await harness(grantConfig({}, subset([PROJECT], NOW_S - 10)));
+    const pending = { ["c".repeat(64)]: { created_at: NOW.toISOString(), idempotency_key: "existing-write-key" } };
+    const h = await harness(grantConfig({ pending_writes: pending }, subset([PROJECT], NOW_S - 10)));
     const requests: string[] = [];
     const transport = withDiscovery(new FakeTransport())
       .on("POST", "/oauth/token", req => {
@@ -1292,7 +1348,12 @@ test("inactive selection permits directory discovery without automatically addin
       if (remaining) {
         const chosen = await h.cli(["project", "token", "--projects", OTHER_PROJECT], transport);
         assert.equal(chosen.code, 0, chosen.stdout);
-        assert.deepEqual((await h.read())?.token_projects, [OTHER_PROJECT]);
+        const recovered = await h.read();
+        assert.deepEqual(recovered?.token_projects, [OTHER_PROJECT]);
+        assert.equal(recovered?.project_id, OTHER_PROJECT);
+        assert.equal(recovered?.projects?.[PROJECT]?.project_name, "Screens");
+        assert.deepEqual(recovered?.projects?.[PROJECT]?.pending_writes, pending);
+        assert.equal(recovered?.pending_writes, undefined);
       }
     } finally { await h.done(); }
   }

@@ -195,8 +195,11 @@ against the origin it was issued for, so keep one profile per environment.
   `--client-assertion-file FILE` instead: the job writes a fresh single-use token
   to the file before each command. See `screenrig service-client --help`.
 
-Writes persist an idempotency key before sending. After an ambiguous failure,
-rerun the same command with unchanged input and it reuses the key.
+Writes save an idempotency key before sending. If the response is lost,
+rerun the command with unchanged input within 23 hours to reuse that key.
+For a service client, use the same config path, API origin and client ID.
+Keep the local `service-writes` directory under your screenRIG configuration
+directory across retries, including in CI. The credential file can be read-only.
 `screenrig recovery list|show|reconcile` manages pending local entries.
 
 ## Develop

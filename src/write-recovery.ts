@@ -1,6 +1,7 @@
 import { assertProjectCredential, projectConfigFor, withProjectConfig } from "./project-state.js";
 import { createHash } from "node:crypto";
-import { assertSignIn, readConfigFile, sameCredential, withConfigLock, writeConfigAtomic, type ResolvedConfig, type ScreenRigConfig } from "./config.js";
+import path from "node:path";
+import { assertSignIn, defaultConfigDir, type ConfigFs, readConfigFile, sameCredential, withConfigLock, writeConfigAtomic, type ResolvedConfig, type ScreenRigConfig } from "./config.js";
 import { accessClaims } from "./oauth.js";
 import { isValidIdempotencyKey, newIdempotencyKey } from "./ids.js";
 import { configError, usageError } from "./problems.js";
@@ -31,6 +32,27 @@ function ledger(config: ScreenRigConfig): Ledger {
   return value;
 }
 
+// Service configs are often mounted read-only. Keep their recovery files
+// separate so a logout or a secret rotation cannot lose an unresolved write.
+function recoveryStore(resolved: ResolvedConfig, fs: ConfigFs) {
+  const client = resolved.serviceClientId;
+  const file = client
+    ? path.join(defaultConfigDir(fs), "service-writes", createHash("sha256")
+      .update(JSON.stringify([path.resolve(resolved.configPath), resolved.apiUrl, client])).digest("hex") + ".json")
+    : resolved.configPath;
+  return {
+    file,
+    async read(): Promise<ScreenRigConfig | undefined> {
+      const current = await readConfigFile(resolved.configPath, fs);
+      if (!client && !current?.service_client) return current;
+      assertSignIn(current, resolved.signInKey);
+      if (!client || client !== current?.service_client?.client_id) throw configError("The saved service client changed.");
+      const saved = await readConfigFile(file, fs);
+      return { api_url: resolved.apiUrl, pending_writes: saved?.pending_writes };
+    },
+  };
+}
+
 /** Per-invocation coordinator. Only hashes, keys, timestamps and command names reach disk. */
 export class WriteRecovery {
   private readonly touched = new Map<string, PendingWrite>();
@@ -39,9 +61,10 @@ export class WriteRecovery {
 
   private async update<T>(work: (config: ScreenRigConfig, pending: Ledger) => T): Promise<T> {
     const fs = { ...this.runtime.fs, settings: this.runtime.settings, homedir: this.runtime.homedir };
-    return withConfigLock(this.resolved.configPath, fs,
+    const store = recoveryStore(this.resolved, fs);
+    return withConfigLock(store.file, fs,
       { sleep: this.runtime.sleep, now: () => this.runtime.now().getTime() }, async () => {
-        const stored = await readConfigFile(this.resolved.configPath, fs);
+        const stored = await store.read();
         const config = stored ? this.resolved.identityWriteScope
           ? { ...stored, token: stored.identity_token, pending_writes: stored.identity_writes }
           : projectConfigFor(stored, this.resolved) : undefined;
@@ -50,9 +73,9 @@ export class WriteRecovery {
         }
         // Project creation is an identity write and refreshes its own subset
         // before finishing. That rotation must not strand its recovery key.
-        if (config.service_client) {
-          assertSignIn(config, this.resolved.signInKey);
-          if (config.service_client.client_id !== accessClaims(this.resolved.token)?.clientId) throw configError("The saved service client changed.");
+        if (this.resolved.serviceClientId) {
+          const publicReset = this.command === "dashboard reset-sign-in" && !this.resolved.token;
+          if (!publicReset && this.resolved.serviceClientId !== accessClaims(this.resolved.token)?.clientId) throw configError("The saved service client changed.");
         } else if (this.command === "project create") {
           if (!sameCredential(config.token ?? config.identity_token, this.resolved.token, "identity")) {
             throw configError("The sign-in changed during project creation. Retry with the current sign-in.");
@@ -63,9 +86,9 @@ export class WriteRecovery {
         const { pending_writes: _old, ...rest } = config;
         if (this.resolved.identityWriteScope) {
           const { identity_writes: _old, ...global } = stored!;
-          await writeConfigAtomic(this.resolved.configPath, { ...global, ...(Object.keys(pending).length ? { identity_writes: pending } : {}) }, fs);
+          await writeConfigAtomic(store.file, { ...global, ...(Object.keys(pending).length ? { identity_writes: pending } : {}) }, fs);
         } else {
-          await writeConfigAtomic(this.resolved.configPath,
+          await writeConfigAtomic(store.file,
             withProjectConfig(stored!, this.resolved, { ...rest, ...(Object.keys(pending).length ? { pending_writes: pending } : {}) }), fs);
         }
         return result;
@@ -183,9 +206,13 @@ export async function manageWriteRecovery(
     throw usageError("Use a recovery ID returned by screenrig recovery list.");
   }
   const fs = { ...runtime.fs, settings: runtime.settings, homedir: runtime.homedir };
-  return withConfigLock(resolved.configPath, fs,
+  // A service client has one project. Its writes always use its own file,
+  // even when the caller repeats the --project-id used on the original write.
+  if (resolved.serviceClientId) resolved = { ...resolved, projectId: undefined };
+  const store = recoveryStore(resolved, fs);
+  return withConfigLock(store.file, fs,
     { sleep: runtime.sleep, now: () => runtime.now().getTime() }, async () => {
-      const stored = await readConfigFile(resolved.configPath, fs);
+      const stored = await store.read();
       const config = stored ? projectConfigFor(stored, resolved) : undefined;
       const pending = ledger(config ?? { api_url: resolved.apiUrl });
       const globalPending = ledger({ api_url: resolved.apiUrl, pending_writes: stored?.identity_writes });
@@ -200,13 +227,13 @@ export async function manageWriteRecovery(
         if (globalFingerprint) {
           delete globalPending[globalFingerprint];
           const { identity_writes: _old, ...rest } = stored!;
-          await writeConfigAtomic(resolved.configPath, { ...rest, ...(Object.keys(globalPending).length ? { identity_writes: globalPending } : {}) }, fs);
+          await writeConfigAtomic(store.file, { ...rest, ...(Object.keys(globalPending).length ? { identity_writes: globalPending } : {}) }, fs);
           return [entry];
         }
         const fingerprint = Object.keys(pending).find(hash => recoveryId(hash, pending[hash]!) === id)!;
         delete pending[fingerprint];
         const { pending_writes: _old, ...rest } = config!;
-        await writeConfigAtomic(resolved.configPath,
+        await writeConfigAtomic(store.file,
           withProjectConfig(stored!, resolved, { ...rest, ...(Object.keys(pending).length ? { pending_writes: pending } : {}) }), fs);
       }
       return [entry];

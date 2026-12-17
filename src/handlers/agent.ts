@@ -166,13 +166,15 @@ export async function login(args: ParsedArgs, runtime: CliRuntime, resolved: Res
     fs: { ...runtime.fs, settings: runtime.settings, homedir: runtime.homedir } });
   assertSignIn(await session.read(), signedIn.signInKey);
   const token = requireToken(signedIn.token);
+  if (signedIn.projectId !== outcome.projectId) throw configError("The selected project changed after approval. Check screenrig agent status.");
   const client = clientFor(runtime, args, signedIn.apiUrl, token);
   const response = await client.call({ method: "GET", path: "/api/project" });
   const context = contextFromProject(response.body as Project);
+  if (context.project.id !== outcome.projectId) throw configError("The project returned after sign-in differs from the approved project.");
   await cacheProjectContexts(runtime, signedIn, [context], { credential: token });
-  const access = accessFromScope(outcome.scope);
   const self = await selfStatusFor(runtime, args, signedIn.apiUrl, token);
-  // The grant's scope names the level; the server reports what caps it now.
+  // Use the project's grant when the current access report is unavailable.
+  const access = self?.access ?? accessFromScope(accessClaims(token)?.projects?.[outcome.projectId] ?? outcome.scope);
   const levels = accessFields({ access, effective_access: self?.effective_access, access_limited_by: self?.access_limited_by });
   return {
     envelope: successEnvelope({

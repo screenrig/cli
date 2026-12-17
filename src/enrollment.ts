@@ -106,25 +106,11 @@ export async function ensureCredential(options: {
       if (!current?.token && (current?.oauth || current?.identity_token)) {
         throw configError("This config already holds a sign-in. Run screenrig project list or use another --config to enroll.");
       }
-      if (current?.token) {
-        if (resolved.token || !current.enrollment) assertSignIn(current, resolved.signInKey);
-        if (current.enrollment && resolved.enrollment && current.enrollment.idempotency_key !== resolved.enrollment.idempotency_key) {
-          throw configError("The pending enrollment changed. Check screenrig agent status.");
-        }
-        assertCredentialOrigin(current, resolved.apiUrl, current.api_url);
-        return {
-          ...resolved,
-          token: current.token,
-          projectId: current.project_id,
-          projectName: current.project_name,
-          organizationId: current.organization_id,
-          organizationName: current.organization_name,
-          identityToken: current.identity_token,
-          agentId: current.agent_id,
-          enrollment: current.enrollment,
-          lastAgent: current.last_agent,
-          source: { ...resolved.source, token: "config" as const },
-        };
+      // A peer can have obtained the token while this invocation waited
+      // for the lock. Check the pending request before using that token.
+      if (resolved.enrollment && (current?.enrollment || !current?.token)
+        && current?.enrollment?.idempotency_key !== resolved.enrollment.idempotency_key) {
+        throw configError("The pending enrollment changed. Check screenrig agent status.");
       }
       if (current?.enrollment && current.api_url.replace(/\/+$/, "") !== resolved.apiUrl) {
         throw configError("Pending enrollment is bound to a different API URL.");
@@ -146,7 +132,7 @@ export async function ensureCredential(options: {
       if (existingEnrollment?.installation && options.enrollmentName && options.enrollmentName !== existingEnrollment.installation.name) {
         throw configError("Pending enrollment has a different name. Resume without --name or start over with --force.");
       }
-      if (existingEnrollment?.intent && options.enrollmentIntent && existingEnrollment.intent !== options.enrollmentIntent) {
+      if (existingEnrollment && options.enrollmentIntent && (existingEnrollment.intent ?? "signage") !== options.enrollmentIntent) {
         throw configError("Pending enrollment is bound to a different purpose. Resume it without changing --intent, or discard it with agent enroll --force.");
       }
       if (existingEnrollment && options.enrollmentSetupCode !== undefined
@@ -163,10 +149,28 @@ export async function ensureCredential(options: {
       if (existingEnrollment && options.enrollmentDataRegion !== undefined && existingEnrollment.data_region !== options.enrollmentDataRegion) {
         throw configError("Pending enrollment is bound to a different data region. Resume without changing --data-region, or discard it with agent enroll --force.");
       }
+      if (current?.token) {
+        if (resolved.token || !current.enrollment) assertSignIn(current, resolved.signInKey);
+        assertCredentialOrigin(current, resolved.apiUrl, current.api_url);
+        if (!resolved.token && current.enrollment) options.installed?.(current);
+        return {
+          ...resolved,
+          token: current.token,
+          projectId: current.project_id,
+          projectName: current.project_name,
+          organizationId: current.organization_id,
+          organizationName: current.organization_name,
+          identityToken: current.identity_token,
+          agentId: current.agent_id,
+          enrollment: current.enrollment,
+          lastAgent: current.last_agent,
+          source: { ...resolved.source, token: "config" as const },
+        };
+      }
       if ((email === undefined) === (agentidClaim === undefined)) {
         throw configError("Enrollment requires exactly one of --email ADDRESS or --agentid-claim CODE. Run screenrig agent enroll --email ADDRESS --organization NAME or screenrig agent enroll --agentid-claim CODE --organization NAME.");
       }
-      const intent = existingEnrollment?.intent ?? options.enrollmentIntent;
+      const intent = existingEnrollment ? existingEnrollment.intent : options.enrollmentIntent;
       const setupCode = existingEnrollment?.setup_code ?? options.enrollmentSetupCode;
       const projectName = existingEnrollment?.project_name;
       const organization = existingEnrollment ? existingEnrollment.organization : options.enrollmentOrganization;
@@ -215,9 +219,10 @@ export async function ensureCredential(options: {
         credentialFormat: enrollment.credential_format,
         });
       } catch (error) {
-        // A definite refusal (the feature is off, the claim or input is invalid)
-        // cannot succeed on a resume, so leave no pending claim or address behind.
-        if (error instanceof CliError && (error.problem.code === "feature_unavailable" || DEFINITE_ENROLL_REFUSALS.has(error.problem.status))) {
+        // A refusal settles this attempt only. An earlier request under the
+        // same key may have succeeded before its response was lost.
+        if (existingEnrollment?.idempotency_key !== enrollment.idempotency_key && error instanceof CliError
+          && (error.problem.code === "feature_unavailable" || DEFINITE_ENROLL_REFUSALS.has(error.problem.status))) {
           const { enrollment: _refused, ...rest } = current ?? { api_url: resolved.apiUrl };
           await writeConfigAtomic(resolved.configPath, { ...rest, api_url: resolved.apiUrl }, runtime.fs);
         }

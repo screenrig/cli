@@ -155,7 +155,7 @@ import { isResourceID } from "./generated/resource-ids.js";
     const DEFAULT_CONFIG_NAME = "config.json";
     const LOCAL_DEV_CONFIG_NAME = "config.local-dev.json";
 
-    function defaultConfigDir(fsLike: Pick<ConfigFs, "homedir" | "settings">): string {
+    export function defaultConfigDir(fsLike: Pick<ConfigFs, "homedir" | "settings">): string {
       const xdg = fsLike.settings.XDG_CONFIG_HOME;
       if (xdg && xdg.length > 0) {
         return path.join(xdg, "screenrig");
@@ -562,6 +562,7 @@ import { isResourceID } from "./generated/resource-ids.js";
       apiUrl: string;
       /** The sign-in this invocation resolved, stable across access-token rotations. */
       signInKey?: string;
+      serviceClientId?: string;
       token?: string;
       projectId?: string;
       projectName?: string;
@@ -722,6 +723,7 @@ import { isResourceID } from "./generated/resource-ids.js";
       const logSocket = await validateLogSocketPath(file?.log_socket, options.fs);
       return {
         signInKey: signInKey(file),
+        serviceClientId: file?.service_client?.client_id,
         apiUrl: apiUrl.replace(/\/+$/, ""),
         token,
         projectId: selectedId,

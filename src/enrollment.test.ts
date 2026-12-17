@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { ensureCredential } from "./enrollment.js";
 import { readConfigFile, resolveConfig, writeConfigAtomic, type ConfigFs, type ResolvedConfig } from "./config.js";
 import { testTemp } from "./test-temp.js";
-import { CliError } from "./problems.js";
+import { CliError, makeProblem } from "./problems.js";
 import { fakeSessionJwt } from "./transport/fake.js";
 
 const REFRESH = "eyJhbGciOiJub25lIn0.eyJ0ZXN0Ijp0cnVlfQ.signature_refresh_secret";
@@ -144,6 +144,64 @@ test("concurrent explicit enrollment calls perform one enrollment and share the 
   assert.equal(one.token, "eyJhbGciOiJub25lIn0.eyJ0ZXN0Ijp0cnVlfQ.signature_shared_secret");
   assert.equal(two.token, "eyJhbGciOiJub25lIn0.eyJ0ZXN0Ijp0cnVlfQ.signature_shared_secret");
   await rm(home, { recursive: true, force: true });
+});
+
+test("an enrollment waiting for verification cannot be adopted by a different request", async t => {
+  const home = await testTemp("enrollment-other-request-");
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const { fs } = fixture(home);
+  // Both invocations resolve an empty config before either takes the lock.
+  const resolved = await resolveConfig({ flags: {}, fs });
+  const runtime = { fs, now: () => new Date(), sleep: async () => undefined };
+  const request = { resolved, runtime, enrollmentEmail: "owner@example.com", enrollmentOrganization: "One" };
+  await assert.rejects(ensureCredential({
+    ...request,
+    enroll: async () => ({ token: fakeSessionJwt({ sid: "one", prj: "prj_one", exp: 4102444800 }), projectId: "prj_one", oauth: OAUTH }),
+    verify: async () => { throw new Error("verification interrupted"); },
+  }), /verification interrupted/);
+  const first = await readConfigFile(resolved.configPath, fs);
+  for (const change of [
+    { enrollmentEmail: "other@example.com" },
+    { enrollmentOrganization: "Two" },
+    { enrollmentIntent: "advertising" as const },
+  ]) {
+    await assert.rejects(ensureCredential({
+      ...request, ...change,
+      enroll: async () => assert.fail("must not enroll again"),
+      verify: async () => assert.fail("must not use another enrollment's credential"),
+    }), (error: unknown) => error instanceof CliError && error.problem.code === "config_error");
+    assert.deepEqual(await readConfigFile(resolved.configPath, fs), first);
+  }
+});
+
+test("a later refusal preserves the exact recovery request after a lost enrollment response", async t => {
+  const home = await testTemp("enrollment-refused-retry-");
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const { fs, resolved } = fixture(home);
+  const runtime = { fs, now: () => new Date(), sleep: async () => undefined };
+  const verify = async () => undefined;
+  await assert.rejects(ensureCredential({
+    resolved, runtime, verify, enrollmentAgentIdClaim: `agid_${"F".repeat(43)}`, enrollmentOrganization: "One",
+    enroll: async () => { throw new Error("lost response"); },
+  }), /lost response/);
+  const pending = (await readConfigFile(resolved.configPath, fs))!.enrollment!;
+  const retry = await resolveConfig({ flags: {}, fs });
+  const refused = new CliError(makeProblem("feature_unavailable", "Feature unavailable", 404, "Unavailable"));
+  await assert.rejects(ensureCredential({
+    resolved: retry, runtime, verify,
+    enroll: async () => { throw refused; },
+  }), refused);
+  assert.deepEqual((await readConfigFile(resolved.configPath, fs))?.enrollment, pending);
+  await ensureCredential({
+    resolved: retry, runtime, verify,
+    enroll: async state => {
+      assert.equal(state.clientId, pending.client_id);
+      assert.equal(state.idempotencyKey, pending.idempotency_key);
+      assert.equal(state.agentidClaim, pending.agentid_claim);
+      return { token: fakeSessionJwt({ sid: "one", exp: 4102444800 }), oauth: OAUTH };
+    },
+  });
+  assert.equal((await readConfigFile(resolved.configPath, fs))?.enrollment, undefined);
 });
 
 test("ambiguous enrollment retries reuse the persisted client, contact email, and idempotency state", async () => {

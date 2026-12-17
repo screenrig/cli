@@ -229,12 +229,13 @@ const AGENT_ONLY_COMMANDS = new Set(["project token", "agent enroll", "agent dis
  * A config saved by `screenrig login --client-id` makes every run a service
  * client: the key or secret is read from the file the config names, and the
  * run keeps its token and project state in memory. Only ordinary writes
- * persist opaque retry keys in the saved client’s config.
+ * persist opaque retry keys in a separate local file.
  */
 function withServiceClient(run: CommandHandler): CommandHandler {
   return async (args, runtime) => {
     const top = args.command[0] ?? "";
-    if (top === "login" || top === "logout") return run(args, runtime);
+    // A person can request sign-in instructions even if the service key is missing.
+    if (top === "login" || top === "logout" || (top === "dashboard" && args.command[1] === "reset-sign-in")) return run(args, runtime);
     const configPath = flagString(args.flags, "config") ?? await defaultConfigPath(runtime.fs);
     const stored = await readConfigFile(configPath, runtime.fs).catch(() => undefined);
     const saved = stored?.service_client;
@@ -372,10 +373,11 @@ export function commandHandler(
         && !(args.command[0] === "project" && ["list", "create", "use"].includes(args.command[1] ?? ""))) {
         resolved = await resolveProjectContext(args, runtime, resolved);
       }
-      // A saved service client owns one ledger. Never copy its temporary
-      // project config or minted access token into the saved config.
+      // Recovery belongs to the saved client, independent of this run’s minted token.
       const service = serviceCredentials.get(runtime);
-      const target = service ? { ...resolved, configPath: service.configPath, signInKey: service.signInKey, projectId: undefined } : resolved;
+      const target = service
+        ? { ...resolved, configPath: service.configPath, signInKey: service.signInKey, serviceClientId: service.clientId, projectId: undefined }
+        : resolved.serviceClientId ? { ...resolved, projectId: undefined } : resolved;
       recovery = ordinary ? new WriteRecovery(target, runtime, args.command.slice(0, 2).join(" "), originalToken) : undefined;
       if (recovery) writeRecoveries.set(runtime, recovery);
       let result = await handler(args, runtime, resolved);

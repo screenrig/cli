@@ -49,7 +49,6 @@ export async function serviceLogin(args: ParsedArgs, runtime: CliRuntime, resolv
     await writeConfigAtomic(resolved.configPath, {
       ...preserveLogSocket(current, { api_url: resolved.apiUrl }),
       service_client: saved,
-      ...(current?.service_client?.client_id === clientId && current.pending_writes ? { pending_writes: current.pending_writes } : {}),
       updated_at: runtime.now().toISOString(),
     }, fs);
   });
@@ -75,7 +74,7 @@ export async function serviceLogout(runtime: CliRuntime, resolved: ResolvedComma
     assertSignIn(current, resolved.signInKey);
     const saved = current?.service_client;
     if (!current || !saved) return undefined;
-    const { service_client: _removed, pending_writes: _writes, ...rest } = current;
+    const { service_client: _removed, ...rest } = current;
     await writeConfigAtomic(resolved.configPath, { ...rest, updated_at: runtime.now().toISOString() }, fs);
     return {
       envelope: successEnvelope({ status: "signed_out", service_client_id: saved.client_id, revoked: false }),
