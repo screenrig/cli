@@ -398,6 +398,12 @@ export function commandHandler(
           await recovery.finish();
           throw error;
         }
+        if (serviceCredentials.has(runtime)) {
+          throw new CliError(error.problem, error.exitCode, [...error.warnings, {
+            code: "write_outcome_unknown",
+            message: "The write may have succeeded. Service clients keep no local recovery record. Check the result before retrying and reuse the original --idempotency-key if you supplied one.",
+          }]);
+        }
         throw new CliError(error.problem, error.exitCode, [...error.warnings, {
           code: "write_recovery_saved",
           message: "The outcome of this write is unknown, so its key is saved locally. Rerun the same command with unchanged input to reuse it; the server returns work that already happened instead of repeating it. screenrig recovery list shows writes still unresolved.",

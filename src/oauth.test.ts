@@ -756,12 +756,7 @@ test("login --no-wait prints a resume handle with no secret, and --resume finish
 });
 
 test("status and doctor do not resume expired or malformed pending sign-ins", async () => {
-  const login: PendingLogin = {
-    id: "login_AAAAAAAAAAAAAAAAAAAAAA", issuer: API, device_code: "private-device-code",
-    user_code: "BCDF-GHJK", verification_uri: "https://screenrig.ai/dashboard/connect",
-    verification_uri_complete: "https://screenrig.ai/dashboard/connect?code=BCDF-GHJK",
-    expires_at: new Date(NOW.getTime() + 600_000).toISOString(), interval: 5, access: "manage", project_id: PROJECT,
-  };
+  const login = pendingLogin();
   for (const patch of [
     { expires_at: new Date(NOW.getTime() - 1).toISOString() },
     { expires_at: NOW.toISOString() },
@@ -1197,4 +1192,115 @@ test("oauthProblem redacts credentials in error_description and unknown error co
       return true;
     },
   );
+});
+
+function pendingLogin(): PendingLogin {
+  return {
+    id: "login_AAAAAAAAAAAAAAAAAAAAAA", issuer: API, device_code: "private-device-code",
+    user_code: "BCDF-GHJK", verification_uri: "https://screenrig.ai/dashboard/connect",
+    verification_uri_complete: "https://screenrig.ai/dashboard/connect?code=BCDF-GHJK",
+    expires_at: new Date(NOW.getTime() + 600_000).toISOString(), interval: 5, access: "manage", project_id: PROJECT,
+  };
+}
+
+test("a delayed logout clears only the original grant and pending login", async () => {
+  for (const same of [false, true]) {
+    const h = await harness(grantConfig({}, access()));
+    const newer = access({ sid: same ? "grt_AAAA" : "grt_BBBB" });
+    const replacement = grantConfig({ login: pendingLogin(), oauth: { ...grantConfig().oauth!, refresh_token: "rotated" } }, newer);
+    const transport = withDiscovery(new FakeTransport()).on("POST", "/oauth/revoke", async () => {
+      await writeConfigAtomic(h.configPath, replacement, h.fs);
+      return json(200, {});
+    });
+    try {
+      await h.session(transport).logout();
+      const stored = await h.read();
+      assert.equal(stored?.token, same ? undefined : newer);
+      assert.equal(stored?.oauth?.refresh_token, same ? undefined : "rotated");
+      assert.deepEqual(stored?.login, replacement.login);
+    } finally { await h.done(); }
+  }
+});
+
+test("suspension retains the rotation, final revocation preserves independent login", async () => {
+  const h = await harness(grantConfig({ login: pendingLogin() }));
+  let suspended = true;
+  const transport = withDiscovery(new FakeTransport()).on("POST", "/oauth/token", () =>
+    suspended ? oauthError("temporarily_unavailable", 503) : oauthError("invalid_grant"));
+  try {
+    await assert.rejects(h.session(transport).identityToken());
+    assert.ok((await h.read())?.oauth?.refresh_request);
+    suspended = false;
+    await assert.rejects(h.session(transport).identityToken());
+    assert.equal((await h.read())?.oauth, undefined);
+    assert.deepEqual((await h.read())?.login, pendingLogin());
+  } finally { await h.done(); }
+});
+
+test("inactive selection permits directory discovery without automatically adding any project", async () => {
+  for (const remaining of [true, false]) {
+    const h = await harness(grantConfig({}, subset([PROJECT], NOW_S - 10)));
+    const requests: string[] = [];
+    const transport = withDiscovery(new FakeTransport())
+      .on("POST", "/oauth/token", req => {
+        const f = form(req);
+        requests.push(f.get("projects") ?? f.get("scope")!);
+        if (f.get("projects") === PROJECT) return json(400, { error: "invalid_scope", error_description: "project_selection_inactive: removed" });
+        if (f.get("projects") === OTHER_PROJECT) return tokenResponse(subset([OTHER_PROJECT]), refresh(3));
+        assert.equal(f.get("scope"), "identity");
+        assert.equal(f.has("projects"), false);
+        return tokenResponse(subset([]), refresh(2), "access:manage identity");
+      })
+      .on("GET", "/api/projects", () => json(200, { projects: remaining ? [
+        { project: projectBody(OTHER_PROJECT).body, organization: { id: "org_AAAAAAAAAAAAAAAAAAAAAAAA", name: "Example organization" }, in_token: false },
+      ] : [] }));
+    try {
+      const listed = await h.cli(["project", "list"], transport);
+      assert.equal(listed.code, 0, listed.stdout);
+      assert.equal(JSON.parse(listed.stdout).data.projects.length, remaining ? 1 : 0);
+      assert.deepEqual(requests, [PROJECT, "identity"]);
+      assert.deepEqual((await h.read())?.token_projects, []);
+      if (remaining) {
+        const chosen = await h.cli(["project", "token", "--projects", OTHER_PROJECT], transport);
+        assert.equal(chosen.code, 0, chosen.stdout);
+        assert.deepEqual((await h.read())?.token_projects, [OTHER_PROJECT]);
+      }
+    } finally { await h.done(); }
+  }
+});
+
+test("a lost selection that becomes inactive cannot report directory-only access as selection success", async () => {
+  const h = await harness(grantConfig({}, subset([PROJECT])));
+  let attempts = 0;
+  const transport = withDiscovery(new FakeTransport()).on("POST", "/oauth/token", req => {
+    if (++attempts === 1) throw networkError("answer lost");
+    if (form(req).get("scope") === "identity") return tokenResponse(subset([]), refresh(2), "access:manage identity");
+    return json(400, { error: "invalid_scope", error_description: "project_selection_inactive: removed" });
+  });
+  try {
+    await assert.rejects(h.session(transport).selectProjects([OTHER_PROJECT]));
+    const result = await h.cli(["project", "token", "--projects", OTHER_PROJECT], transport);
+    assert.equal(result.code, ExitCode.Auth);
+    assert.match(JSON.parse(result.stdout).error.next.command, /project token/);
+    assert.deepEqual((await h.read())?.token_projects, []);
+  } finally { await h.done(); }
+});
+
+test("refresh cannot settle against a removed config or a newer sign-in", async () => {
+  for (const outcome of ["success", "invalid_scope", "invalid_grant"]) {
+    const h = await harness(grantConfig());
+    const newer = grantConfig({ oauth: { ...grantConfig().oauth!, refresh_token: "new-grant" } }, access({ sid: "other" }));
+    const transport = withDiscovery(new FakeTransport()).on("POST", "/oauth/token", async () => {
+      if (outcome === "success") {
+        await rm(h.configPath);
+        return tokenResponse(access(), refresh(2));
+      }
+      await writeConfigAtomic(h.configPath, newer, h.fs);
+      return oauthError(outcome);
+    });
+    try {
+      await assert.rejects(h.session(transport).identityToken(), /changed during a refresh/);
+      assert.equal((await h.read())?.oauth?.refresh_token, outcome === "success" ? undefined : "new-grant");
+    } finally { await h.done(); }
+  }
 });

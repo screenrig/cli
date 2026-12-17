@@ -22,7 +22,7 @@ export function registerAgentCommands(root: Command, bind: CommandActionBinder):
   requireOptionGroup(login, "atMostOne", ["--client-key-file", "--client-secret-file", "--client-assertion-file"]);
 
   addCommandNotes(root.command("logout").description("End this installation's sign-in and remove its tokens")
-    .action(bind(handleLogout)), "Revokes the sign-in on the server, then removes the stored session and access tokens. In a service client's config it removes the saved client and leaves its key or secret file. A failure that might not have reached the server keeps them, so rerunning logout is safe. Run screenrig login to sign in again.");
+    .action(bind(handleLogout)), "Revokes this sign-in everywhere it is shared, including copies of this config, then removes its local tokens. In a service client's config it removes the saved client and leaves its key or secret file. A failure that might not have reached the server keeps them, so rerunning logout is safe. Run screenrig login to sign in again.");
 
   const agent = root.command("agent").description("Enroll and manage this agent");
 

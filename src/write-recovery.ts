@@ -91,18 +91,18 @@ export class WriteRecovery {
       if (body !== undefined) hash.update(body);
       return hash.digest("hex");
     };
-    // Project transfer routes include the selected source. Keep a lost copy's
-    // key across access-token renewals for the same grant.
-    const grant = this.command === "project create" || request.path.endsWith("/project-transfers")
-      ? accessClaims(this.resolved.token)?.sid : undefined;
-    const fingerprint = fingerprintFor(grant ? `grant:${grant}` : this.resolved.token);
+    // The project ledger isolates targets. Renewing access within that
+    // project must not give a lost write a second idempotency key.
+    const claims = accessClaims(this.resolved.token);
+    const holder = claims?.sid ? `grant:${claims.sid}` : claims?.clientId ? `client:${claims.clientId}` : this.resolved.token;
+    const fingerprint = fingerprintFor(holder);
     const legacyFingerprint = fingerprintFor(this.resolved.token);
     const scope = supersede === undefined ? undefined : createHash("sha256")
-      .update(JSON.stringify([this.resolved.apiUrl, this.resolved.token, "supersede", supersede])).digest("hex");
+      .update(JSON.stringify([this.resolved.apiUrl, holder, "supersede", supersede])).digest("hex");
     const pending = await this.update((_config, entries) => {
       if (scope) {
         for (const [other, entry] of Object.entries(entries)) {
-          if (other !== fingerprint && entry.supersede === scope) delete entries[other];
+          if (other !== fingerprint && other !== legacyFingerprint && entry.supersede === scope) delete entries[other];
         }
       }
       // Recover creations saved by a released CLI before grant-bound keys.

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   readConfigFile,
+  sameCredential,
   withConfigLock,
   writeConfigAtomic,
   type ConfigFs,
@@ -206,26 +207,40 @@ export class OAuthSession {
       pending = { request_id: newOAuthRequestId(), from, started_at: this.runtime.now().toISOString(), ...(selected ? { projects: selected } : {}) };
       await this.write({ ...file, oauth: { ...grant, refresh_request: pending } });
     }
+    // A config can be replaced externally while the issuer is answering.
+    // Only the rotation that wrote this request ID may settle it.
+    const currentRotation = async () => {
+      const current = await this.read();
+      if (current?.oauth?.refresh_token !== grant.refresh_token || current.oauth.refresh_request?.request_id !== pending.request_id) {
+        throw configError("The stored sign-in changed during a refresh. Run the command again.");
+      }
+      return current;
+    };
     let tokens: TokenSet;
     try {
       tokens = await this.client.refresh(grant.refresh_token, { requestId: pending.request_id, ...(pending.projects ? { projects: pending.projects } : {}) });
     } catch (err) {
       if (isSessionEnded(err)) {
-        const current = (await this.read()) ?? file;
-        await this.write({ ...withoutSession(current), signed_out_at: this.runtime.now().toISOString() });
+        const current = await currentRotation();
+        const login = current.login;
+        await this.write({ ...withoutSession(current), ...(login && !login.extends_grant ? { login } : {}),
+          signed_out_at: this.runtime.now().toISOString() });
       }
       if (err instanceof CliError && !isSessionEnded(err) && err.problem.status >= 400 && err.problem.status < 500 && ![408, 429].includes(err.problem.status)) {
         // A definite refusal did not rotate: allow a corrected subset on the next request.
         const { refresh_request: _refused, ...kept } = grant;
-        await this.write({ ...file, oauth: kept });
+        const settled = { ...await currentRotation(), oauth: kept };
+        await this.write(settled);
+        // A removed membership must not prevent discovery of the remaining
+        // projects. Never retry with the server's default (all consents).
+        if (err.problem.code === "project_selection_inactive" && grant.identity && projects === undefined && pending.projects?.length) {
+          return this.refreshLocked(settled, kept, [], recoveredExpiredAccess);
+        }
       }
       // Network, timeout, 429 and 5xx keep every credential and the pending request_id.
       throw err;
     }
-    const current = (await this.read()) ?? file;
-    if (current.oauth?.refresh_token !== grant.refresh_token) {
-      throw configError("The stored sign-in changed during a refresh. Run the command again.");
-    }
+    const current = await currentRotation();
     const { refresh_request: _done, ...settled } = grant;
     const next = placeAccessToken(current, tokens.accessToken, tokens.scope);
     const updated: ScreenRigConfig = {
@@ -260,9 +275,12 @@ export class OAuthSession {
       const file = await this.read();
       if (!file?.oauth) throw configError("Sign in before selecting token projects.");
       if (file.oauth.refresh_request) {
-        const pendingProjects = file.oauth.refresh_request.projects;
         const token = await this.refreshLocked(file, file.oauth);
-        if (pendingProjects && JSON.stringify([...pendingProjects].sort()) === JSON.stringify([...projects].sort())) return token;
+        // An inactive selection can settle with directory access only.
+        // Check what was actually issued before reporting selection success.
+        const claims = accessClaims(token);
+        const issued = claims?.projects ? Object.keys(claims.projects) : claims?.prj ? [claims.prj] : [];
+        if (issued.length === projects.length && projects.every(id => issued.includes(id))) return token;
         const settled = (await this.read())!;
         return this.refreshLocked(settled, settled.oauth!, projects);
       }
@@ -281,7 +299,7 @@ export class OAuthSession {
     if (!grant) {
       if (file?.login) await this.locked(async () => {
         const current = await this.read();
-        if (current?.login) {
+        if (current?.login && current.login.id === file.login?.id) {
           const { login: _pending, ...rest } = current;
           await this.write(rest);
         }
@@ -291,8 +309,14 @@ export class OAuthSession {
     await this.client.revoke(grant.refresh_token);
     await this.locked(async () => {
       const current = await this.read();
-      if (!current) return;
-      await this.write({ ...withoutSession(current), signed_out_at: this.runtime.now().toISOString() });
+      const active = current?.oauth;
+      if (!active || active.issuer !== grant.issuer || active.client_id !== grant.client_id) return;
+      const token = file.token ?? file.identity_token;
+      // A concurrent refresh can replace both tokens without changing the grant.
+      if (active.refresh_token !== grant.refresh_token && !(accessClaims(token)?.sid &&
+          sameCredential(token, current.token ?? current.identity_token, "identity"))) return;
+      const replacement = current.login?.id !== file.login?.id ? current.login : undefined;
+      await this.write({ ...withoutSession(current), ...(replacement ? { login: replacement } : {}), signed_out_at: this.runtime.now().toISOString() });
     });
     return { revoked: true };
   }

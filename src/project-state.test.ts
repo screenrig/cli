@@ -90,3 +90,36 @@ test("provisioning, browser claims and ordinary writes stay in their captured pr
   assert.deepEqual(final.projects?.[A], stored.projects?.[A]);
   assert.equal(final.identity_token, stored.identity_token);
 });
+
+test("an ambiguous create reuses one remote write across renewal only for its grant and project", async t => {
+  const home = await testTemp("write-renewal-");
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const fs: ConfigFs = { mkdir, open, rename, rm, chmod, stat, homedir: () => home, settings: {} };
+  const configPath = path.join(home, "config.json");
+  const runtime = { ...processRuntime(), fs, settings: fs.settings, homedir: fs.homedir };
+  const remote = new Set<string>();
+  for (const command of ["playlist", "card"]) {
+    const request = { method: "POST" as const, path: "/api/" + command + "s", body: { name: "Welcome" } };
+    async function attempt(project: string, sid: string, jti: string) {
+      const token = "eyJhbGciOiJFZERTQSJ9." + Buffer.from(JSON.stringify({ sid, jti, exp: 2e9, projects: { [A]: [], [B]: [] } })).toString("base64url") + ".c2ln";
+      const stored = await readConfigFile(configPath, fs) ?? twoProjects();
+      await writeConfigAtomic(configPath, { ...stored, token }, fs);
+      const recovery = new WriteRecovery(target(project, token, configPath), runtime, command + " create");
+      return { recovery, pending: await recovery.prepare(request) };
+    }
+    const first = await attempt(A, "grant", "old");
+    remote.add(first.pending.key);
+    const other = await attempt(B, "grant", "new");
+    assert.notEqual(other.pending.key, first.pending.key);
+    await other.recovery.finish();
+    const different = await attempt(A, "another", "new");
+    assert.notEqual(different.pending.key, first.pending.key);
+    await different.recovery.finish();
+    const retry = await attempt(A, "grant", "new");
+    remote.add(retry.pending.key);
+    assert.equal(retry.pending.key, first.pending.key);
+    await retry.recovery.finish();
+    assert.equal((await readConfigFile(configPath, fs))?.projects?.[A]?.pending_writes, undefined);
+  }
+  assert.equal(remote.size, 2);
+});

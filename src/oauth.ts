@@ -94,6 +94,11 @@ export function loopbackOrigin(url: URL): boolean {
 }
 
 function oauthProblem(error: string, status: number, description: string | undefined, retryAfter?: string): CliError {
+  if (error === "invalid_scope" && description?.startsWith("project_selection_inactive:")) {
+    return new CliError(makeProblem("project_selection_inactive", "Project selection changed", status,
+      "A selected project is no longer available. Use screenrig project list to find remaining projects. If none remain, ask an administrator for access.",
+      { next: { command: "screenrig project token --projects <project-id>", reason: "Select a project already approved for this sign-in." } }), ExitCode.Auth);
+  }
   const row = OAUTH_PROBLEMS[error];
   const rawDetail = description ? `${description} (${error})` : `The authorization server answered ${error}.`;
   const detail = redactTextForSurface(rawDetail, "oauth_error");
@@ -279,7 +284,7 @@ export class OAuthClient {
       resource: `${this.issuer}/api`,
       refresh_token: refreshToken,
       request_id: options.requestId,
-      ...(options.projects ? { projects: options.projects.join(" ") } : {}),
+      ...(options.projects?.length ? { projects: options.projects.join(" ") } : options.projects ? { scope: SCOPE_IDENTITY } : {}),
     });
   }
 
