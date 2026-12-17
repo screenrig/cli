@@ -9,6 +9,15 @@ condition = "AND"
 paths = ['''^src/.*\.test\.ts$''']
 regexes = ['''^eyJhbGciOiJub25lIn0\.eyJ0ZXN0Ijp0cnVlfQ\.signature_[A-Za-z0-9_]*$''']
 
+# Historical renewal fixture. Only the public {"alg":"EdDSA"} header was flagged.
+[[allowlists]]
+description = "write retry fixture header"
+condition = "AND"
+targetRules = ["generic-api-key"]
+commits = ["5be1f66584e66d4fd8b711e544982de2dc53d1d5"]
+paths = ['''^src/project-state\.test\.ts$''']
+regexes = ['''^eyJhbGciOiJFZERTQSJ9\.?$''']
+
 # The campaign retry test uses a fixed client request identifier, not an API credential.
 [[allowlists]]
 description = "campaign retry idempotency fixture"

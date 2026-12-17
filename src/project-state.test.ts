@@ -101,7 +101,10 @@ test("an ambiguous create reuses one remote write across renewal only for its gr
   for (const command of ["playlist", "card"]) {
     const request = { method: "POST" as const, path: "/api/" + command + "s", body: { name: "Welcome" } };
     async function attempt(project: string, sid: string, jti: string) {
-      const token = "eyJhbGciOiJFZERTQSJ9." + Buffer.from(JSON.stringify({ sid, jti, exp: 2e9, projects: { [A]: [], [B]: [] } })).toString("base64url") + ".c2ln";
+      const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+      const header = encode({ alg: "EdDSA" });
+      const payload = encode({ sid, jti, exp: 2e9, projects: { [A]: [], [B]: [] } });
+      const token = `${header}.${payload}.c2ln`;
       const stored = await readConfigFile(configPath, fs) ?? twoProjects();
       await writeConfigAtomic(configPath, { ...stored, token }, fs);
       const recovery = new WriteRecovery(target(project, token, configPath), runtime, command + " create");
