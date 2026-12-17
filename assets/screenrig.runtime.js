@@ -1609,17 +1609,6 @@
   };
 
   // src/capture.ts
-  /*! Bundled modern-screenshot 4.7.0
-  The MIT License (MIT)
-  
-  Copyright (c) 2021-present wxm
-  
-  Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-  
-  The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-  
-  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-  */
   var CAPTURE_MAX_BYTES = 2097152;
   var CAPTURE_TIMEOUT_MS = 5e3;
   var MAX_PIXELS = 8388608;
@@ -4284,12 +4273,14 @@
   var STAGE_PLAYER_ORIGIN = "https://play.stage.screenrig.ai";
   var DASHBOARD_ORIGIN = "https://screenrig.ai";
   var STAGE_DASHBOARD_ORIGIN = "https://stage.screenrig.ai";
+  var previewParents = void 0;
   var LOCAL_RELEASE_HOSTNAME = /^r-[a-f0-9]{40}\.apps\.screenrig\.localhost$/;
   var LOCAL_PORTS = [
     { port: "8088", playerOrigin: LOCAL_PLAYER_ORIGIN },
     { port: "18880", playerOrigin: LOCAL_EDGE_PLAYER_ORIGIN },
     { port: "18890", playerOrigin: DEV_PLAYER_ORIGIN }
   ];
+  var PRODUCTION_RELEASE_HOSTNAME = /^r-[a-f0-9]{40}\.apps\.screenrig\.ai$/;
   var STAGE_RELEASE_HOSTNAME = /^r-[a-f0-9]{40}\.apps\.stage\.screenrig\.ai$/;
   var NATIVE_PACKAGE_HOSTNAME = /^p-[a-f0-9]{32}\.[a-f0-9]{32}\.offline\.screenrig\.invalid$/;
   function localReleaseParentOrigin(location) {
@@ -4303,8 +4294,8 @@
     }
     return void 0;
   }
-  function isStageReleaseDocument(location) {
-    return location.protocol === "https:" && location.port === "" && STAGE_RELEASE_HOSTNAME.test(location.hostname) && location.origin === `https://${location.hostname}`;
+  function isReleaseDocument(location, hostname) {
+    return location.protocol === "https:" && location.port === "" && hostname.test(location.hostname) && location.origin === `https://${location.hostname}`;
   }
   function isNativePackageDocument(location) {
     return location.protocol === "https:" && location.port === "" && NATIVE_PACKAGE_HOSTNAME.test(location.hostname) && location.origin === `https://${location.hostname}`;
@@ -4317,7 +4308,7 @@
     if (localParent !== void 0) {
       return [localParent];
     }
-    if (isStageReleaseDocument(location)) {
+    if (isReleaseDocument(location, STAGE_RELEASE_HOSTNAME)) {
       return [STAGE_PLAYER_ORIGIN];
     }
     if (isNativePackageDocument(location)) {
@@ -4333,7 +4324,7 @@
     if (localParent !== void 0) {
       return localParent === DEV_PLAYER_ORIGIN ? void 0 : localParent.replace("://play.", "://");
     }
-    if (isStageReleaseDocument(location)) {
+    if (isReleaseDocument(location, STAGE_RELEASE_HOSTNAME)) {
       return STAGE_DASHBOARD_ORIGIN;
     }
     if (isNativePackageDocument(location) || location.protocol !== "https:") {
@@ -4343,9 +4334,15 @@
   }
   function resolveTrustedParentPolicy(location) {
     const namedQtPackage = (location == null ? void 0 : location.protocol) === "screenrig-app:" && /^[a-f0-9]{32}\.[a-f0-9]{32}$/.test(location.hostname) && location.port === "" && location.origin === `screenrig-app://${location.hostname}`;
+    const origins = [...resolveTrustedPlayerOrigins(location)];
     const dashboard = resolveDashboardParentOrigin(location);
+    if (dashboard !== void 0) origins.push(dashboard);
+    if (previewParents && location) {
+      if (isReleaseDocument(location, STAGE_RELEASE_HOSTNAME)) origins.push(previewParents.stage);
+      if (isReleaseDocument(location, PRODUCTION_RELEASE_HOSTNAME)) origins.push(previewParents.production);
+    }
     return {
-      origins: [...resolveTrustedPlayerOrigins(location), ...dashboard === void 0 ? [] : [dashboard]],
+      origins,
       allowOpaqueNativeParent: (location == null ? void 0 : location.protocol) === "screenrig-app:" && location.origin === "null",
       ...namedQtPackage ? { nativeParentOrigin: "qrc:" } : {}
     };
@@ -4377,3 +4374,14 @@
     attachLivenessReceiver(candidate, active);
   }
 })();
+/*! Bundled modern-screenshot 4.7.0
+The MIT License (MIT)
+
+Copyright (c) 2021-present wxm
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+*/

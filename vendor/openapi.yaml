@@ -183,7 +183,14 @@ paths:
     get:
       x-screenrig-access: read
       operationId: listAgentProjects
-      description: Lists every active membership of the identity, with organization and owner context, including memberships omitted from this token or its grant's consent. Each entry marks in_token; discovery adds no authority and has no 64-project cap.
+      description: Lists every active membership of the identity, with organization and owner context, including memberships omitted from this token or its grant's consent. Each entry marks in_token; discovery adds no authority and has no 64-project cap. With a dashboard cookie the response is DashboardProjectList. A dashboard blocked by the current project's address policy can request session_context=true for the CSRF token needed to switch projects or sign out.
+      parameters:
+        - name: session_context
+          in: query
+          required: false
+          description: For a dashboard blocked by address policy, return the session context and projects outside the current organization. Required passkey enrollment or email verification leaves this list empty so the person can still sign out. Ignored for bearer requests.
+          schema:
+            type: boolean
       security:
         - agentIdentityBearer: []
         - dashboardSession: []
@@ -774,7 +781,7 @@ paths:
         description: Backend-owned project dashboard origin
     post:
       operationId: verifyDashboardInvitationEmail
-      description: Starts a browser-bound link signup and revokes earlier signups for this invitation. The verification challenge is bound to this signup. Development auth verifies the signup immediately without mail.
+      description: Starts a browser-bound link signup. A resend for the same invitation, name and email in this browser preserves its verification. Other browsers verify independently. Only one acceptance can consume the invitation.
       security: []
       requestBody:
         required: true
@@ -784,7 +791,7 @@ paths:
               $ref: '#/components/schemas/InvitationEmailVerificationRequest'
       responses:
         '202':
-          description: Starts a browser-bound link signup and revokes earlier signups for this invitation.
+          description: Starts or resumes the browser-bound signup. Keep its signup_id in this tab until acceptance.
           content:
             application/json:
               schema:
@@ -793,7 +800,7 @@ paths:
             Set-Cookie:
               schema:
                 type: string
-              description: Sets __Host-screenrig-signup; HttpOnly, Secure, SameSite=Strict, Path=/, 30-minute TTL.
+              description: A new signup sets __Host-screenrig-signup (HttpOnly, Secure, SameSite=Strict, Path=/) for 30 minutes.
             RateLimit-Policy:
               $ref: '#/components/headers/RateLimitPolicy'
             RateLimit:
@@ -931,7 +938,7 @@ paths:
         description: Backend-owned project dashboard origin
     post:
       operationId: createDashboardSignup
-      description: Creates a self-serve account and signs this browser in. One transaction creates the person with an unverified email address and a verification deadline 14 days out, registers the passkey from POST /api/signups/passkey-options or stores a policy-valid fallback password, creates the person's organization and project as agent enrollment creates them, makes the person the project owner, stores the marketing email choice, and queues the verification mail (purpose account_email). The website visitor that opened the page is linked to the account and the signup is counted as signed_up. The response sets the dashboard session cookie. The refusals are those of POST /api/signups/passkey-options; a used, expired or mismatched ceremony returns 400 invalid_request. Password sign-in requires email verification; the verification link requires this person's signup session. Limited per client address and per email address.
+      description: Creates a self-serve account and signs this browser in. One transaction creates the person with an unverified email address and a verification deadline 14 days out, registers the passkey from POST /api/signups/passkey-options or stores a policy-valid fallback password, creates the person's organization and project as agent enrollment creates them, makes the person the project owner, stores the marketing email choice, and queues the verification mail (purpose account_email). The website visitor that opened the page is linked to the account and the signup is counted as signed_up. The response sets the dashboard session cookie. The refusals are those of POST /api/signups/passkey-options; a used, expired or mismatched ceremony returns 400 invalid_request. Password sign-in requires email verification; the verification link requires this person's signup session. Address and credential checks precede the shared hourly creation limit. Submission and email limits also apply to refused attempts.
       security: []
       requestBody:
         required: true
@@ -3430,12 +3437,13 @@ paths:
       x-screenrig-access: write
       operationId: moveScreens
       description: >-
-        Moves screens (screen_ids) and folders (folder_ids) into one folder (folder_id), or to the project root when folder_id is null, in one all-or-nothing request of at most 1000 ids. Every id must exist (not_found). A folder cannot move into itself or a folder inside it, and the move must keep every folder within 10 levels (invalid_request). Items already in the destination are left as they are; each moved screen and folder advances its revision. Moved screens re-resolve their playlist within about 15 seconds: levels names the campaigns whose folder audience they enter or leave and the folder or project default playlists they gain or lose. Emits screen.moved, whose details carry the counts (screens, folders) and where each moved item was: moves [{screen_id, from}] (from is the folder id, empty for the root) and folder_moves [{folder_id, from_parent}], at most 1000 each, so a history can move them back with this route. A caller limited to screens (docs/screen-scope.md) moves screens and folders inside its scope into a folder of its scope; any id or destination outside it, and the project root, refuse the whole move (outside_screen_scope), also when a screen leaves the scope between the check and the write. A move into or out of a protected folder is a protected_change review (202 pending_review) decided by a second approver.
+        Moves screens (screen_ids) and folders (folder_ids) into one folder (folder_id), or to the project root when folder_id is null, in one all-or-nothing request of at most 1000 ids. For one screen with no folders, If-Match guards the screen revision at submission and when a protected move is approved. Every id must exist (not_found). A folder cannot move into itself or a folder inside it, and the move must keep every folder within 10 levels (invalid_request). Items already in the destination are left as they are; each moved screen and folder advances its revision. Moved screens re-resolve their playlist within about 15 seconds: levels names the campaigns whose folder audience they enter or leave and the folder or project default playlists they gain or lose. Emits screen.moved, whose details carry the counts (screens, folders) and where each moved item was: moves [{screen_id, from}] (from is the folder id, empty for the root) and folder_moves [{folder_id, from_parent}], at most 1000 each, so a history can move them back with this route. A caller limited to screens (docs/screen-scope.md) moves screens and folders inside its scope into a folder of its scope; any id or destination outside it, and the project root, refuse the whole move (outside_screen_scope), also when a screen leaves the scope between the check and the write. A move into or out of a protected folder is a protected_change review (202 pending_review) decided by a second approver.
       security:
         - projectBearer: []
         - dashboardSession: []
       parameters:
         - $ref: '#/components/parameters/OptionalIdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
       requestBody:
         required: true
         content:
@@ -3922,7 +3930,7 @@ paths:
       x-screenrig-access: review
       operationId: updateScreen
       description: >-
-        Updates the screen's name, playlist_id, timezone, wall, tags, fields, location, log_level, toast_level, display or kiosk. Setting a nonempty tag list requires Premium (tags). A tag change answers levels: the campaigns the screen enters or leaves, with each campaign's reach before and after. wall sets the screen's wall (an object of one to twelve outputs; arrangement defaults to row) or clears it (null). Setting one needs a Player that declared the display.wall host capability for two or more outputs, or display.rotate for one (a single screen turned by rotation), else 409 wall_unsupported. Changing it remints the manifest revision and appends screen.updated with details.wall (the wall object, or null once cleared); a Player that sets its own wall (PUT /screen/wall) adds details.source player. fields merges into the screen's own values (a string sets a field, null removes it, a null fields clears every field) and location sets where the screen is (null clears it). Changing either remints the manifest revision of a screen that shows a playlist, so its card placements expand their {screen.…} tokens again, and appends screen.updated with details.fields (the complete new object, {} once cleared) or details.location (the new object, or null once cleared). A name or value the grammar refuses, or a thirty-third field, is invalid_request naming it. log_level (debug, info, warn, error) and toast_level (info, alert, error) set the lowest level the Player generates or shows, and null clears each; any other value is invalid_request. Changing either remints the manifest revision, which carries them as the root member verbosity. display sets or clears the display's settings: display.idle {after_s, wake} darkens the glass after after_s seconds (30 to 86400) without a touch or key or, when wake lists presence, anybody in front of the screen, and a wake event (touch, presence, or both, each once) lights it at once; display.brightness {mode} is auto (the device's light sensor sets the brightness) or fixed (the default, the operator's brightness); display.output {mode} is auto (the display's own preferred mode; a Raspberry Pi 4 or 5 runs at most 1920x1080 at 60 Hz there) or a video mode such as 3840x2160x60p (WIDTHxHEIGHTxFPS with an optional p or i), which the Player sets on its output; display.cec {take_input} true has the Player assert HDMI-CEC active source at start and whenever display power turns on, so the TV switches to its input. A member you send replaces it, null clears it, a member you leave out stays, and a null display clears all four. A display.output other than auto needs a Player that declared the display_output.mode host capability, else 409 display_output_unsupported, and when the Player has reported the modes it can set (observation.display_output.modes) a mode outside that list is invalid_request naming display.output.mode; display.cec with take_input true needs display_power.cec_active_source, else 409 display_cec_unsupported. Clearing either always works. kiosk {lock} true pins the Player to the screen (Android screen pinning) and false or null releases it. The display schedule and override keep their own routes; a display member naming schedule or override is invalid_request. A value out of range or of the wrong type is invalid_request naming the path (display.idle.after_s). Changing any of them remints the manifest revision of a screen that shows a playlist and changes the manifest ETag of every screen; the manifest carries display.idle, display.brightness, display.output and display.cec in the root display member and the lock as the root member kiosk, and screen.manifest_changed is appended; the screen reads them back as Screen.display.idle, Screen.display.brightness, Screen.display.output, Screen.display.cec and Screen.kiosk. The backend stores idle, brightness and the lock whatever the Player: a Player applies a setting only when its host capabilities declare display_power.idle, brightness.auto, kiosk_lock, display_output.mode or display_power.cec_active_source, and older Players ignore them. Assigning a playlist whose format does not match the screen's wall is 409 playlist_format_mismatch. Under Propose access a patch of playlist_id alone becomes a review (202 pending_review); any other field, wall, fields, location, display and kiosk included, is insufficient_access. A playlist with no approved version is playlist_not_approved. When the playlist the screen then shows has an iframe src or application params that read a screen token the screen lacks, the answer carries a screen_fact_missing warning (warnings, PlaylistWarning) and the screen's manifest leaves that primitive out. A display.output mode larger than 1920x1080 set on a Raspberry Pi 4 or 5 answers a display_output_above_1080p warning. Assigning a playlist with an iframe or application to a screen that has a web_content_fit (its device has little room for web content) answers a web_content_heavy_for_device warning; the assignment stands. On a protected screen playlist_id is a review decided by a second approver (202 pending_review) at every access level and is sent alone (invalid_request with name); tags, fields, location, timezone, wall and display are protected_target (409), also beside playlist_id. Rename stays live. Clearing playlist_id (null) on an archived screen is 409 screen_archived.
+        Updates the screen's name, playlist_id, timezone, wall, tags, fields, location, log_level, toast_level, display or kiosk. Setting a nonempty tag list requires Premium (tags). A tag change answers levels: the campaigns the screen enters or leaves, with each campaign's reach before and after. wall sets the screen's wall (an object of one to twelve outputs; arrangement defaults to row) or clears it (null). Setting one needs a Player that declared the display.wall host capability for two or more outputs, or display.rotate for one (a single screen turned by rotation), else 409 wall_unsupported. Changing it remints the manifest revision and appends screen.updated with details.wall (the wall object, or null once cleared); a Player that sets its own wall (PUT /screen/wall) adds details.source player. fields merges into the screen's own values (a string sets a field, null removes it, a null fields clears every field) and location sets where the screen is (null clears it). Changing either remints the manifest revision of a screen that shows a playlist, so its card placements expand their {screen.…} tokens again, and appends screen.updated with details.fields (the complete new object, {} once cleared) or details.location (the new object, or null once cleared). A name or value the grammar refuses, or a thirty-third field, is invalid_request naming it. log_level (debug, info, warn, error) and toast_level (info, alert, error) set the lowest level the Player generates or shows, and null clears each; any other value is invalid_request. Changing either remints the manifest revision, which carries them as the root member verbosity. display sets or clears the display's settings: display.idle {after_s, wake} darkens the glass after after_s seconds (30 to 86400) without a touch or key or, when wake lists presence, anybody in front of the screen, and a wake event (touch, presence, or both, each once) lights it at once; display.brightness {mode} is auto (the device's light sensor sets the brightness) or fixed (the default, the operator's brightness); display.output {mode} is auto (the display's own preferred mode; a Raspberry Pi 4 or 5 runs at most 1920x1080 at 60 Hz there) or a video mode such as 3840x2160x60p (WIDTHxHEIGHTxFPS with an optional p or i), which the Player sets on its output; display.cec.take_input true has the Player assert HDMI-CEC active source at start and whenever display power turns on, so the TV switches to its input. display.cec.keep_awake wakes a TV that enters standby during on hours. Each CEC switch changes independently. Null clears both. A null display clears all four. A display.output other than auto needs a Player that declared the display_output.mode host capability, else 409 display_output_unsupported, and when the Player has reported the modes it can set (observation.display_output.modes) a mode outside that list is invalid_request naming display.output.mode; display.cec with take_input true needs display_power.cec_active_source and keep_awake true needs display_power.cec_keep_awake, else 409 display_cec_unsupported. Clearing either always works. kiosk {lock} true pins the Player to the screen (Android screen pinning) and false or null releases it. The display schedule and override keep their own routes; a display member naming schedule or override is invalid_request. A value out of range or of the wrong type is invalid_request naming the path (display.idle.after_s). Changing any of them remints the manifest revision of a screen that shows a playlist and changes the manifest ETag of every screen; the manifest carries display.idle, display.brightness, display.output and display.cec in the root display member and the lock as the root member kiosk, and screen.manifest_changed is appended; the screen reads them back as Screen.display.idle, Screen.display.brightness, Screen.display.output, Screen.display.cec and Screen.kiosk. The backend stores idle, brightness and the lock whatever the Player: a Player applies a setting only when its host capabilities declare display_power.idle, brightness.auto, kiosk_lock, display_output.mode, display_power.cec_active_source or display_power.cec_keep_awake, and older Players ignore them. Assigning a playlist whose format does not match the screen's wall is 409 playlist_format_mismatch. Under Propose access a patch of playlist_id alone becomes a review (202 pending_review); any other field, wall, fields, location, display and kiosk included, is insufficient_access. A playlist with no approved version is playlist_not_approved. When the playlist the screen then shows has an iframe src or application params that read a screen token the screen lacks, the answer carries a screen_fact_missing warning (warnings, PlaylistWarning) and the screen's manifest leaves that primitive out. A display.output mode larger than 1920x1080 set on a Raspberry Pi 4 or 5 answers a display_output_above_1080p warning. Assigning a playlist with an iframe or application to a screen that has a web_content_fit (its device has little room for web content) answers a web_content_heavy_for_device warning; the assignment stands. On a protected screen playlist_id is a review decided by a second approver (202 pending_review) at every access level and is sent alone (invalid_request with name); tags, fields, location, timezone, wall and display are protected_target (409), also beside playlist_id. Rename stays live. Clearing playlist_id (null) on an archived screen is 409 screen_archived.
       security:
         - projectBearer: []
       parameters:
@@ -3953,7 +3961,7 @@ paths:
         '403':
           $ref: '#/components/responses/ScreenScopePlays'
         '409':
-          description: "protected_target when a tags, fields, location, timezone, wall or display change reaches a screen in a protected screen folder; wall_unsupported, display_output_unsupported or display_cec_unsupported when the screen's Player did not declare display.wall, display_output.mode or display_power.cec_active_source; playlist_format_mismatch and the other conflicts of an assignment."
+          description: "protected_target when a tags, fields, location, timezone, wall or display change reaches a screen in a protected screen folder; wall_unsupported, display_output_unsupported or display_cec_unsupported when the screen's Player did not declare display.wall, display_output.mode, display_power.cec_active_source or display_power.cec_keep_awake; playlist_format_mismatch and the other conflicts of an assignment."
           content:
             application/problem+json:
               schema:
@@ -4288,7 +4296,7 @@ paths:
     patch:
       operationId: patchScreenDeviceSettings
       description: >-
-        A signed-in person sets or clears a screen's display settings and its kiosk lock with updateScreen's display and kiosk members: display.idle {after_s 30 to 86400, wake touch, presence or both}, display.brightness {mode auto or fixed}, display.output {mode auto or a video mode such as 3840x2160x60p}, display.cec {take_input} and kiosk.lock. A member you send replaces it, null clears it, and a member left out stays as it is; a null display clears all four. display.output other than auto and display.cec with take_input true need a Player that declared display_output.mode or display_power.cec_active_source, else 409 display_output_unsupported or display_cec_unsupported. A value out of range or of the wrong type is invalid_request naming the path (display.idle.after_s). The screen revision moves by one, a screen that shows a playlist gets a new manifest revision, and the Player reads the settings from the manifest members display (idle, brightness, output, cec) and kiosk. The body names at least one of display and kiosk and no other member. If-Match carries the screen revision and is required (invalid_request when absent, revision_conflict when stale). On a protected screen a display change is protected_target (409). The dashboard session only; agents use PATCH /api/screens/{id} (updateScreen).
+        A signed-in person sets or clears a screen's display settings and its kiosk lock with updateScreen's display and kiosk members: display.idle {after_s 30 to 86400, wake touch, presence or both}, display.brightness {mode auto or fixed}, display.output {mode auto or a video mode such as 3840x2160x60p}, display.cec {take_input, keep_awake} and kiosk.lock. CEC switches change independently. Null clears both. A member left out stays as it is; a null display clears all four. display.output other than auto and display.cec with either switch enabled need the corresponding Player capability display_output.mode, display_power.cec_active_source or display_power.cec_keep_awake, else 409 display_output_unsupported or display_cec_unsupported. A value out of range or of the wrong type is invalid_request naming the path (display.idle.after_s). The screen revision moves by one, a screen that shows a playlist gets a new manifest revision, and the Player reads the settings from the manifest members display (idle, brightness, output, cec) and kiosk. The body names at least one of display and kiosk and no other member. If-Match carries the screen revision and is required (invalid_request when absent, revision_conflict when stale). On a protected screen a display change is protected_target (409). The dashboard session only; agents use PATCH /api/screens/{id} (updateScreen).
       security:
         - dashboardSession: []
       parameters:
@@ -5788,6 +5796,79 @@ paths:
       responses:
         '202':
           description: Accepted. state is sent when the command went to the online screen's Player, queued when it waits for the screen to come online. The command is actionable until expires_at. The ETag is the unchanged screen revision.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - no-store
+            ETag:
+              schema:
+                type: string
+            RateLimit-Policy:
+              $ref: '#/components/headers/RateLimitPolicy'
+            RateLimit:
+              $ref: '#/components/headers/RateLimit'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScreenMaintenanceAccepted'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '412':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/RateLimitedProblem'
+        '403':
+          $ref: '#/components/responses/OutsideScreenScope'
+        default:
+          $ref: '#/components/responses/Problem'
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned project dashboard origin
+  /api/screens/{id}/cec:
+    parameters:
+      - $ref: '#/components/parameters/ProjectTarget'
+    post:
+      x-screenrig-access: write
+      operationId: controlScreenCEC
+      x-rate-limit-policies:
+        - name: display-org
+          quota: 600
+          windowSeconds: 60
+        - name: display-screen
+          quota: 10
+          windowSeconds: 60
+        - name: display-ip
+          quota: 60
+          windowSeconds: 60
+      x-rate-limit-admitted-response-headers:
+        - RateLimit-Policy
+        - RateLimit
+      description: >-
+        Send one TV remote action over HDMI-CEC. Requires an active, online screen declaring cec.control. An offline screen answers resource_conflict, a missing capability command_unsupported, and a protected screen protected_target. The Player receives player.cec with an expiry of 60 seconds and reports its result in Screen.commands. A sent action does not confirm that the TV obeyed it. Input numbering depends on the TV. This uses the display budget and leaves Player audio and display settings unchanged.
+      security:
+        - projectBearer: []
+        - dashboardSession: []
+      parameters:
+        - $ref: '#/components/parameters/ResourceID'
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/OptionalIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScreenCECControl'
+      responses:
+        '202':
+          description: Sent to the online Player. The ETag is the unchanged screen revision.
           headers:
             Cache-Control:
               schema:
@@ -21945,6 +22026,61 @@ paths:
           $ref: '#/components/responses/OutsideScreenScope'
         default:
           $ref: '#/components/responses/Problem'
+  /api/setup-suggestions:
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned project dashboard origin
+    post:
+      operationId: suggestSetupPlaylists
+      description: >-
+        Returns optional playlist starting points or a destination for recently uploaded files. Requires a same-origin dashboard session with Intelligent Setup, unrestricted project access and approval rights. A playlist request sends only eligible titles to the configured decision service. An upload request checks local media references. No draft, assignment or publication changes. An empty list means there is no recommendation.
+      security:
+        - dashboardSession: []
+      parameters:
+        - {name: X-ScreenRig-CSRF, in: header, required: true, schema: {type: string}}
+        - {name: Sec-Fetch-Site, in: header, required: true, schema: {type: string, enum: [same-origin]}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [project_id, kind, name, shape]
+                  properties:
+                    project_id: {type: string, minLength: 1, description: Must match the open session project.}
+                    kind: {type: string, enum: [playlist]}
+                    name: {type: string, minLength: 1, maxLength: 120}
+                    shape: {type: string, enum: [landscape, portrait]}
+                - type: object
+                  additionalProperties: false
+                  required: [project_id, kind, media_ids]
+                  properties:
+                    project_id: {type: string, minLength: 1, description: Must match the open session project.}
+                    kind: {type: string, enum: [upload]}
+                    media_ids: {type: array, minItems: 1, maxItems: 20, uniqueItems: true, items: {type: string, minLength: 1, maxLength: 128}}
+      responses:
+        '200':
+          description: At most two matching playlists, each identified by its current revision.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 2
+                    items:
+                      type: object
+                      required: [id, name, revision]
+                      properties:
+                        id: {type: string}
+                        name: {type: string}
+                        revision: {type: integer, format: int64, minimum: 1}
+        default:
+          $ref: '#/components/responses/Problem'
   /api/fleet-intelligence:
     servers:
       - url: https://screenrig.ai
@@ -30934,7 +31070,7 @@ components:
       type: apiKey
       in: cookie
       name: __Host-screenrig-dashboard
-      description: "Person session cookie. HttpOnly, Secure, SameSite=Strict, Path=/. The current project can be absent; project-scoped operations then return no_project. Rejected reads leave the shared cookie untouched. Explicit logout expires it. Sessions are bound to the sign-in country (Cloudflare's country, Tor, or unknown). A different country requires fresh sign-in (401 reauthentication_required) while the original session remains usable from its bound country. A state change carries X-ScreenRig-CSRF (the csrf_token of GET /api/session)."
+      description: "Person session cookie. HttpOnly, Secure, SameSite=Strict, Path=/. The current project can be absent; project-scoped operations then return no_project. Rejected reads leave the shared cookie untouched. Explicit logout expires it. Sessions are bound to the sign-in country (Cloudflare's country, Tor, or unknown). A different country requires fresh sign-in (401 reauthentication_required) while the original session remains usable from its bound country. A state change carries X-ScreenRig-CSRF (the csrf_token of GET /api/session). A dashboard request can send If-Session-ID to require the displayed session, except on GET /api/session. Project-scoped requests and GET /api/dashboard/boot can send If-Project-ID to require the displayed project. A mismatch returns 409 resource_conflict before the operation runs. Neither header grants access."
     releaseGrantCookie: {type: apiKey, in: cookie, name: __Host-screenrig-release, description: Exact-host release/screen/generation/grant cookie; never valid on runtime or project routes.}
     releaseLaunchTicket: {type: apiKey, in: query, name: ticket, description: Random single-use 30-second ticket consumed only on its exact release host.}
     operatorBearer: {type: http, scheme: bearer}
@@ -34000,6 +34136,12 @@ components:
       required:
         - items
       properties:
+        session_id:
+          type: string
+          description: The signed-in session's identifier, only when session_context=true.
+        csrf_token:
+          type: string
+          description: The signed-in session's CSRF token when required, only when session_context=true.
         items:
           type: array
           items:
@@ -35113,6 +35255,10 @@ components:
         - token
         - mode
       properties:
+        signup_id:
+          type: string
+          minLength: 1
+          description: For link signup, send the identifier from email verification. A different browser signup is refused.
         token:
           type: string
           pattern: ^(srin_)?[A-Za-z0-9_-]{43}$
@@ -35154,6 +35300,10 @@ components:
         - status
         - expires_at
       properties:
+        signup_id:
+          type: string
+          minLength: 1
+          description: Identifies this signup across tabs. Authorization still requires the browser cookie and mailbox verification.
         status:
           type: string
           enum:
@@ -35170,6 +35320,10 @@ components:
         - verified
         - expires_at
       properties:
+        signup_id:
+          type: string
+          minLength: 1
+          description: Identifies this signup across tabs. Authorization still requires the browser cookie and mailbox verification.
         email:
           type: string
           format: email
@@ -35229,6 +35383,10 @@ components:
         - token
         - mode
       properties:
+        signup_id:
+          type: string
+          minLength: 1
+          description: For link signup, send the identifier from email verification. A different browser signup is refused.
         token:
           type: string
           pattern: ^(srin_)?[A-Za-z0-9_-]{43}$
@@ -36434,7 +36592,7 @@ components:
       properties:
         id:
           type: string
-          enum: [video_walls, alert_routing, reports, media_sync, uploaders, api_keys, campaigns, weighted_rotation, takeover, play_totals, health_history, fleet_intelligence, ad_network, review_decisions, activity, connectors, screen_scope, data_conditions, cap_alerts, log_exports, direct_campaigns, library, playlist_templates, sso, audit_log, schedule_calendar, playlist_revisions, screen_map, tags, approvals, scim, bi_dashboards, alert_paging, live_view, schedule_import, keyed_data, agent_controls, security_controls, data_export, player_releases, protected_folders, change_control, momentus, large_walls]
+          enum: [video_walls, alert_routing, reports, media_sync, uploaders, api_keys, campaigns, weighted_rotation, takeover, play_totals, health_history, intelligent_setup, fleet_intelligence, ad_network, review_decisions, activity, connectors, screen_scope, data_conditions, cap_alerts, log_exports, direct_campaigns, library, playlist_templates, sso, audit_log, schedule_calendar, playlist_revisions, screen_map, tags, approvals, scim, bi_dashboards, alert_paging, live_view, schedule_import, keyed_data, agent_controls, security_controls, data_export, player_releases, protected_folders, change_control, momentus, large_walls]
         enabled: {type: boolean, description: "Whether the project has the feature now."}
         required_plan: {type: string, enum: [plus, premium, enterprise], description: "The lowest generally sold plan that includes the feature, whether or not the project has it. Education, a plan staff assign to verified K-12 schools, is never named."}
         pack: {type: string, enum: [enterprise_governance, enterprise_venue], description: "Present on the four features sold in an Enterprise pack (change_control and protected_folders in enterprise_governance; large_walls and momentus in enterprise_venue): the pack the feature needs beside required_plan, so an Enterprise organization without the pack does not have it. Absent on every other feature."}
@@ -37945,7 +38103,7 @@ components:
         arrangement: {type: string, enum: [row, column, grid], default: row}
         columns: {type: integer, minimum: 2, maximum: 6, description: "Outputs per row of a grid. Required for arrangement grid and not allowed otherwise; the outputs divide into at least 2 rows. Echoed for a grid only."}
         rotation: {type: integer, enum: [0, 90, 180, 270], default: 0, description: "Clockwise degrees applied to every output; 90 and 270 mean portrait panels."}
-    ScreenPatch: {type: object, additionalProperties: false, minProperties: 1, properties: {name: {type: string, minLength: 1, maxLength: 120}, playlist_id: {anyOf: [{type: string, minLength: 1}, {type: "null"}], description: "The screen default: a playlist id assigns it; null clears it; omission preserves it. Clearing removes only the screen's own assignment: the screen then plays the default it inherits, its nearest folder's default, else the project's default_playlist_id, and shows its idle display only when neither is set. Takeovers, campaigns and schedules keep their precedence over the default, own or inherited."}, timezone: {anyOf: [{type: string, minLength: 1, maxLength: 64}, {type: "null"}], description: "The screen's time zone override, an IANA identifier such as America/Los_Angeles; null clears it, so the screen follows its device's zone again. Every screen has an effective_timezone: this override, else the zone the Player reports from its operating system, else UTC. Every civil rule of the screen (page visibility and ad slots, playlist schedules, campaigns, display and reboot schedules, the manifest timezone and {screen.timezone}) is read in it. A change that moves the effective zone remints the manifest revision."}, wall: {anyOf: [{$ref: "#/components/schemas/ScreenWallWrite"}, {type: "null"}], description: "The screen's video wall; null clears it. Setting one needs a Player that declared the display.wall host capability, else 409 wall_unsupported. Changing it remints the manifest revision."}, tags: {$ref: "#/components/schemas/ScreenTags"}, fields: {anyOf: [{type: object, propertyNames: {pattern: "^[a-z0-9_]{1,32}$"}, additionalProperties: {anyOf: [{type: string, minLength: 1, maxLength: 200}, {type: "null"}]}}, {type: "null"}], description: "Merges into the screen's own values, such as a store number or a region: a string sets a field, null removes it, and a null fields clears every field. Names are 1 to 32 lower case letters, digits or underscores; values 1 to 200 characters after trimming; a screen carries at most 32 fields. Changing the fields remints the manifest revision of a screen that shows a playlist. Card placements read them through {screen.field.NAME} tokens."}, location: {anyOf: [{$ref: "#/components/schemas/ScreenLocation"}, {type: "null"}], description: "Where the screen is; null clears it. Changing it remints the manifest revision of a screen that shows a playlist. Card placements read it through the {screen.location} token."}, log_level: {anyOf: [{type: string, enum: [debug, info, warn, error]}, {type: "null"}], description: "The lowest log level the screen's Player generates: it writes no log line below it, and error lines are always generated; null clears it (debug, the default). Changing it remints the manifest revision, which carries it as verbosity.logLevel."}, toast_level: {anyOf: [{type: string, enum: [info, alert, error]}, {type: "null"}], description: "The lowest toast level the screen's Player shows: it shows no toast below it, and error toasts are always shown; null clears it (alert, the default; info shows every toast). Changing it remints the manifest revision, which carries it as verbosity.toastLevel."}, display: {anyOf: [{$ref: "#/components/schemas/ScreenDisplayPatch"}, {type: "null"}], description: "The display's settings (display.idle, display.brightness, display.output, display.cec). A member you send replaces it, null clears it, a member you leave out stays; a null display clears all four. display.output other than auto needs a Player that declared display_output.mode and display.cec with take_input true one that declared display_power.cec_active_source, else 409 display_output_unsupported or display_cec_unsupported. Changing any remints the manifest revision of a screen that shows a playlist, and the manifest carries them in the root display member. On a protected screen it is protected_target."}, kiosk: {anyOf: [{$ref: "#/components/schemas/ScreenKioskPatch"}, {type: "null"}], description: "The kiosk lock (kiosk.lock). lock true pins the Player to the screen; false or null releases it. Changing it remints the manifest revision of a screen that shows a playlist, and the manifest carries it as the root member kiosk."}}}
+    ScreenPatch: {type: object, additionalProperties: false, minProperties: 1, properties: {name: {type: string, minLength: 1, maxLength: 120}, playlist_id: {anyOf: [{type: string, minLength: 1}, {type: "null"}], description: "The screen default: a playlist id assigns it; null clears it; omission preserves it. Clearing removes only the screen's own assignment: the screen then plays the default it inherits, its nearest folder's default, else the project's default_playlist_id, and shows its idle display only when neither is set. Takeovers, campaigns and schedules keep their precedence over the default, own or inherited."}, timezone: {anyOf: [{type: string, minLength: 1, maxLength: 64}, {type: "null"}], description: "The screen's time zone override, an IANA identifier such as America/Los_Angeles; null clears it, so the screen follows its device's zone again. Every screen has an effective_timezone: this override, else the zone the Player reports from its operating system, else UTC. Every civil rule of the screen (page visibility and ad slots, playlist schedules, campaigns, display and reboot schedules, the manifest timezone and {screen.timezone}) is read in it. A change that moves the effective zone remints the manifest revision."}, wall: {anyOf: [{$ref: "#/components/schemas/ScreenWallWrite"}, {type: "null"}], description: "The screen's video wall; null clears it. Setting one needs a Player that declared the display.wall host capability, else 409 wall_unsupported. Changing it remints the manifest revision."}, tags: {$ref: "#/components/schemas/ScreenTags"}, fields: {anyOf: [{type: object, propertyNames: {pattern: "^[a-z0-9_]{1,32}$"}, additionalProperties: {anyOf: [{type: string, minLength: 1, maxLength: 200}, {type: "null"}]}}, {type: "null"}], description: "Merges into the screen's own values, such as a store number or a region: a string sets a field, null removes it, and a null fields clears every field. Names are 1 to 32 lower case letters, digits or underscores; values 1 to 200 characters after trimming; a screen carries at most 32 fields. Changing the fields remints the manifest revision of a screen that shows a playlist. Card placements read them through {screen.field.NAME} tokens."}, location: {anyOf: [{$ref: "#/components/schemas/ScreenLocation"}, {type: "null"}], description: "Where the screen is; null clears it. Changing it remints the manifest revision of a screen that shows a playlist. Card placements read it through the {screen.location} token."}, log_level: {anyOf: [{type: string, enum: [debug, info, warn, error]}, {type: "null"}], description: "The lowest log level the screen's Player generates: it writes no log line below it, and error lines are always generated; null clears it (debug, the default). Changing it remints the manifest revision, which carries it as verbosity.logLevel."}, toast_level: {anyOf: [{type: string, enum: [info, alert, error]}, {type: "null"}], description: "The lowest toast level the screen's Player shows: it shows no toast below it, and error toasts are always shown; null clears it (alert, the default; info shows every toast). Changing it remints the manifest revision, which carries it as verbosity.toastLevel."}, display: {anyOf: [{$ref: "#/components/schemas/ScreenDisplayPatch"}, {type: "null"}], description: "The display's settings (display.idle, display.brightness, display.output, display.cec). Each CEC switch changes independently, null clears both, omitted settings stay unchanged; a null display clears all four. display.output other than auto needs a Player that declared display_output.mode and the CEC switches take_input and keep_awake need display_power.cec_active_source and display_power.cec_keep_awake respectively when enabled, else 409 display_output_unsupported or display_cec_unsupported. Changing any remints the manifest revision of a screen that shows a playlist, and the manifest carries them in the root display member. On a protected screen it is protected_target."}, kiosk: {anyOf: [{$ref: "#/components/schemas/ScreenKioskPatch"}, {type: "null"}], description: "The kiosk lock (kiosk.lock). lock true pins the Player to the screen; false or null releases it. Changing it remints the manifest revision of a screen that shows a playlist, and the manifest carries it as the root member kiosk."}}}
     ScreenDisplayIdle:
       type: object
       additionalProperties: false
@@ -37976,9 +38134,17 @@ components:
       additionalProperties: false
       required: [take_input]
       description: >-
-        display.cec: take_input true has the Player assert HDMI-CEC active source (One Touch Play) at start and whenever display power turns on, so the TV switches to the Player's input; false leaves the input alone (the default). Applied by a Player that declares the host capability display_power.cec_active_source.
+        display.cec: take_input true has the Player assert HDMI-CEC active source (One Touch Play) at start and whenever display power turns on, so the TV switches to the Player's input; false leaves the input alone (the default). Auto input needs display_power.cec_active_source. Keep screen awake needs display_power.cec_keep_awake.
       properties:
         take_input: {type: boolean}
+        keep_awake: {type: boolean, description: "Recover unexpected TV standby during on hours. Defaults to false."}
+    ScreenDisplayCECPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        take_input: {type: boolean, description: "Claim the HDMI input on startup and power-on."}
+        keep_awake: {type: boolean, description: "Wake the TV from unexpected standby during on hours."}
     ScreenDisplayPatch:
       type: object
       additionalProperties: false
@@ -37987,7 +38153,7 @@ components:
         idle: {anyOf: [{$ref: "#/components/schemas/ScreenDisplayIdle"}, {type: "null"}], description: "Sets display.idle; null turns idle-dark off (the default)."}
         brightness: {anyOf: [{$ref: "#/components/schemas/ScreenDisplayBrightness"}, {type: "null"}], description: "Sets display.brightness; null clears it (fixed)."}
         output: {anyOf: [{$ref: "#/components/schemas/ScreenDisplayOutput"}, {type: "null"}], description: "Sets display.output; null clears it (the Player keeps its own mode)."}
-        cec: {anyOf: [{$ref: "#/components/schemas/ScreenDisplayCEC"}, {type: "null"}], description: "Sets display.cec; null clears it (the Player does not assert active source)."}
+        cec: {anyOf: [{$ref: "#/components/schemas/ScreenDisplayCECPatch"}, {type: "null"}], description: "Set either or both CEC switches. An omitted switch is preserved. Null clears both."}
     ScreenKioskPatch:
       type: object
       additionalProperties: false
@@ -38996,7 +39162,7 @@ components:
         host_version: {type: string, minLength: 1, maxLength: 40, description: "Shell or container product version, CalVer or vendor form."}
         timezone: {type: string, maxLength: 64, description: "Device IANA timezone hint. Used for effective card clock diagnostics when the screen has no explicit timezone."}
         device: {$ref: "#/components/schemas/HostDevice"}
-        capabilities: {type: array, maxItems: 32, uniqueItems: true, items: {type: string, pattern: "^[a-z0-9_]+(\\.[a-z0-9_]+)*$", maxLength: 40}, description: "Host capability tokens, optionally dotted into a family. Documented values: reboot (the Player reboots the device on player.reboot), play_page (the Player starts a page of its playlist on player.play_page, docs/player-compatibility.md §6.3.1), audio.extended (the Player plays soundtracks of up to 128 tracks, a cued soundtrack, and audio_end pages, docs/player-compatibility.md §6.6), advance.video_end (the Player ends a media_end page that holds images beside its one video when the video ends, docs/player-compatibility.md §6.5), display_power.serial, display_power.cec, display_power.ddc, display_power.backlight, display_power.scrim (display power methods the Player can use, docs/player-compatibility.md §6.5), display_power.idle (the Player darkens its glass after display.idle.after_s seconds without use and lights it on a wake event, docs/player-compatibility.md §6.5), brightness.auto (the device has a light sensor and the Player follows it when display.brightness.mode is auto, docs/player-compatibility.md §6.5), kiosk_lock (the Player can pin itself to the screen when kiosk.lock is on, docs/player-compatibility.md §6.5), display.wall (the Player can lay out two or more outputs as a video wall, docs/player-compatibility.md §6.8), display.rotate (the Player can lay out and rotate a single output, docs/player-compatibility.md §6.8), volume (the Player applies a remote volume from the manifest volume member and player.volume, docs/player-compatibility.md §6.5), display_output.mode (the Player sets display.output.mode on its video output and reports the modes it can set in the observation's display_output.modes, docs/player-compatibility.md §6.5), display_power.cec_active_source (the Player sends HDMI-CEC Image View On and Active Source at start and whenever display power turns on, when display.cec.take_input is true, docs/player-compatibility.md §6.5), page.containers (the Player draws a container primitive and keeps the page video's now-playing record, docs/player-compatibility.md §1.2 and §6.5), selector.meta (the Player reads name, tags and durationMs on each resolvedMedia item of an image or video primitive, docs/player-compatibility.md §6.5), kv.revision_reads (the Player reads a changed key at the frame's revision on kv.updated and screen.card_data_changed, docs/player-compatibility.md §7.1). Legacy cec_power_on reads as display_power.cec; reboot_daily and other values are stored as reported."}
+        capabilities: {type: array, maxItems: 32, uniqueItems: true, items: {type: string, pattern: "^[a-z0-9_]+(\\.[a-z0-9_]+)*$", maxLength: 40}, description: "Host capability tokens, optionally dotted into a family. Documented values: reboot (the Player reboots the device on player.reboot), play_page (the Player starts a page of its playlist on player.play_page, docs/player-compatibility.md §6.3.1), audio.extended (the Player plays soundtracks of up to 128 tracks, a cued soundtrack, and audio_end pages, docs/player-compatibility.md §6.6), advance.video_end (the Player ends a media_end page that holds images beside its one video when the video ends, docs/player-compatibility.md §6.5), display_power.serial, display_power.cec, display_power.ddc, display_power.backlight, display_power.scrim (display power methods the Player can use, docs/player-compatibility.md §6.5), display_power.idle (the Player darkens its glass after display.idle.after_s seconds without use and lights it on a wake event, docs/player-compatibility.md §6.5), brightness.auto (the device has a light sensor and the Player follows it when display.brightness.mode is auto, docs/player-compatibility.md §6.5), kiosk_lock (the Player can pin itself to the screen when kiosk.lock is on, docs/player-compatibility.md §6.5), display.wall (the Player can lay out two or more outputs as a video wall, docs/player-compatibility.md §6.8), display.rotate (the Player can lay out and rotate a single output, docs/player-compatibility.md §6.8), volume (the Player applies a remote volume from the manifest volume member and player.volume, docs/player-compatibility.md §6.5), display_output.mode (the Player sets display.output.mode on its video output and reports the modes it can set in the observation's display_output.modes, docs/player-compatibility.md §6.5), cec.control (one-shot TV remote keys over HDMI-CEC), display_power.cec_keep_awake (watch for TV standby and wake it during on hours), display_power.cec_active_source (the Player sends HDMI-CEC Image View On and Active Source at start and whenever display power turns on, when display.cec.take_input is true, docs/player-compatibility.md §6.5), page.containers (the Player draws a container primitive and keeps the page video's now-playing record, docs/player-compatibility.md §1.2 and §6.5), selector.meta (the Player reads name, tags and durationMs on each resolvedMedia item of an image or video primitive, docs/player-compatibility.md §6.5), kv.revision_reads (the Player reads a changed key at the frame's revision on kv.updated and screen.card_data_changed, docs/player-compatibility.md §7.1). Legacy cec_power_on reads as display_power.cec; reboot_daily and other values are stored as reported."}
     HostDevice:
       type: object
       additionalProperties: false
@@ -39841,6 +40007,13 @@ components:
             dns: {type: array, maxItems: 3, items: {type: string}, description: "manual: up to three unicast IPv4 DNS servers."}
         rollback_after_s: {type: integer, minimum: 60, maximum: 600, default: 180, description: "How long the device has to reach screenRIG on the new settings before it restores the old ones by itself."}
         expires_in_s: {type: integer, minimum: 60, maximum: 86400, default: 3600, description: "How long the command stays actionable, in seconds from the request."}
+    ScreenCECControl:
+      type: object
+      additionalProperties: false
+      required: [action]
+      properties:
+        action: {type: string, enum: [volume_up, volume_down, mute, unmute, input]}
+        input: {type: integer, minimum: 1, maximum: 15, description: "TV input number. Required only for the input action and refused for other actions."}
     ScreenNetworkChange:
       type: object
       additionalProperties: false
@@ -39878,8 +40051,8 @@ components:
       additionalProperties: false
       required: [command_id, command, expires_at, state]
       properties:
-        command_id: {type: string, pattern: "^cmd_[A-Za-z0-9_-]{8,64}$", description: "details.command_id of the player.clear_cache, player.restart_app, player.update or player.network event, and the id of the entry in Screen.commands. A Player acts on one command_id at most once and reports its result under it."}
-        command: {type: string, enum: [clear_cache, restart_app, update, network]}
+        command_id: {type: string, pattern: "^cmd_[A-Za-z0-9_-]{8,64}$", description: "details.command_id of the player.clear_cache, player.restart_app, player.update, player.cec or player.network event, and the id of the entry in Screen.commands. A Player acts on one command_id at most once and reports its result under it."}
+        command: {type: string, enum: [clear_cache, restart_app, update, network, cec]}
         expires_at: {type: string, format: date-time, description: Instant after which runtime scan does not deliver the command and a Player ignores it.}
         state: {type: string, enum: [queued, sent], description: "sent: the screen was online and the event went to its Player at once. queued: the screen was offline; the event is appended when it comes online before expires_at."}
     RuntimeCommandResultWrite:
@@ -39890,23 +40063,24 @@ components:
         The POST /screen/commands/{command_id}/result body. Unknown members are ignored (docs/player-compatibility.md §1.1).
       properties:
         state: {type: string, enum: [done, failed]}
-        cause: {type: string, pattern: "^[a-z0-9_]{1,40}$", description: "A static token: required when failed (clear_failed, restart_failed, update_check_failed, download_failed, install_failed, no_update_channel; for network rolled_back and the refused_ causes of §6.5.2), optional when done (cleared, restarted, up_to_date, updated; kept for network)."}
+        cause: {type: string, pattern: "^[a-z0-9_]{1,40}$", description: "A static token: required when failed (clear_failed, restart_failed, update_check_failed, download_failed, install_failed, no_update_channel, cec_failed; for network rolled_back and the refused_ causes of §6.5.2), optional when done (cleared, restarted, up_to_date, updated, sent for CEC; kept for network)."}
         detail: {type: string, maxLength: 200, description: "A short sentence without control characters; never a URL with credentials, a token or a private path."}
     ScreenCommand:
       type: object
       additionalProperties: false
       required: [id, type, state, requested_at, expires_at]
       description: >-
-        One reboot, reload, clear_cache, restart_app, update or network change asked of a screen, in Screen.commands. A command sent to an online screen is stored sent. One asked of an offline screen is stored queued with no runtime event; the backend appends the event, with this id and expires_at, when it applies the screen's next online transition before expires_at, and the command becomes sent. Each command has exactly one runtime event, so a Player cannot see it twice. expired is derived on read for a queued command past expires_at. A newer command of the same type supersedes one still queued. A sent reboot becomes done when a health report with uptime_s puts the boot after sent_at; a reload never reaches done. A clear_cache, restart_app, update or network becomes done or failed when its Player reports, with cause and detail; a network command carries what it asked for in network, never its password.
+        One reboot, reload, clear_cache, restart_app, update, cec or network change asked of a screen, in Screen.commands. A command sent to an online screen is stored sent. HDMI-CEC keys require an online screen and never queue. Other commands asked of an offline screen are stored queued with no runtime event; the backend appends the event, with this id and expires_at, when it applies the screen's next online transition before expires_at, and the command becomes sent. Each command has exactly one runtime event, so a Player cannot see it twice. expired is derived on read for a queued command past expires_at. A newer command of the same type supersedes one still queued. A sent reboot becomes done when a health report with uptime_s puts the boot after sent_at; a reload never reaches done. A clear_cache, restart_app, update, cec or network becomes done or failed when its Player reports, with cause and detail; a network command carries what it asked for in network, never its password.
       properties:
         id: {type: string, pattern: "^[A-Za-z0-9_-]{8,64}$", description: "The reboot_id (rbt_), reload_id (rld_) or command_id (cmd_) the 202 answer returned."}
-        type: {type: string, enum: [reboot, reload, clear_cache, restart_app, update, network]}
+        type: {type: string, enum: [reboot, reload, clear_cache, restart_app, update, network, cec]}
+        cec: {$ref: "#/components/schemas/ScreenCECControl"}
         network: {$ref: "#/components/schemas/ScreenNetworkChange"}
         state: {type: string, enum: [queued, sent, done, failed, expired, cancelled, superseded]}
         requested_at: {type: string, format: date-time}
         expires_at: {type: string, format: date-time}
         sent_at: {type: string, format: date-time, description: "When the runtime event was appended. Absent while the command is queued, and on one cancelled, expired or superseded before it was sent."}
-        done_at: {type: string, format: date-time, description: "The boot time a health report proved on a done reboot; when the Player reported on a done or failed clear_cache, restart_app or update."}
+        done_at: {type: string, format: date-time, description: "The boot time a health report proved on a done reboot; when the Player reported on a done or failed clear_cache, restart_app, update, cec or network command."}
         source: {type: string, enum: [schedule], description: "schedule: the reboot was issued by the screen's reboot schedule at the start of a window, and expires at the window's end. Absent for a command a person or agent asked for."}
         cause: {type: string, pattern: "^[a-z0-9_]{1,40}$", description: "Present on a clear_cache, restart_app or update the Player reported: the static cause token."}
         detail: {type: string, maxLength: 200, description: "Present when the Player reported a short sentence with its result."}
@@ -44397,6 +44571,8 @@ components:
           properties:
             connected: {type: boolean, description: Whether a display is attached (HDMI hot-plug or equivalent).}
             power: {type: string, enum: [on, off, standby, unknown], description: "Display power as the Player can observe it (CEC, DDC/CI, backlight). A value this backend does not know reads as unknown."}
+            cec_keep_awake: {type: boolean, description: "The Player has armed standby recovery. This reports the watchdog, not the TV power state."}
+            cec_power: {type: string, enum: [on, standby, unknown], description: "TV power status from a CEC query. Unknown when no conclusive reply was received. Omit when not queried."}
             in_front: {type: boolean, description: "Whether the Player holds the screen: false once another app or the lock screen has been in front of it for 10 seconds or longer while the device is awake, true again when it is back. Send it only where the platform can tell (an Android activity, a Windows window); a change is reported at once, like a display change."}
         volume:
           type: object
@@ -44488,7 +44664,7 @@ components:
         memory: {type: object, additionalProperties: false, properties: {used_bytes: {type: integer, minimum: 0}, total_bytes: {type: integer, minimum: 1}}}
         cpu: {type: object, additionalProperties: false, properties: {load_1m: {type: number, minimum: 0}, cores: {type: integer, minimum: 1}, utilization_percent: {type: number, minimum: 0, maximum: 100}, app_percent: {type: number, minimum: 0, maximum: 100}}}
         temperature_c: {type: number}
-        display: {type: object, additionalProperties: false, properties: {connected: {type: boolean}, power: {type: string, enum: [on, off, standby, unknown]}, in_front: {type: boolean}}}
+        display: {type: object, additionalProperties: false, properties: {connected: {type: boolean}, power: {type: string, enum: [on, off, standby, unknown]}, cec_power: {type: string, enum: [on, standby, unknown]}, cec_keep_awake: {type: boolean}, in_front: {type: boolean}}}
         volume: {type: object, additionalProperties: false, required: [level, muted, hardware], properties: {level: {type: integer, minimum: 0, maximum: 100}, muted: {type: boolean}, hardware: {type: boolean}}}
         menu_pin: {type: object, additionalProperties: false, required: [set], properties: {set: {type: boolean}, changed_by: {type: string, enum: [device, remote]}, changed_at: {type: string, format: date-time}}}
         network:
@@ -44861,7 +45037,7 @@ components:
           type: string
           enum: [pending, matches, mismatch, stale, unknown]
           description: >-
-            Present only for an active manual override. Compares the latest display observation with that override: pending means no report newer than set_at; stale means the report is over 35 minutes old; unknown means unusable time, unknown power or a disconnected display. A fresh newer report is matches when on is reported for requested on, or off/standby for requested off; otherwise mismatch. This comparison neither acknowledges command execution nor proves physical panel power. Saving an override does not wait for a report.
+            Present only for an active manual override. Compares the latest display observation with that override: pending means no report newer than set_at; stale means the report is over 35 minutes old; unknown means unusable time, unknown power or a disconnected display. A reported cec_power takes precedence over power, including an unknown reply. A fresh newer report is matches when on is reported for requested on, or off/standby for requested off; otherwise mismatch. This comparison neither acknowledges command execution nor proves physical panel power. Saving an override does not wait for a report.
     ScreenDisplayReported:
       type: object
       additionalProperties: false
@@ -44869,6 +45045,8 @@ components:
       description: "The Player's latest health display report. Observed power and connectivity, independent of requested power. stale is true after 35 minutes without a report; this is context, not proof that power caused a capture failure."
       properties:
         power: {type: string, enum: [on, off, standby, unknown]}
+        cec_keep_awake: {type: boolean, description: "The Player has armed standby recovery. This reports the watchdog, not the TV power state."}
+        cec_power: {type: string, enum: [on, standby, unknown], description: "Power reported by the TV via CEC. Unknown when queried without a conclusive reply."}
         connected: {type: boolean}
         reported_at: {type: string, format: date-time}
         stale: {type: boolean}
@@ -45005,6 +45183,7 @@ components:
           description: "display.cec: with take_input true the Player asserts HDMI-CEC active source (One Touch Play) at start and whenever display power turns on, so the TV switches to the Player's input. A Player that does not declare display_power.cec_active_source ignores it."
           properties:
             take_input: {type: boolean}
+            keep_awake: {type: boolean, description: "Wake a TV from unexpected standby when the display should be on."}
         schedule:
           type: object
           additionalProperties: true
