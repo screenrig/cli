@@ -1,7 +1,7 @@
 // Command handlers for the doctor commands, loaded on demand.
 import { type Capabilities } from "../adapters/protocol.js";
 import { type ParsedArgs } from "../command-input.js";
-import { resolveConfig, describeTokenPresence, hasToken, readConfigFile, type ScreenRigConfig } from "../config.js";
+import { resolveConfig, describeTokenPresence, hasToken, isWorldOrGroupReadable, readConfigFile, type ScreenRigConfig } from "../config.js";
 import { refreshExpiryDays } from "../oauth-session.js";
 import { pendingSignIn } from "../login.js";
 import { successEnvelope, type ProblemNext } from "../envelope.js";
@@ -150,11 +150,11 @@ export async function doctor(
   try {
     const st = await runtime.fs.stat(resolved.configPath);
     const mode = st.mode & 0o777;
-    const ok = (mode & 0o077) === 0;
+    const ok = !isWorldOrGroupReadable(mode);
     checks.push({
       name: "config_permissions",
       status: ok ? "pass" : "fail",
-      detail: `mode ${mode.toString(8)}`,
+      detail: process.platform === "win32" ? "Windows manages file access; ACLs were not checked" : `mode ${mode.toString(8)}`,
     });
   } catch {
     checks.push({ name: "config_permissions", status: "pass", detail: "config file not present" });

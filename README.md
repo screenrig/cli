@@ -169,7 +169,9 @@ context for every file of the command), `screen pair` and `app upload`.
 
 The default profile is `config.json` in the user's screenRIG config folder
 (`$XDG_CONFIG_HOME/screenrig`, `~/.config/screenrig`, or `%APPDATA%\screenrig`),
-mode 0600, outside the replaceable plugin directory. It targets
+outside the replaceable plugin directory. Keep this folder private to your account.
+The CLI uses mode 0600 on macOS and Linux. On Windows, file access follows
+Windows permissions. The CLI targets
 `https://api.screenrig.ai`. Select another profile explicitly with `--config PATH`
 or `SCREENRIG_CONFIG`; `SCREENRIG_API_URL` and `--api-url` override the API URL
 (HTTPS, or http for loopback and `*.localhost`). A stored credential works only

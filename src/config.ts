@@ -179,12 +179,9 @@ import { isResourceID } from "./generated/resource-ids.js";
       return path.join(defaultConfigDir(fsLike), DEFAULT_CONFIG_NAME);
     }
 
-    function modeOf(value: { mode: number }): number {
-      return value.mode & 0o777;
-    }
-
-    export function isWorldOrGroupReadable(mode: number): boolean {
-      return (mode & 0o077) !== 0;
+    // Node synthesizes 0666 or 0444 on Windows. These bits say nothing about the file's ACL.
+    export function isWorldOrGroupReadable(mode: number, platform = process.platform): boolean {
+      return platform !== "win32" && (mode & 0o077) !== 0;
     }
 
     async function fsyncDir(dir: string, fsLike: ConfigFs): Promise<void> {
@@ -214,7 +211,7 @@ import { isResourceID } from "./generated/resource-ids.js";
         }
         throw err;
       }
-      if (isWorldOrGroupReadable(modeOf(info))) {
+      if (isWorldOrGroupReadable(info.mode)) {
         if (!options.repair) {
           throw configError(
             `Refusing to read group/world-readable config at ${configPath}`,
@@ -315,7 +312,8 @@ import { isResourceID } from "./generated/resource-ids.js";
         await fsLike.chmod(tmp, 0o600);
         await fsLike.rename(tmp, configPath);
         await fsLike.chmod(configPath, 0o600);
-        await fsyncDir(dir, fsLike);
+        // Windows cannot open a directory for fsync. The file was synced before rename.
+        if (process.platform !== "win32") await fsyncDir(dir, fsLike);
       } catch (err) {
         await fsLike.rm(tmp, { force: true }).catch(() => undefined);
         throw err;

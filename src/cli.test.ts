@@ -193,7 +193,7 @@ test("pairing requires explicit enrollment and then preserves the original pairi
   }
   const cfgPath = path.join(configDir, "screenrig", "config.json");
   const st = await stat(cfgPath);
-  assert.equal(st.mode & 0o777, 0o600);
+  if (process.platform !== "win32") assert.equal(st.mode & 0o777, 0o600);
   const config = await readConfigFile(cfgPath, {
     mkdir,
     open,
@@ -1158,7 +1158,7 @@ test("agent disconnect confirms server success before atomically removing all lo
   assert.equal(cleaned?.api_url, "https://api.screenrig.ai");
   assert.equal(cleaned?.token, undefined);
   assert.equal(cleaned?.last_agent?.id, TEST_AGENT.id);
-  assert.equal((await stat(configPath)).mode & 0o777, 0o600);
+  if (process.platform !== "win32") assert.equal((await stat(configPath)).mode & 0o777, 0o600);
   await rm(configDir, { recursive: true, force: true });
 });
 
@@ -1936,7 +1936,7 @@ test("expired enrollment replay surfaces 410 and reuses the persisted identity w
   await rm(configDir, { recursive: true, force: true });
 });
 
-test("refuses group-readable config unless repairing", async () => {
+test("refuses group-readable config unless repairing", { skip: process.platform === "win32" }, async () => {
   const configDir = await testTemp("insecure-");
   const cfgPath = path.join(configDir, "screenrig", "config.json");
   await mkdir(path.dirname(cfgPath), { recursive: true });
@@ -5164,13 +5164,32 @@ test("usage errors use exit code 2", async () => {
   await rm(configDir, { recursive: true, force: true });
 });
 
-test("config helpers detect insecure modes", () => {
-  assert.equal(isWorldOrGroupReadable(0o600), false);
-  assert.equal(isWorldOrGroupReadable(0o644), true);
-  assert.equal(isWorldOrGroupReadable(0o640), true);
+test("config and publish journal permissions use POSIX bits only on POSIX hosts", () => {
+  for (const mode of [0o666, 0o444, 0o644, 0o640]) {
+    assert.equal(isWorldOrGroupReadable(mode, "win32"), false);
+    assert.equal(isWorldOrGroupReadable(mode, "linux"), true);
+    assert.equal(isWorldOrGroupReadable(mode, "darwin"), true);
+  }
+  assert.equal(isWorldOrGroupReadable(0o600, "linux"), false);
 });
 
-test("readConfigFile can repair permissions", async () => {
+test("doctor reads an existing config before and after --repair-config", async (t) => {
+  const dir = await testTemp("doctor-config-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "config.json");
+  await writeFile(file, "{}", { mode: 0o600 });
+  const fs = { mkdir, open, rename, rm, chmod, stat, homedir: () => dir, settings: { SCREENRIG_CONFIG: file } };
+  for (const flags of [[], ["--repair-config"]]) {
+    const result = await withRuntime(["doctor", ...flags], memoryBackend(), { fs, runProcess: fullToolchainProbe() });
+    assert.equal(result.code, ExitCode.Success, result.stdout);
+    const checks = JSON.parse(result.stdout).data.checks as { name: string; status: string; detail: string }[];
+    const permissions = checks.find(check => check.name === "config_permissions");
+    assert.equal(permissions?.status, "pass");
+    assert.match(permissions.detail, process.platform === "win32" ? /Windows/ : /mode 600/);
+  }
+});
+
+test("readConfigFile can repair permissions", { skip: process.platform === "win32" }, async () => {
   const configDir = await testTemp("repair-");
   const cfgPath = path.join(configDir, "config.json");
   await writeFile(cfgPath, JSON.stringify({ api_url: "https://api.screenrig.ai" }), { mode: 0o644 });

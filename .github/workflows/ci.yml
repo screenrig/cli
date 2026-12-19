@@ -124,4 +124,7 @@ jobs:
         run: npm install --global npm@11.21.3
       - run: npm ci
       - run: npm run build
+      - name: Verify saved login and doctor on Windows
+        if: runner.os == 'Windows'
+        run: node --test --test-name-pattern="login --no-wait prints|doctor reads an existing config" dist/oauth.test.js dist/cli.test.js
       - run: npm run check:npm-install

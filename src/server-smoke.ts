@@ -118,7 +118,7 @@ async function main(): Promise<void> {
 
     const configPath = path.join(temp, "config", "screenrig", "config.json");
     const configMode = (await stat(configPath)).mode & 0o777;
-    assert.equal(configMode, 0o600, `isolated CLI config must be mode 0600, received ${configMode.toString(8)}`);
+    if (process.platform !== "win32") assert.equal(configMode, 0o600, `isolated CLI config must be mode 0600, received ${configMode.toString(8)}`);
     const config = JSON.parse(await readFile(configPath, "utf8")) as { token: string };
     const controlHeaders = {
       authorization: `Bearer ${config.token}`,
@@ -268,7 +268,7 @@ async function main(): Promise<void> {
       playlist_id: playlistId,
       screen_id: screenId,
       media_id: mediaId,
-      config_mode: "0600",
+      config_mode: configMode.toString(8).padStart(4, "0"),
       pairing_session_manifest: "active schemaVersion 3",
       screen_archive: "state archived, revision advanced",
       events_cursor_resume: "durable K/V delete observed after listed cursor",

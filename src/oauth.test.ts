@@ -742,7 +742,7 @@ test("login --no-wait prints a resume handle with no secret, and --resume finish
     assert.equal(data.user_code, "BCDF-GHJK");
     assert.deepEqual(data.next.argv, ["login", "--resume", data.login_id]);
     const info = await stat(h.configPath);
-    assert.equal(info.mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(info.mode & 0o777, 0o600);
     assert.equal((await h.read())?.login?.device_code, deviceCode);
     assert.equal(transport.oauthCalls.filter((call) => call.path === "/oauth/token").length, 0);
 

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { requireCapability } from "./project-capabilities.js";
-import { reclaimDirectoryLock } from "./config.js";
+import { isWorldOrGroupReadable, reclaimDirectoryLock } from "./config.js";
 import { ApiClient } from "./client.js";
 import { cardUid, validatePlaylistCards } from "./cards.js";
 import { newIdempotencyKey } from "./ids.js";
@@ -202,7 +202,7 @@ export async function publishScreen(options: {
   try {
     try {
       const info = await stat(journalPath);
-      if ((info.mode & 0o077) !== 0) throw usageError("Publish journal must be private.");
+      if (isWorldOrGroupReadable(info.mode)) throw usageError("Publish journal must be private.");
       state = JSON.parse(await readFile(journalPath, "utf8"));
       if (state?.version !== 1 || state.fingerprint !== fingerprint || !Number.isFinite(state.created_at) || !state.create_key || !state.assign_key) throw usageError("Publish journal is invalid.");
       if (state.playlist) resource(state.playlist, "playlist");
