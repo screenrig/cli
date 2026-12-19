@@ -17038,12 +17038,13 @@ paths:
     get:
       x-screenrig-access: read
       operationId: listAlerts
-      description: 'Lists the project''s screen alerts: one per screen and condition while it lasts (open), and those that ended within the plan''s event retention (resolved). An alert opens when its condition''s event arrives (screen.offline, a display_disconnected, not_in_front, temperature_high or on_battery health change, screen.storage_shortfall, a stuck screen.manifest_upgrade, an error-level screen.status_changed, a stalled, blank or frozen screen.glass_changed) and resolves on the clearing event; crashing is a notice, not an alert. counts.attention counts open alerts that are not acknowledged, snoozed or muted, the number the dashboard shows. A screen restarting for a reboot the backend sent opens no screen_offline or display_disconnected alert until the reboot is done or ten minutes after it was sent; a condition that still holds then opens its alert at that moment. Open alerts come first, newest first; pass next_cursor back as before for the next page. The list is in every plan; a PDF export (format=pdf) is log exports, part of the Premium plan (log_exports) (feature_not_in_plan, 402, otherwise).'
+      description: 'Lists the project''s screen alerts: one per screen and condition while it lasts (open), and those that ended within the plan''s event retention (resolved). An alert opens when its condition''s event arrives (screen.offline, a display_disconnected, not_in_front, temperature_high or on_battery health change, screen.storage_shortfall, a stuck screen.manifest_upgrade, an error-level screen.status_changed, a stalled, blank or frozen screen.glass_changed) and resolves on the clearing event; crashing is a notice, not an alert. counts.attention counts open alerts that are not acknowledged, snoozed or muted, the number the dashboard shows. A screen restarting for a reboot the backend sent opens no screen_offline or display_disconnected alert until the reboot is done or ten minutes after it was sent; a condition that still holds then opens its alert at that moment. Open alerts come first, newest first; pass next_cursor back as before for the next page. The list is in every plan; a PDF export (format=pdf) is log exports, part of the Premium plan (log_exports) (feature_not_in_plan, 402, otherwise). With scope=inbox a dashboard person reads JSON across their full memberships in projects with screens enabled, subject to each organization address policy. Screen-limited and upload-only memberships are omitted. Shadows and upload-only sessions cannot request this scope. Alert mutations, mutes and PDF exports require the selected project.'
       security:
         - projectBearer: []
         - dashboardSession: []
       parameters:
         - $ref: '#/components/parameters/ReportFormat'
+        - {name: scope, in: query, required: false, schema: {type: string, enum: [inbox]}, description: "Dashboard only. Omit for the selected project."}
         - name: state
           in: query
           required: false
@@ -22132,7 +22133,7 @@ paths:
         description: Backend-owned project dashboard origin
     get:
       operationId: getDashboardBoot
-      description: One request for the dashboard shell. Each member is the body the named route answers for this same session (GET /api/me/email, /api/support/status, /api/projects, /api/organizations, /api/project, /api/project/capabilities, /api/advertising/network, /api/alerts?state=open&limit=1 and /api/reviews?state=all&limit=1), produced by that route's own handler under its own authorization, plan and scope checks. A member is absent when its route would not answer 2xx for this session (a refusal, a role or plan that cannot read it, no current project, a fault), and the dashboard then reads that route itself. advertising_network is null when its route would answer 404 not_found because the project has no network. A session with no current project gets the members that need none.
+      description: One request for the dashboard shell. Each member is the body the named route answers for this same session (GET /api/me/email, /api/support/status, /api/projects, /api/organizations, /api/project, /api/project/capabilities, /api/advertising/network, /api/alerts?state=open&limit=1 and /api/reviews?state=all&limit=1, both lists with scope=inbox for ordinary members), produced by that route's own handler under its own authorization, plan and scope checks. A member is absent when its route would not answer 2xx for this session (a refusal, a role or plan that cannot read it, no current project, a fault), and the dashboard then reads that route itself. advertising_network is null when its route would answer 404 not_found because the project has no network. A session with no current project gets the members that need none.
       security:
         - dashboardSession: []
       responses:
@@ -22645,6 +22646,7 @@ paths:
   /api/support/status:
     parameters:
       - $ref: '#/components/parameters/ProjectTarget'
+      - $ref: '#/components/parameters/SupportOrganization'
     get:
       x-screenrig-access: read
       operationId: supportStatus
@@ -22752,13 +22754,14 @@ paths:
   /api/support/conversations:
     parameters:
       - $ref: '#/components/parameters/ProjectTarget'
+      - $ref: '#/components/parameters/SupportOrganization'
     get:
       x-screenrig-access: read
       operationId: listSupportConversations
       security:
         - projectBearer: []
         - dashboardSession: []
-      description: Project conversations, newest first, at most 100. Staff unread counts are per authenticated person or agent.
+      description: Authorized conversations in the selected scope, newest first, at most 100. Staff unread counts are per reader.
       parameters:
         - in: query
           name: before
@@ -22781,7 +22784,7 @@ paths:
       security:
         - projectBearer: []
         - dashboardSession: []
-      description: Available on every plan; Luna answers first, right away. Where a person can join (human_available on the support status) a request for one pauses Luna for staff; on Standard and Plus it is ignored and Luna answers. Screened before storage or Slack. An opening message under 8 characters or 3 words returns submission_too_short; one that is not a question or problem returns submission_unclear; spam, link-heavy text, prompt injection and unsafe text return submission_rejected. Rejected text is not retained or sent to Luna, and the problem detail never repeats it. Credential-shaped text other than ScreenRig credentials (bearer tokens, cloud and API keys, private keys) is replaced with [redacted] before storage; ScreenRig credential material returns invalid_request. A new conversation starts one Slack thread; follow-ups stay in it. Requests with the same key replay for 24 hours, a refusal included.
+      description: Organization conversations require a plan with human support and always reach staff. Admins can answer staff outreach on any plan. For project questions Luna answers first on every plan. Where a person can join (human_available on the support status) a request for one pauses Luna for staff; on Standard and Plus it is ignored and Luna answers. Screened before storage or Slack. An opening message under 8 characters or 3 words returns submission_too_short; one that is not a question or problem returns submission_unclear; spam, link-heavy text, prompt injection and unsafe text return submission_rejected. Rejected text is not retained or sent to Luna, and the problem detail never repeats it. Credential-shaped text other than ScreenRig credentials (bearer tokens, cloud and API keys, private keys) is replaced with [redacted] before storage; ScreenRig credential material returns invalid_request. A new conversation starts one Slack thread; follow-ups stay in it. Requests with the same key replay for 24 hours, a refusal included.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -22811,6 +22814,7 @@ paths:
   /api/support/conversations/{id}/messages:
     parameters:
       - $ref: '#/components/parameters/ProjectTarget'
+      - $ref: '#/components/parameters/SupportOrganization'
     get:
       x-screenrig-access: read
       operationId: listSupportMessages
@@ -22843,7 +22847,7 @@ paths:
     post:
       x-screenrig-access: contribute
       operationId: replySupportConversation
-      description: Adds a customer message to an open conversation. A follow-up has no minimum length and is never refused as unclear on its own ("thanks", "yes"); it is screened for safety, prompt injection and link spam, refused with submission_rejected, and credential-shaped text is handled as for a new conversation. Rejected text is not retained, and a refusal replays under the same key for 24 hours.
+      description: Adds a customer message. An accepted reply reopens a confirmed or inactive conversation. Other closed conversations return support_conversation_closed. A follow-up has no minimum length and is never refused as unclear on its own ("thanks", "yes"); it is screened for safety, prompt injection and link spam, refused with submission_rejected, and credential-shaped text is handled as for a new conversation. Rejected text is not retained, and a refusal replays under the same key for 24 hours.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -22882,6 +22886,7 @@ paths:
   /api/support/conversations/{id}/read:
     parameters:
       - $ref: '#/components/parameters/ProjectTarget'
+      - $ref: '#/components/parameters/SupportOrganization'
     put:
       x-screenrig-access: contribute
       operationId: readSupportConversation
@@ -22916,6 +22921,7 @@ paths:
   /api/support/conversations/{id}/close:
     parameters:
       - $ref: '#/components/parameters/ProjectTarget'
+      - $ref: '#/components/parameters/SupportOrganization'
     post:
       x-screenrig-access: contribute
       operationId: closeSupportConversation
@@ -23068,6 +23074,36 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/OrganizationRename'
+    delete:
+      operationId: deleteDashboardOrganization
+      servers:
+        - url: https://screenrig.ai
+      description: >-
+        An administrator can delete an empty organization after verifying their sign-in. Confirm the current name and revision from GET /api/organizations/{org_id}. Passkey proof uses kind organization_delete and the organization ID as subject_id. Projects, held screens, live subscriptions and reseller relationships block deletion. Personal accounts and billing history remain.
+      security:
+        - dashboardSession: []
+      parameters:
+        - name: org_id
+          in: path
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 200}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, revision, proof]
+              properties:
+                name: {type: string, minLength: 1}
+                revision: {type: integer, format: int64, minimum: 1}
+                proof: {$ref: '#/components/schemas/DashboardProof'}
+      responses:
+        '204':
+          description: Organization deleted.
+        default:
+          $ref: '#/components/responses/Problem'
   /api/organizations/{org_id}/projects:
     servers:
       - url: https://screenrig.ai
@@ -24247,7 +24283,7 @@ paths:
           maxLength: 200
     put:
       operationId: dashboardOrganizationsSetAgentControls
-      description: A designated admin sets the controls on one agent or service client of the organization. The body is the whole control and replaces the previous one; it must set at least one of access_ceiling, capabilities and fleet_approval (DELETE clears). The controls apply to the principal in every project of the organization and are read on every request through a cache of at most 20 seconds, so tightening them takes effect on the principal's next request after that, with no token revoked. access_ceiling read or propose holds the principal's access to at most that level, as a project's review requirement does (insufficient_access, with access_limited_by agent). capabilities (a subset of screens, content, playlists, advertising, reports and project; absent, null or empty is no area limit) intersect the areas of the principal's token, in the request check, the MCP tool list and its events, and in AdCP. fleet_approval holds the principal's changes to screens as a Propose caller's are, on POST /api/screens/actions and on every route of the screens area that changes something, one screen at a time included (PATCH /api/screens/{id}, the playlist schedule, takeovers, folders, moves), a change that has a review form (assign, clear_playlist, set_playlist_schedule, clear_playlist_schedule, takeover, takeover_clear) becomes a review (202 pending_review) and every other one is refused with insufficient_access; its campaign creates, changes and deletes become reviews, and a campaign promote or restore is refused. A principal with controls cannot create a service client or widen one (insufficient_access). A held campaign change is a protected_change review with reason agent_controls and is decided by any approver. If-Match carries the controls' revision (0 when the principal has none); a stale one is revision_conflict (412) with current_revision. Setting needs the agent_controls plan feature (Enterprise; feature_not_in_plan, 402, otherwise), checked after the admin and the body. A change that gives the principal more (raising or removing the ceiling, adding an area or removing the area limit, turning fleet_approval off) needs a fresh proof of kind member_access_change bound to principal_id (reauthentication_required, 401, without it); a change that only narrows needs none. A principal that is neither an agent nor a service client of the organization's projects is not_found. Recorded in the organization audit as organization.agent_controls_changed. People only.
+      description: A designated admin sets the controls on one agent or service client of the organization. The body is the whole control and replaces the previous one; it must set at least one of access_ceiling, capabilities, fleet_approval or project_support (DELETE clears). The controls apply to the principal in every project of the organization and are read on every request through a cache of at most 20 seconds, so tightening them takes effect on the principal's next request after that, with no token revoked. access_ceiling read or propose holds the principal's access to at most that level, as a project's review requirement does (insufficient_access, with access_limited_by agent). capabilities (a subset of screens, content, playlists, advertising, reports and project; absent, null or empty is no area limit) intersect the areas of the principal's token, in the request check, the MCP tool list and its events, and in AdCP. fleet_approval holds the principal's changes to screens as a Propose caller's are, on POST /api/screens/actions and on every route of the screens area that changes something, one screen at a time included (PATCH /api/screens/{id}, the playlist schedule, takeovers, folders, moves), a change that has a review form (assign, clear_playlist, set_playlist_schedule, clear_playlist_schedule, takeover, takeover_clear) becomes a review (202 pending_review) and every other one is refused with insufficient_access; its campaign creates, changes and deletes become reviews, and a campaign promote or restore is refused. A principal with controls cannot create a service client or widen one (insufficient_access). A held campaign change is a protected_change review with reason agent_controls and is decided by any approver. If-Match carries the controls' revision (0 when the principal has none); a stale one is revision_conflict (412) with current_revision. Setting needs the agent_controls plan feature (Enterprise; feature_not_in_plan, 402, otherwise), checked after the admin and the body. A change that gives the principal more (raising or removing the ceiling, adding an area or removing the area limit, turning fleet_approval off or granting project_support) needs a fresh proof of kind member_access_change bound to principal_id (reauthentication_required, 401, without it); a change that only narrows needs none. A principal that is neither an agent nor a service client of the organization's projects is not_found. Recorded in the organization audit as organization.agent_controls_changed. People only.
       security:
         - dashboardSession: []
       parameters:
@@ -25778,11 +25814,12 @@ paths:
       x-screenrig-access: read
       operationId: listReviews
       description: >-
-        The project's reviews (docs/reviews.md): playlist and screen changes proposed under Propose access, the campaign, screen folder and move writes that reach a protected screen (kind protected_change, docs/screen-scope.md), and for an ad network the creatives buyers submitted (kind ad_creative). Newest first, at most limit (default 50, at most 100) per page; pass next_cursor back as cursor with the same filters. state pending (the default), decided (every other state) or all; kind narrows to one kind. A dashboard session reads every kind; a bearer reads the kinds its capabilities cover (playlists for playlist_change, screens for screen_change and protected_change, advertising for ad_creative), and a kind it cannot read is an empty page. pending_count counts the pending reviews of every kind the caller sees. A caller limited to screens sees only the screen_change and protected_change reviews whose whole reach is inside its scope (a review that selects screens by tag never is) and the playlist_change reviews; ad_creative reviews are hidden from it, and pending_count counts what it sees.
+        The project's reviews (docs/reviews.md): playlist and screen changes proposed under Propose access, the campaign, screen folder and move writes that reach a protected screen (kind protected_change, docs/screen-scope.md), and for an ad network the creatives buyers submitted (kind ad_creative). Newest first, at most limit (default 50, at most 100) per page; pass next_cursor back as cursor with the same filters. state pending (the default), decided (every other state) or all; kind narrows to one kind. A dashboard session reads every kind; a bearer reads the kinds its capabilities cover (playlists for playlist_change, screens for screen_change and protected_change, advertising for ad_creative), and a kind it cannot read is an empty page. pending_count counts the pending reviews of every kind the caller sees. A caller limited to screens sees only the screen_change and protected_change reviews whose whole reach is inside its scope (a review that selects screens by tag never is) and the playlist_change reviews; ad_creative reviews are hidden from it, and pending_count counts what it sees. With scope=inbox a dashboard person reads across live project memberships, each under its own screen scope and organization address policy. Upload-only memberships are omitted. Shadows and upload-only sessions cannot request this scope. Decisions still require the target project session and approval authority.
       security:
         - projectBearer: []
         - dashboardSession: []
       parameters:
+        - {name: scope, in: query, required: false, schema: {type: string, enum: [inbox]}, description: "Dashboard only. Omit for the selected project."}
         - {name: state, in: query, required: false, schema: {type: string, enum: [pending, decided, all]}}
         - {name: kind, in: query, required: false, schema: {type: string, enum: [playlist_change, screen_change, protected_change, ad_creative]}}
         - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100}}
@@ -29877,7 +29914,7 @@ paths:
       operationId: listSupportConversationsInProject
       security:
         - projectBearer: []
-      description: Project conversations, newest first, at most 100. Staff unread counts are per authenticated person or agent.
+      description: Authorized conversations in the selected scope, newest first, at most 100. Staff unread counts are per reader.
       parameters:
         - in: query
           name: before
@@ -29899,7 +29936,7 @@ paths:
       operationId: createSupportConversationInProject
       security:
         - projectBearer: []
-      description: Available on every plan; Luna answers first, right away. Where a person can join (human_available on the support status) a request for one pauses Luna for staff; on Standard and Plus it is ignored and Luna answers. Screened before storage or Slack. An opening message under 8 characters or 3 words returns submission_too_short; one that is not a question or problem returns submission_unclear; spam, link-heavy text, prompt injection and unsafe text return submission_rejected. Rejected text is not retained or sent to Luna, and the problem detail never repeats it. Credential-shaped text other than ScreenRig credentials (bearer tokens, cloud and API keys, private keys) is replaced with [redacted] before storage; ScreenRig credential material returns invalid_request. A new conversation starts one Slack thread; follow-ups stay in it. Requests with the same key replay for 24 hours, a refusal included.
+      description: Organization conversations require a plan with human support and always reach staff. Admins can answer staff outreach on any plan. For project questions Luna answers first on every plan. Where a person can join (human_available on the support status) a request for one pauses Luna for staff; on Standard and Plus it is ignored and Luna answers. Screened before storage or Slack. An opening message under 8 characters or 3 words returns submission_too_short; one that is not a question or problem returns submission_unclear; spam, link-heavy text, prompt injection and unsafe text return submission_rejected. Rejected text is not retained or sent to Luna, and the problem detail never repeats it. Credential-shaped text other than ScreenRig credentials (bearer tokens, cloud and API keys, private keys) is replaced with [redacted] before storage; ScreenRig credential material returns invalid_request. A new conversation starts one Slack thread; follow-ups stay in it. Requests with the same key replay for 24 hours, a refusal included.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -30906,6 +30943,12 @@ components:
       schema: {type: string, enum: ["true", "false"]}
   parameters:
     ReviewNote: {name: Screenrig-Review-Note, in: header, required: false, schema: {type: string, maxLength: 280}, description: "Optional proposer note on a review-class write, sent as percent-encoded UTF-8 (what JavaScript's encodeURIComponent writes). The server percent-decodes it (an invalid escape is 400 invalid_request); the decoded note is plain text, at most 280 characters after trimming, no control characters (else 400 invalid_request). Stored on the review when the write becomes one; ignored when it applies live."}
+    SupportOrganization:
+      name: organization_id
+      in: query
+      required: false
+      schema: {type: string, minLength: 1}
+      description: Dashboard administrators only. Select organization correspondence independently of the active project. Omit for project support. The project owner and joined administrators share project correspondence. Other members and agents see only their own Luna chats unless an admin explicitly grants an agent access to project support.
     ProjectTarget: {name: ScreenRig-Project, in: header, required: false, deprecated: true, schema: {type: string}, description: "Deprecated for one release. Must be consistent with the JWT projects grants; adds Deprecation and Warning headers. No token exchange."}
     ResourceID: {name: id, in: path, required: true, schema: {type: string}}
     MediaVersionNumber: {name: version, in: path, required: true, schema: {type: integer, minimum: 1}, description: "A version number of the media item (listMediaVersions)."}
@@ -31762,6 +31805,16 @@ components:
       additionalProperties: false
       required: [id, kind, state, subject, proposer, url, created_at, updated_at, impact]
       properties:
+        inbox_project:
+          type: object
+          additionalProperties: false
+          description: "Source membership on scope=inbox rows only. can_approve is the project role, subject to the decision's own checks."
+          required: [id, name, organization_name, can_approve]
+          properties:
+            id: {type: string}
+            name: {type: string}
+            organization_name: {type: string}
+            can_approve: {type: boolean}
         id: {type: string, description: "rvw_ for playlist and screen changes; the ad review id (arv_) for an ad creative."}
         kind: {type: string, enum: [playlist_change, screen_change, ad_creative, protected_change], description: "protected_change is a campaign, screen folder or move write that reaches a protected screen (docs/screen-scope.md)."}
         state: {type: string, enum: [pending, approved, rejected, changes_requested, withdrawn, superseded, stale], description: "Where the review stands in its lifecycle."}
@@ -31847,6 +31900,7 @@ components:
       additionalProperties: false
       required: [items, next_cursor, pending_count]
       properties:
+        inbox_organization_ids: {type: array, items: {type: string}, description: "Only for scope=inbox. Live organizations the person administers and can reach from this address."}
         items: {type: array, maxItems: 100, items: {$ref: "#/components/schemas/ReviewListItem"}, description: "Bounded review representations matching the filters, newest first. Explicit screen ID arrays are omitted from screen changes; use GET /api/reviews/{id} for the complete review."}
         next_cursor: {anyOf: [{type: string}, {type: "null"}], description: "Pass back as cursor, with the same filters, for the next page; null on the last page."}
         pending_count: {type: integer, minimum: 0, description: "Pending reviews of every kind the caller may see, whatever the filters."}
@@ -32104,12 +32158,18 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ProjectContext'
+    ProjectCover:
+      type: string
+      enum: [office, home, restaurant, school, healthcare]
+      description: Illustration for the dashboard project switcher. Omit for automatic artwork.
     ProjectCreate:
       type: object
       additionalProperties: false
       required:
         - name
       properties:
+        cover:
+          $ref: '#/components/schemas/ProjectCover'
         context: {type: string, maxLength: 32768, description: "The new object's context: markdown saying what it is for, where it is used and how it stays current (at most 32 KiB). An MCP tool call without one is context_required; another agent's create without one is answered with a context_missing warning."}
         name:
           $ref: '#/components/schemas/ProjectName'
@@ -32389,6 +32449,9 @@ components:
                 $ref: '#/components/schemas/AgentControlsArea'
             - type: 'null'
           description: The areas the principal may use, in canonical order; null is no area limit.
+        project_support:
+          type: boolean
+          description: Explicitly allow shared support in this principal's projects in the organization. Defaults to false. Organization-only correspondence remains private to admins.
         fleet_approval:
           type: boolean
           description: Whether the principal's fleet and campaign changes are held for review.
@@ -32405,7 +32468,7 @@ components:
     AgentControlsUpdate:
       type: object
       additionalProperties: false
-      description: The whole control. At least one of access_ceiling, capabilities (non-empty) and fleet_approval (true) is set.
+      description: The whole control. At least one of access_ceiling, capabilities (non-empty), fleet_approval (true) or project_support (true) is set.
       properties:
         access_ceiling:
           anyOf:
@@ -32420,6 +32483,9 @@ components:
                 $ref: '#/components/schemas/AgentControlsArea'
             - type: 'null'
           description: Absent, null or empty is no area limit.
+        project_support:
+          type: boolean
+          description: Explicitly allow shared support in this principal's projects in the organization. Defaults to false. Organization-only correspondence remains private to admins.
         fleet_approval:
           type: boolean
         proof:
@@ -34090,6 +34156,8 @@ components:
         - id
         - name
       properties:
+        cover:
+          $ref: '#/components/schemas/ProjectCover'
         id:
           type: string
         name:
@@ -34114,6 +34182,8 @@ components:
         - name
         - last_used_at
       properties:
+        cover:
+          $ref: '#/components/schemas/ProjectCover'
         id:
           type: string
         name:
@@ -34421,6 +34491,7 @@ components:
             - sso_policy_change
             - scim_change
             - organization_admins_change
+            - organization_delete
             - project_owner_change
             - organization_member_change
             - project_invitation_create
@@ -34432,7 +34503,7 @@ components:
         subject_id:
           type: string
           minLength: 1
-          description: "The subject the reauthentication binds to. kind account_delete requires the signed-in person's user id. kind staff_grant is staff only and requires the added person's email address. kind staff_action requires the specific prepared request_id. kind staff_featuresets is staff only and requires the organization id (replacing its featuresets). kind staff_education_eligible is staff only and requires the organization id (marking it a verified K-12 school or district, or clearing the mark). kind dashboard_token is staff only and requires the signed-in staff person's user id (creating or replacing a dashboard link token). kinds oauth_authorization_approval and oauth_authorization_denial require the authorization id (oaz_...). kind service_client_change requires the service client id, or the project id when creating a client. kind review_policy_change requires the project id (turning Require review for agent changes off). kinds identity_provider_change, sso_policy_change and scim_change require the organization id (an organization admin changing its single sign-on connection, its Require SSO policy, or its SCIM settings and tokens). kind organization_admins_change requires the organization id (an organization admin naming or inviting admins). kind project_owner_change requires the project id (handing a project to another owner). kind organization_member_change requires the member's user id (an organization admin deleting or removing a home member, or resetting their sign-in). kind project_invitation_create requires the project id (a person inviting someone into the project by email or link). kind organization_invitation_create requires the organization id (an organization admin inviting people to join the organization as members; the staff organization takes staff_grant instead). kind member_access_change requires the member's user id, or the agent's id for an agent's screen scope (letting a member approve reviews, or ending a member's screen or upload scope or an agent's screen scope, and removing another member from a project). kind security_change requires the organization id (an organization admin changing its security controls). kind data_export_change requires the organization id (an organization admin setting up, changing or removing the warehouse export or an audit stream). kind player_releases_change requires the organization id (an organization admin changing its Player release rings and maintenance windows). For these organization and project kinds a session that signed in through single sign-on proves with {type: sso} instead and starts no reauthentication."
+          description: "The subject the reauthentication binds to. kind organization_delete requires the organization id. kind account_delete requires the signed-in person's user id. kind staff_grant is staff only and requires the added person's email address. kind staff_action requires the specific prepared request_id. kind staff_featuresets is staff only and requires the organization id (replacing its featuresets). kind staff_education_eligible is staff only and requires the organization id (marking it a verified K-12 school or district, or clearing the mark). kind dashboard_token is staff only and requires the signed-in staff person's user id (creating or replacing a dashboard link token). kinds oauth_authorization_approval and oauth_authorization_denial require the authorization id (oaz_...). kind service_client_change requires the service client id, or the project id when creating a client. kind review_policy_change requires the project id (turning Require review for agent changes off). kinds identity_provider_change, sso_policy_change and scim_change require the organization id (an organization admin changing its single sign-on connection, its Require SSO policy, or its SCIM settings and tokens). kind organization_admins_change requires the organization id (an organization admin naming or inviting admins). kind project_owner_change requires the project id (handing a project to another owner). kind organization_member_change requires the member's user id (an organization admin deleting or removing a home member, or resetting their sign-in). kind project_invitation_create requires the project id (a person inviting someone into the project by email or link). kind organization_invitation_create requires the organization id (an organization admin inviting people to join the organization as members; the staff organization takes staff_grant instead). kind member_access_change requires the member's user id, or the agent's id for an agent's screen scope (letting a member approve reviews, or ending a member's screen or upload scope or an agent's screen scope, and removing another member from a project). kind security_change requires the organization id (an organization admin changing its security controls). kind data_export_change requires the organization id (an organization admin setting up, changing or removing the warehouse export or an audit stream). kind player_releases_change requires the organization id (an organization admin changing its Player release rings and maintenance windows). For these organization and project kinds a session that signed in through single sign-on proves with {type: sso} instead and starts no reauthentication."
     DashboardReauthentication:
       type: object
       additionalProperties: false
@@ -36309,6 +36380,7 @@ components:
         read_at: {type: string, format: date-time}
         status: {type: string}
         fixed_in: {type: string}
+        organization_id: {type: string, description: Set for organization-wide support.}
         conversation_id: {type: string}
         sequence: {type: integer, format: int64}
         feedback_id: {type: string}
@@ -36358,6 +36430,7 @@ components:
         read_at: {type: string, format: date-time}
         status: {type: string}
         fixed_in: {type: string}
+        organization_id: {type: string, description: Set for organization-wide support.}
         conversation_id: {type: string}
         sequence: {type: integer, format: int64}
         feedback_id: {type: string}
@@ -40947,7 +41020,7 @@ components:
     SupportHours: {"type": "object", "additionalProperties": false, "required": ["timezone", "start", "end", "weekdays", "excludes_bc_holidays"], "properties": {"timezone": {"type": "string"}, "start": {"type": "string"}, "end": {"type": "string"}, "weekdays": {"type": "array", "items": {"type": "string"}}, "excludes_bc_holidays": {"type": "boolean"}}}
     SupportStatus: {"type": "object", "additionalProperties": false, "required": ["chat_allowed", "available", "staffed", "human_available", "hours", "human_wait_seconds", "docs_url"], "properties": {"chat_allowed": {"type": "boolean", "description": "This project can start or continue a conversation now. False where support chat is switched off in this environment."}, "available": {"type": "boolean"}, "staffed": {"type": "boolean"}, "human_available": {"type": "boolean", "description": "A person can join this chat on request: Enterprise and Legacy. Standard, Plus, Education and Premium get documentation and AI support."}, "hours": {"$ref": "#/components/schemas/SupportHours"}, "human_wait_seconds": {"type": "integer", "minimum": 0, "description": "Always 0: Luna answers right away on every plan. Removed in a later release."}, "docs_url": {"type": "string"}}}
     SupportWrite: {"type": "object", "additionalProperties": false, "required": ["body"], "properties": {"body": {"type": "string", "minLength": 1, "maxLength": 4000}, "human_requested": {"type": "boolean", "default": false, "description": "Ask for a person, which pauses Luna and waits for staff. It counts only where a person can join (human_available: Enterprise and Legacy); on Standard and Plus it is ignored and Luna answers."}}}
-    SupportConversation: {"type": "object", "additionalProperties": false, "required": ["id", "subject", "created_at", "updated_at", "last_sequence", "human_requested", "unread_staff", "closed"], "properties": {"id": {"type": "string"}, "subject": {"type": "string"}, "created_at": {"type": "string", "format": "date-time"}, "updated_at": {"type": "string", "format": "date-time"}, "last_sequence": {"type": "integer", "minimum": 0}, "human_requested": {"type": "boolean"}, "unread_staff": {"type": "integer", "minimum": 0}, "closed": {"type": "boolean", "description": "Ended by the customer or resolved by staff. History remains readable; staff can reopen."}}}
+    SupportConversation: {"type": "object", "additionalProperties": false, "required": ["id", "subject", "created_at", "updated_at", "last_sequence", "human_requested", "unread_staff", "closed"], "properties": {"organization_id": {"type": "string"}, "id": {"type": "string"}, "subject": {"type": "string"}, "created_at": {"type": "string", "format": "date-time"}, "updated_at": {"type": "string", "format": "date-time"}, "last_sequence": {"type": "integer", "minimum": 0}, "human_requested": {"type": "boolean"}, "unread_staff": {"type": "integer", "minimum": 0}, "closed": {"type": "boolean", "description": "History remains readable. A customer reply reopens confirmed and inactive closures."}, "closure_reason": {"type": "string", "enum": ["confirmed", "inactive", "staff", "customer"], "description": "Why the conversation closed. Absent on open or older conversations. Inactivity does not establish success."}}}
     SupportMessage: {"type": "object", "additionalProperties": false, "required": ["id", "conversation_id", "sequence", "role", "author", "body", "created_at"], "properties": {"id": {"type": "string"}, "conversation_id": {"type": "string"}, "sequence": {"type": "integer", "minimum": 0}, "role": {"type": "string", "enum": ["customer", "staff", "ai", "system"]}, "author": {"type": "string"}, "avatar_url": {"type": "string", "format": "uri", "description": "Optional trusted Slack avatar for a staff reply. Use the screenRIG logo when absent."}, "body": {"type": "string"}, "created_at": {"type": "string", "format": "date-time"}}}
     SupportSubmission: {"type": "object", "additionalProperties": false, "required": ["conversation", "message"], "properties": {"conversation": {"$ref": "#/components/schemas/SupportConversation"}, "message": {"$ref": "#/components/schemas/SupportMessage"}}}
     SupportConversationList:
@@ -41917,6 +41990,15 @@ components:
       required: [id, screen_id, condition, state, since, muted, attention]
       description: One screen condition while it lasts. Readers treat an unknown condition as a condition they cannot name.
       properties:
+        inbox_project:
+          type: object
+          additionalProperties: false
+          description: "Source membership on scope=inbox rows only."
+          required: [id, name, organization_name]
+          properties:
+            id: {type: string}
+            name: {type: string}
+            organization_name: {type: string}
         project_id: {type: string, description: "ID of the project the alert belongs to."}
         id: {type: string, pattern: "^(?:(?:stage|qa|development)_)?alr_[A-Za-z0-9_-]{16,24}$", description: "ID of the alert."}
         screen_id: {type: string, description: "ID of the screen the alert is about."}
@@ -41943,13 +42025,14 @@ components:
       additionalProperties: false
       required: [items, next_cursor, counts]
       properties:
+        inbox_project_ids: {type: array, items: {type: string}, description: "Only for scope=inbox. Full memberships in projects with screens enabled, including projects without alerts."}
         items: {type: array, maxItems: 200, items: {$ref: "#/components/schemas/Alert"}, description: "Alerts on this page; open alerts come first, newest first."}
         next_cursor: {anyOf: [{type: string}, {type: "null"}], description: Pass back as before for the next page; null at the end.}
         counts:
           type: object
           additionalProperties: false
           required: [open, attention]
-          description: The whole project's open alerts, whatever the page and filters.
+          description: Open alerts across the requested scope, whatever the page and filters.
           properties:
             open: {type: integer, minimum: 0}
             attention: {type: integer, minimum: 0}
@@ -44422,10 +44505,10 @@ components:
             - $ref: '#/components/schemas/AdvertisingNetwork'
             - type: 'null'
         open_alerts:
-          description: GET /api/alerts?state=open&limit=1, the alert counts the rail shows.
+          description: GET /api/alerts?state=open&limit=1 with scope=inbox for ordinary members, selected project for shadows.
           $ref: '#/components/schemas/AlertList'
         reviews:
-          description: GET /api/reviews?state=all&limit=1, the review counts the rail shows.
+          description: GET /api/reviews?state=all&limit=1 with scope=inbox for ordinary members, selected project for shadows and uploaders.
           $ref: '#/components/schemas/ReviewList'
         summary:
           description: GET /api/summary, the inventory counts the rail shows.
