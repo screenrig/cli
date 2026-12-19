@@ -4287,6 +4287,71 @@ paths:
           $ref: '#/components/responses/ScreenScopePlays'
         default:
           $ref: '#/components/responses/Problem'
+  /api/screens/{id}/serial-ports:
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned project dashboard origin
+    parameters:
+      - $ref: '#/components/parameters/ResourceID'
+    get:
+      operationId: getScreenSerialPorts
+      description: >-
+        Enterprise dashboard only. Get one screen's serial connection and ordered commands. Changes require the screen revision and refuse protected targets. Enabling requires a reported port.
+      security:
+        - dashboardSession: []
+      responses:
+        '200':
+          description: Current settings, reported ports and most recent command result.
+          headers:
+            ETag: {description: Quoted screen revision., schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SerialPorts'}
+        default:
+          $ref: '#/components/responses/Problem'
+    put:
+      operationId: setScreenSerialPorts
+      description: >-
+        Enterprise dashboard only. Set one screen's serial connection and ordered commands. Changes require the screen revision and refuse protected targets. Enabling requires a reported port.
+      security:
+        - dashboardSession: []
+      parameters:
+        - {name: If-Match, in: header, required: true, schema: {type: string}, description: Current screen revision.}
+        - $ref: '#/components/parameters/OptionalIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SerialConfig'}
+      responses:
+        '200':
+          description: Current settings, reported ports and most recent command result.
+          headers:
+            ETag: {description: Quoted screen revision., schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SerialPorts'}
+        default:
+          $ref: '#/components/responses/Problem'
+    delete:
+      operationId: clearScreenSerialPorts
+      description: >-
+        Enterprise dashboard only. Clear one screen's serial connection and ordered commands. Changes require the screen revision and refuse protected targets. Enabling requires a reported port.
+      security:
+        - dashboardSession: []
+      parameters:
+        - {name: If-Match, in: header, required: true, schema: {type: string}, description: Current screen revision.}
+        - $ref: '#/components/parameters/OptionalIdempotencyKey'
+      responses:
+        '200':
+          description: Current settings, reported ports and most recent command result.
+          headers:
+            ETag: {description: Quoted screen revision., schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SerialPorts'}
+        default:
+          $ref: '#/components/responses/Problem'
   /api/screens/{id}/device-settings:
     servers:
       - url: https://screenrig.ai
@@ -19313,6 +19378,37 @@ paths:
           $ref: '#/components/responses/RuntimeProblem'
         '429':
           $ref: '#/components/responses/RuntimeRateLimitedProblem'
+        default:
+          $ref: '#/components/responses/RuntimeProblem'
+  /screen/serial:
+    servers:
+      - url: https://play.screenrig.ai
+        description: Trusted player/runtime origin
+    post:
+      operationId: syncRuntimeSerial
+      description: >-
+        Active paired Players report available ports, a launch ID once per startup and optional command results. An Enterprise screen receives the current connection and due jobs in order, claimed once before delivery. Skip expired jobs, never retry a write and close on loss of authorization. A screen outside Enterprise receives an idle response without a connection.
+      security:
+        - pairedRuntimeCookie: []
+        - nativeSessionAuthorization: []
+      x-rate-limit-policies:
+        - {name: runtime-serial, quota: 90, windowSeconds: 60}
+        - {name: runtime-health-ip, quota: 600, windowSeconds: 60, condition: untrusted}
+      x-rate-limit-admitted-response-headers: [RateLimit-Policy, RateLimit]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SerialReport'}
+      responses:
+        '200':
+          description: Serial settings and claimed jobs for this Player.
+          headers:
+            RateLimit-Policy: {$ref: '#/components/headers/RateLimitPolicy'}
+            RateLimit: {$ref: '#/components/headers/RateLimit'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SerialDelivery'}
         default:
           $ref: '#/components/responses/RuntimeProblem'
   /screen/health:
@@ -38366,6 +38462,127 @@ components:
       properties:
         log_level: {anyOf: [{type: string, enum: [debug, info, warn, error]}, {type: "null"}], description: "The lowest log level the screen's Player generates; error lines are always generated. null clears it (debug, the default). Changing it remints the manifest revision."}
         toast_level: {anyOf: [{type: string, enum: [info, alert, error]}, {type: "null"}], description: "The lowest toast level the screen's Player shows; error toasts are always shown. null clears it (alert, the default; info shows every toast). Changing it remints the manifest revision."}
+    SerialInventory:
+      type: array
+      maxItems: 32
+      items: {$ref: '#/components/schemas/SerialPort'}
+    SerialPort:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id: {type: string, pattern: '^[a-zA-Z0-9._:-]{1,128}$'}
+        name: {type: string, minLength: 1, maxLength: 100}
+    SerialHex:
+      type: array
+      minItems: 1
+      maxItems: 8
+      description: One hex write per line, up to 256 bytes each and 2048 bytes across the connection.
+      items: {type: string, pattern: '^ *([a-fA-F0-9] *[a-fA-F0-9] *){1,256}$'}
+    SerialCommand:
+      type: object
+      additionalProperties: false
+      required: [schedule, hex]
+      properties:
+        description: {type: string, maxLength: 80}
+        hex: {$ref: '#/components/schemas/SerialHex'}
+        schedule: {type: string, enum: [startup, minutely, hourly, daily, specific]}
+        days:
+          type: array
+          minItems: 1
+          maxItems: 7
+          uniqueItems: true
+          items: {type: string, enum: [mon, tue, wed, thu, fri, sat, sun]}
+        time: {type: string, description: 'HH:MM:SS for specific in the screen time zone.'}
+        start: {type: string, description: 'Inclusive HH:MM for hourly or minutely.'}
+        end: {type: string, description: 'Exclusive HH:MM. Overnight windows use the starting weekday.'}
+    SerialConnection:
+      type: object
+      additionalProperties: false
+      required: [port, name, baud_rate, data_bits, stop_bits, parity, flow_control, persistent, send_timeout_ms, receive_timeout_ms, log_responses]
+      properties:
+        port: {type: string, pattern: '^[a-zA-Z0-9._:-]{1,128}$'}
+        name: {type: string, minLength: 1, maxLength: 64}
+        baud_rate: {type: integer, enum: [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200]}
+        data_bits: {type: integer, enum: [7, 8]}
+        stop_bits: {type: integer, enum: [1, 2]}
+        parity: {type: string, enum: [none, odd, even]}
+        flow_control: {type: string, enum: [none, hardware]}
+        persistent: {type: boolean}
+        send_timeout_ms: {type: integer, minimum: 100, maximum: 5000}
+        receive_timeout_ms: {type: integer, minimum: 0, maximum: 5000}
+        log_responses: {type: boolean}
+    SerialConfig:
+      type: object
+      additionalProperties: false
+      required: [port, name, baud_rate, data_bits, stop_bits, parity, flow_control, persistent, send_timeout_ms, receive_timeout_ms, log_responses, enabled, commands_enabled, commands]
+      properties:
+        port: {type: string, pattern: '^[a-zA-Z0-9._:-]{1,128}$'}
+        name: {type: string, minLength: 1, maxLength: 64}
+        baud_rate: {type: integer, enum: [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200]}
+        data_bits: {type: integer, enum: [7, 8]}
+        stop_bits: {type: integer, enum: [1, 2]}
+        parity: {type: string, enum: [none, odd, even]}
+        flow_control: {type: string, enum: [none, hardware]}
+        persistent: {type: boolean}
+        send_timeout_ms: {type: integer, minimum: 100, maximum: 5000}
+        receive_timeout_ms: {type: integer, minimum: 0, maximum: 5000}
+        log_responses: {type: boolean}
+        enabled: {type: boolean}
+        commands_enabled: {type: boolean}
+        commands:
+          type: array
+          maxItems: 16
+          items: {$ref: '#/components/schemas/SerialCommand'}
+    SerialPorts:
+      type: object
+      required: [revision, ports]
+      properties:
+        revision: {type: integer}
+        ports: {$ref: '#/components/schemas/SerialInventory'}
+        reported_at: {type: string, format: date-time}
+        config: {$ref: '#/components/schemas/SerialConfig'}
+        last_result: {$ref: '#/components/schemas/SerialLastResult'}
+    SerialLastResult:
+      type: object
+      required: [at, status]
+      properties:
+        at: {type: string, format: date-time}
+        status: {type: string, enum: [sent, failed]}
+        cause: {type: string}
+        received_bytes: {type: integer}
+    SerialReport:
+      type: object
+      required: [ports]
+      properties:
+        ports: {$ref: '#/components/schemas/SerialInventory'}
+        startup_id: {type: string, pattern: '^[a-zA-Z0-9._:-]{8,64}$'}
+        result: {$ref: '#/components/schemas/SerialResult'}
+    SerialResult:
+      type: object
+      required: [id, status]
+      properties:
+        id: {type: string}
+        status: {type: string, enum: [sent, failed]}
+        cause: {type: string, pattern: '^[a-z][a-z0-9_]{0,39}$'}
+        received_bytes: {type: integer, minimum: 0, maximum: 1073741824}
+    SerialDelivery:
+      type: object
+      required: [jobs, poll_after_ms]
+      properties:
+        poll_after_ms: {type: integer, minimum: 1000, maximum: 900000}
+        connection: {$ref: '#/components/schemas/SerialConnection'}
+        jobs:
+          type: array
+          maxItems: 16
+          items: {$ref: '#/components/schemas/SerialJob'}
+    SerialJob:
+      type: object
+      required: [id, hex, expires_at]
+      properties:
+        id: {type: string}
+        hex: {$ref: '#/components/schemas/SerialHex'}
+        expires_at: {type: string, format: date-time}
     ScreenDeviceSettingsPatch:
       type: object
       additionalProperties: false
