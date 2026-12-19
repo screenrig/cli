@@ -5,7 +5,7 @@ import { requireToken } from "../client.js";
 import { clientFor, commandHandler, jsonBody, type CommandResult, type ResolvedCommandConfig } from "../commands.js";
 import { ExitCode } from "../exit-codes.js";
 import { quotedRevision } from "../if-match.js";
-import { usageError } from "../problems.js";
+import { unexpectedResponseError, usageError } from "../problems.js";
 import { playlistAnswerWarnings, withoutAnswerWarnings } from "../playlist-warnings.js";
 import type { CliRuntime } from "../runtime.js";
 import type { Screen, ScreenPatch } from "../adapters/protocol.js";
@@ -16,7 +16,7 @@ import {
 
 /** The one request a screen write sends: PATCH /api/screens/{id} with a ScreenPatch, or a sub-route of the screen. */
 interface ScreenWrite {
-  method: "PATCH" | "PUT" | "DELETE"; route?: string; body?: unknown;
+  method: "PATCH" | "POST" | "PUT" | "DELETE"; route?: string; body?: unknown;
   /** Default true: an Idempotency-Key, with the saved recovery entry that fingerprints the body. false for a body that holds a secret. */
   idempotent?: boolean;
 }
@@ -46,6 +46,17 @@ async function writeScreen(
     });
   } catch (error) {
     throw refusal ? refusal(error, id) : error;
+  }
+  if (write.route === "/cec") {
+    const accepted = response.body as { command?: string; command_id?: string; state?: string; expires_at?: string } | undefined;
+    if (response.status !== 202 || accepted?.command !== "cec" || accepted.state !== "sent" || !/^cmd_[A-Za-z0-9_-]{8,64}$/.test(accepted.command_id ?? "")
+      || !Number.isFinite(Date.parse(accepted.expires_at ?? ""))) {
+      throw unexpectedResponseError("Unexpected TV command response. Check screen show before sending another key.", client.requestId);
+    }
+    return {
+      envelope: jsonBody(response, client.requestId), exitCode: ExitCode.Success,
+      human: [title(id), `Command ${accepted.command_id} expires at ${accepted.expires_at}. Check screen show ${id} for the Player's result.`].join("\n"),
+    };
   }
   const revision = (response.body as Screen | undefined)?.revision;
   const lifted = playlistAnswerWarnings(response.body);
@@ -86,11 +97,19 @@ export const handleScreenDisplayOutput = commandHandler(async (args, runtime, re
     (id) => (output ? `Set display output on ${id}: ${output.mode}` : `Cleared the display output mode on ${id}`));
 }, true);
 
+export const handleScreenCec = commandHandler(async (args, runtime, resolved) => {
+  const input = flagString(args.flags, "input");
+  if (input !== undefined && !/^(?:[1-9]|1[0-5])$/.test(input)) throw usageError("--input must be a TV input number from 1 to 15.");
+  const body = input === undefined ? { action: flagString(args.flags, "action") } : { action: "input", input: Number(input) };
+  return writeScreen(args, runtime, resolved, "screen cec", { method: "POST", route: "/cec", body },
+    (id) => `Sent HDMI-CEC ${input === undefined ? body.action : "input " + input} to the Player on ${id}.`);
+}, true);
+
 export const handleScreenDisplayCec = commandHandler(async (args, runtime, resolved) => {
-  const patch = displayCecPatch(flagBool(args.flags, "on"), flagBool(args.flags, "off"), flagBool(args.flags, "clear"));
+  const patch = displayCecPatch(flagBool(args.flags, "on"), flagBool(args.flags, "off"), flagBool(args.flags, "clear"), flagString(args.flags, "keep-awake"));
   const cec = patch.display?.cec;
   return patchDeviceSetting(args, runtime, resolved, "screen display-cec", patch,
-    (id) => (cec ? `Set display CEC on ${id}: ${cec.take_input ? "the Player takes the TV's input" : "the Player leaves the TV's input alone"}` : `Cleared the display CEC setting on ${id}`));
+    (id) => cec?.keep_awake !== undefined ? `Keep screen awake on ${id}: ${cec.keep_awake ? "on" : "off"}` : (cec ? `Set display CEC on ${id}: ${cec.take_input ? "the Player takes the TV's input" : "the Player leaves the TV's input alone"}` : `Cleared the display CEC setting on ${id}`));
 }, true);
 
 export const handleScreenKioskLock = commandHandler(async (args, runtime, resolved) => {

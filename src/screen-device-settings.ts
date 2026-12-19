@@ -63,9 +63,13 @@ export function displayOutputPatch(mode: string | undefined, clear: boolean): Sc
   return { display: { output: clear ? null : { mode: displayOutputModeOption(mode!) } } };
 }
 
-/** The ScreenPatch for display.cec: --on has the Player take the TV's input, --off keeps it from, --clear removes the setting. */
-export function displayCecPatch(on: boolean, off: boolean, clear: boolean): ScreenPatch {
-  if ([on, off, clear].filter(Boolean).length !== 1) throw usageError("screen display-cec requires exactly one of --on, --off or --clear.");
+/** Change either CEC switch independently, or clear both. */
+export function displayCecPatch(on: boolean, off: boolean, clear: boolean, keepAwake?: string): ScreenPatch {
+  if ([on, off, clear, keepAwake !== undefined].filter(Boolean).length !== 1) throw usageError("screen display-cec requires exactly one of --on, --off, --clear or --keep-awake.");
+  if (keepAwake !== undefined) {
+    if (keepAwake !== "on" && keepAwake !== "off") throw usageError("--keep-awake takes on or off.");
+    return { display: { cec: { keep_awake: keepAwake === "on" } } };
+  }
   return { display: { cec: clear ? null : { take_input: on } } };
 }
 
@@ -88,6 +92,10 @@ export function displaySettingsLines(display: ScreenDisplay): string[] {
   const mode = display.brightness?.mode;
   if (mode === "auto" || mode === "fixed") lines.push(`Display brightness: ${mode}`);
   if (typeof display.output?.mode === "string") lines.push(`Display output: ${display.output.mode}`);
+  if (display.cec?.keep_awake) {
+    const armed = display.reported?.cec_keep_awake && !display.reported.stale;
+    lines.push(`Keep screen awake: on (${armed ? "last reported active" : "waiting for device"})`);
+  }
   if (typeof display.cec?.take_input === "boolean") lines.push(`Display CEC: ${display.cec.take_input ? "takes the TV's input (active source) at start and when display power turns on" : "does not take the TV's input"}`);
   return lines;
 }

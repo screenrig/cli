@@ -722,6 +722,8 @@ export interface ScreenDisplayOverride {
 
 /** The Player's latest health display report, independent of requested power. */
 export interface ScreenDisplayReported {
+  cec_keep_awake?: boolean;
+  cec_power?: "on" | "standby" | "unknown";
   power?: "on" | "off" | "standby" | "unknown";
   connected?: boolean;
   reported_at: string;
@@ -747,6 +749,7 @@ export interface ScreenDisplayOutput {
 /** display.cec: true has the Player assert HDMI-CEC active source at start and whenever display power turns on, so the TV switches to its input. */
 export interface ScreenDisplayCEC {
   take_input: boolean;
+  keep_awake?: boolean;
 }
 
 /** The display member of ScreenPatch: a member sent replaces it, null clears it, a member left out stays. */
@@ -754,7 +757,7 @@ export interface ScreenDisplayPatch {
   idle?: ScreenDisplayIdle | null;
   brightness?: ScreenDisplayBrightness | null;
   output?: ScreenDisplayOutput | null;
-  cec?: ScreenDisplayCEC | null;
+  cec?: Partial<ScreenDisplayCEC> | null;
 }
 
 /** Screen.kiosk: present only while the lock is on. */
@@ -947,7 +950,8 @@ export interface ScreenCommandWrite {
  */
 export interface ScreenCommand {
   id: string;
-  type: "reboot" | "reload" | ScreenMaintenanceCommand | "network";
+  type: "reboot" | "reload" | ScreenMaintenanceCommand | "network" | "cec";
+  cec?: { action: "volume_up" | "volume_down" | "mute" | "unmute" } | { action: "input"; input: number };
   state: "queued" | "sent" | "done" | "failed" | "expired" | "cancelled" | "superseded";
   requested_at: string;
   expires_at: string;

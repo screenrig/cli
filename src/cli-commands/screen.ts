@@ -6,7 +6,7 @@ import type { CommandHandler } from "../commands.js";
 import { handleScreenScheduleRestore, handleScreenSchedulePreview, handleScreenScheduleRevisions } from "../handlers/screen-schedule-change.js";
 import { calendarInstantOption } from "../change-control.js";
 import { handleScreenPublish, handleScreenPair, handleScreenProvision, handleScreenUpdate, handleScreenList, handleScreenShow, handleScreenStorageForecast, handleScreenAssign, handleScreenSetTimezone, handleScreenWallSet, handleScreenWallClear, handleScreenArchive, handleScreenUnarchive, handleScreenDelete, handleScreenRotatePublicId, handleScreenRecover, handleScreenReload, handleScreenToast, handleScreenPlayPage, handleScreenScreenshot, handleScreenTag, handleScreenScheduleShow, handleScreenScheduleSet, handleScreenScheduleClear, handleScreenTakeover, handleScreenTakeoverClear, handleScreenReboot, handleScreenClearCache, handleScreenRestartApp, handleScreenUpdateSoftware, handleScreenDisplay, handleScreenDisplayClear, handleScreenDisplayScheduleShow, handleScreenDisplayScheduleSet, handleScreenDisplayScheduleClear, handleScreenRebootScheduleShow, handleScreenRebootScheduleSet, handleScreenRebootScheduleClear, handleScreenUpdateScheduleSet, handleScreenUpdateScheduleClear, handleScreenVolume, handleScreenUptime, handleScreenPresence, handleScreenHealthHistory, handleScreenIdentify, handleScreenSuspend, handleScreenResume, handleScreenReplace, handleScreenCommandCancel, handleScreenLiveStart, handleScreenLiveStatus, handleScreenLiveStop, handleScreenLiveFrame } from "../handlers/screen.js";
-import { handleScreenBrightness, handleScreenDisplayCec, handleScreenDisplayIdle, handleScreenDisplayOutput, handleScreenKioskLock, handleScreenMenuPinClear, handleScreenMenuPinSet } from "../handlers/screen-device-settings.js";
+import { handleScreenBrightness, handleScreenCec, handleScreenDisplayCec, handleScreenDisplayIdle, handleScreenDisplayOutput, handleScreenKioskLock, handleScreenMenuPinClear, handleScreenMenuPinSet } from "../handlers/screen-device-settings.js";
 import { DISPLAY_BRIGHTNESS_MODES, displayIdleAfterOption, displayIdleWakeOption, displayOutputModeOption, menuPinFileOption } from "../screen-device-settings.js";
 import { durationOption, takeoverReason, takeoverUntilOption } from "../screen-control.js";
 import { expiresInOption, identifyDurationOption, MAINTENANCE, suspendMessageOption, type MaintenanceSpec } from "../screen-commands.js";
@@ -183,14 +183,23 @@ export function registerScreenCommands(root: Command, bind: CommandActionBinder)
     .action(bind(handleScreenDisplayOutput));
   requireOptionGroup(displayOutput, "exactlyOne", ["--mode", "--clear"]);
 
-  const displayCec = screen.command("display-cec").description("Have a screen's Player take the TV's HDMI input over CEC, or stop")
+  const cec = screen.command("cec").description("Send one HDMI-CEC remote key to the TV on an online screen")
+    .argument("<id>", "Screen identifier")
+    .addOption(new Option("--action <ACTION>", "Change the TV's own volume or mute state").choices(["volume_up", "volume_down", "mute", "unmute"]).conflicts("input"))
+    .addOption(new Option("--input <NUMBER>", "Switch to TV input 1 to 15").conflicts("action").argParser(positiveInteger("--input")))
+    .option("--expect-rev <REVISION>", "Optionally require this resource revision", revision)
+    .action(bind(handleScreenCec));
+  requireOptionGroup(cec, "exactlyOne", ["--action", "--input"]);
+
+  const displayCec = screen.command("display-cec").description("Set automatic HDMI input selection or wake the TV from unexpected standby")
     .argument("<id>", "Screen identifier")
     .addOption(new Option("--on", "Assert HDMI-CEC active source at start and whenever display power turns on").conflicts(["off", "clear"]))
     .addOption(new Option("--off", "Do not take the TV's input").conflicts(["on", "clear"]))
-    .addOption(new Option("--clear", "Remove the setting").conflicts(["on", "off"]))
+    .addOption(new Option("--keep-awake <STATE>", "Wake the TV from standby while the display should be on").choices(["on", "off"]).conflicts(["on", "off", "clear"]))
+    .addOption(new Option("--clear", "Remove both HDMI-CEC settings").conflicts(["on", "off"]))
     .option("--expect-rev <REVISION>", "Optionally require this resource revision", revision)
     .action(bind(handleScreenDisplayCec));
-  requireOptionGroup(displayCec, "exactlyOne", ["--on", "--off", "--clear"]);
+  requireOptionGroup(displayCec, "exactlyOne", ["--on", "--off", "--clear", "--keep-awake"]);
 
   const kioskLock = screen.command("kiosk-lock").description("Pin a screen's Player to the screen, or release it")
     .argument("<id>", "Screen identifier")
