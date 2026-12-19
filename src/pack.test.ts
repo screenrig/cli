@@ -10,6 +10,7 @@ import { crc32, gzipDeterministic, parseTar } from "./pack/archive.js";
 import { walkDirectory } from "./pack/walk.js";
 import { hoistInlineAssets } from "./pack/inline.js";
 import { DEFAULT_ARCHIVE_LIMITS } from "./pack/limits.js";
+import { injectRuntime, sha256Hex as coreSha256Hex, SDK_SCRIPT_TAG } from "./pack/release-core.js";
 import { gunzipSync } from "node:zlib";
 import { createContext, runInContext } from "node:vm";
 import { CliError } from "./problems.js";
@@ -629,4 +630,78 @@ test("refuses a path that is not plain ASCII before anything is sent", async () 
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("hoists large synthetic HTML linearly and still reports exact refusal lines", async () => {
+  const row = `<div class="row" data-a="1" data-b="2"><span id="cell">a &lt; b < 5 </123></span></div>\n`;
+  const svgStyle = `<svg><style>rect{fill:red}</style><rect width="10" height="10"/></svg>`;
+  const html = `<!doctype html>\n<html><head><style>body{margin:0}</style></head><body>\n${row.repeat(20_000)}${svgStyle}<script>void 0</script></body></html>`;
+  const start = performance.now();
+  const entries = await hoistInlineAssets([inlineEntry("index.html", html)]);
+  const elapsedMs = performance.now() - start;
+  assert.ok(elapsedMs < 2000, `expected linear HTML hoisting (<2000ms), took ${elapsedMs.toFixed(1)}ms`);
+  const rewritten = entries.find((entry) => entry.path === "index.html")!.data!.toString("utf8");
+  assert.ok(rewritten.includes(svgStyle));
+  assert.equal(entries.filter((entry) => entry.path.endsWith(".css")).length, 1);
+  assert.equal(entries.filter((entry) => entry.path.endsWith(".js")).length, 1);
+
+  const badHandler = `${row.repeat(5000)}<button onclick="go()">x</button>`;
+  await assert.rejects(
+    () => hoistInlineAssets([inlineEntry("pages/big.html", badHandler)]),
+    (error: unknown) => error instanceof CliError && error.problem.code === "inline_event_handler" && error.problem.detail.startsWith("pages/big.html:5001:"),
+  );
+
+  const badUrl = `${row.repeat(5000)}<a href="javascript:go()">x</a>`;
+  await assert.rejects(
+    () => hoistInlineAssets([inlineEntry("pages/big.html", badUrl)]),
+    (error: unknown) => error instanceof CliError && error.problem.code === "javascript_url" && error.problem.detail.startsWith("pages/big.html:5001:"),
+  );
+});
+
+test("injectRuntime reuses untouched entry and runtime buffers without mutating input", async () => {
+  const indexBytes = new TextEncoder().encode("<html><head></head><body></body></html>");
+  const binaryBytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+  const runtimeBytes = new TextEncoder().encode("window.screenrig = {};");
+  const input = [
+    { path: "assets", type: "directory" as const, size: 0 },
+    { path: "assets/data.bin", type: "file" as const, data: binaryBytes, size: binaryBytes.length },
+    { path: "index.html", type: "file" as const, data: indexBytes, size: indexBytes.length },
+  ];
+  const snapshot = input.slice();
+  const result = await injectRuntime(input, runtimeBytes);
+
+  assert.equal(input.length, snapshot.length);
+  assert.equal(input[2], snapshot[2]);
+  assert.equal(input[2]!.data, indexBytes);
+  assert.equal(result.entries.find((entry) => entry.path === "assets/data.bin")?.data, binaryBytes);
+  assert.equal(result.entries.find((entry) => entry.path === SDK_RUNTIME_PATH)?.data, runtimeBytes);
+  assert.notEqual(result.entries.find((entry) => entry.path === "index.html")?.data, indexBytes);
+  assert.equal(result.asset_sha256, createHash("sha256").update(runtimeBytes).digest("hex"));
+
+  const preMarkedBytes = new TextEncoder().encode(`<!doctype html><html><head>${SDK_SCRIPT_TAG}</head></html>`);
+  const preMarked = await injectRuntime(
+    [{ path: "index.html", type: "file", data: preMarkedBytes, size: preMarkedBytes.length }],
+    runtimeBytes,
+  );
+  assert.equal(preMarked.entries.find((entry) => entry.path === "index.html")?.data, preMarkedBytes);
+});
+
+test("release-core sha256Hex hashes strings, full views, subarrays, empty views, and SharedArrayBuffer views", async () => {
+  const expected = (input: Uint8Array | string) => createHash("sha256").update(input).digest("hex");
+
+  assert.equal(await coreSha256Hex("café-screenrig"), expected("café-screenrig"));
+
+  const backing = new Uint8Array(32);
+  for (let i = 0; i < backing.length; i += 1) backing[i] = i * 7;
+  assert.equal(await coreSha256Hex(backing), expected(backing));
+  assert.equal(await coreSha256Hex(backing.subarray(5, 21)), expected(backing.subarray(5, 21)));
+  assert.equal(await coreSha256Hex(backing.subarray(0, 10)), expected(backing.subarray(0, 10)));
+  assert.equal(await coreSha256Hex(new Uint8Array(0)), expected(new Uint8Array(0)));
+  assert.equal(await coreSha256Hex(backing.subarray(5, 5)), expected(backing.subarray(5, 5)));
+
+  const shared = new SharedArrayBuffer(16);
+  const sharedView = new Uint8Array(shared);
+  for (let i = 0; i < sharedView.length; i += 1) sharedView[i] = 255 - i;
+  assert.equal(await coreSha256Hex(sharedView), expected(sharedView));
+  assert.equal(await coreSha256Hex(sharedView.subarray(3, 11)), expected(sharedView.subarray(3, 11)));
 });

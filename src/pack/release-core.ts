@@ -63,8 +63,15 @@ export function compareUtf8(a: string, b: string): number {
 }
 
 export async function sha256Hex(data: Uint8Array | string): Promise<string> {
-  // A copy, so the digest reads a plain ArrayBuffer whatever backs the caller's bytes.
-  const bytes = typeof data === "string" ? encoder.encode(data) : new Uint8Array(data);
+  // SubtleCrypto rejects SharedArrayBuffer-backed views, so copy only when
+  // needed; otherwise use the plain ArrayBuffer or a zero-copy view of it.
+  const bytes = typeof data === "string"
+    ? encoder.encode(data)
+    : data.buffer instanceof ArrayBuffer
+      ? (data.byteOffset === 0 && data.byteLength === data.buffer.byteLength
+        ? data.buffer
+        : new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
+      : new Uint8Array(data);
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   let out = "";
   for (const byte of digest) out += byte.toString(16).padStart(2, "0");
@@ -280,6 +287,9 @@ export function admitPath(
 // refused at pack time.
 const HOIST_PREFIX = "_screenrig-inline-";
 const HTML_PATH = /\.html?$/i;
+const OPEN_TAG_NAME = /<([a-zA-Z][a-zA-Z0-9:-]*)/y;
+const CLOSE_TAG = /<\/([a-zA-Z][a-zA-Z0-9:-]*)\s*>/y;
+const INLINE_EVENT_HANDLER = /^on[a-z]+$/;
 const RAW_TEXT_ELEMENTS: Readonly<Record<string, true>> = { style: true, script: true, textarea: true, title: true };
 const HTML_VOID_ELEMENTS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
 const SVG_HTML_INTEGRATION_POINTS = new Set(["foreignobject", "desc", "title"]);
@@ -337,7 +347,8 @@ function lineAt(html: string, offset: number): number {
 }
 
 function scanTag(html: string, start: number): ScannedTag | null {
-  const nameMatch = /^<([a-zA-Z][a-zA-Z0-9:-]*)/.exec(html.slice(start));
+  OPEN_TAG_NAME.lastIndex = start;
+  const nameMatch = OPEN_TAG_NAME.exec(html);
   if (!nameMatch) return null;
   const name = nameMatch[1]!.toLowerCase();
   const attributes: ScannedAttribute[] = [];
@@ -420,11 +431,10 @@ function serializeAttributes(html: string, tag: ScannedTag, dropped: Set<string>
 
 function rejectUnsafeAttributes(path: string, html: string, tag: ScannedTag): void {
   for (const attribute of tag.attributes) {
-    const line = lineAt(html, attribute.offset);
-    if (/^on[a-z]+$/.test(attribute.name)) {
+    if (INLINE_EVENT_HANDLER.test(attribute.name)) {
       refuse(
         "inline_event_handler",
-        `${path}:${line}: inline event handler attribute '${attribute.name}' cannot be hoisted; the release host blocks inline script. Move the handler into an external script.`,
+        `${path}:${lineAt(html, attribute.offset)}: inline event handler attribute '${attribute.name}' cannot be hoisted; the release host blocks inline script. Move the handler into an external script.`,
       );
     }
     if (attribute.value !== undefined && URL_ATTRIBUTES[attribute.name] === true) {
@@ -432,7 +442,7 @@ function rejectUnsafeAttributes(path: string, html: string, tag: ScannedTag): vo
       if (normalized.startsWith("javascript:")) {
         refuse(
           "javascript_url",
-          `${path}:${line}: '${attribute.name}' uses a javascript: URL, which the release host blocks. Use an external script and an event listener instead.`,
+          `${path}:${lineAt(html, attribute.offset)}: '${attribute.name}' uses a javascript: URL, which the release host blocks. Use an external script and an event listener instead.`,
         );
       }
     }
@@ -486,7 +496,8 @@ async function transformHtml(path: string, html: string, generated: Map<string, 
       continue;
     }
     if (next === "/") {
-      const close = /^<\/([a-zA-Z][a-zA-Z0-9:-]*)\s*>/.exec(html.slice(open));
+      CLOSE_TAG.lastIndex = open;
+      const close = CLOSE_TAG.exec(html);
       if (close) {
         const name = close[1]!.toLowerCase();
         for (let depth = elements.length - 1; depth >= 0; depth -= 1) {
@@ -540,8 +551,8 @@ async function transformHtml(path: string, html: string, generated: Map<string, 
     }
     index = tag.end;
   }
+  if (cursor === 0) return html;
   if (cursor < html.length) out += html.slice(cursor);
-  if (out === "") return html;
   return out;
 }
 
@@ -633,15 +644,19 @@ export async function injectRuntime(entries: ArchiveEntry[], runtime: Uint8Array
   if (index < 0) {
     refuse("missing_index", "Application root must contain index.html");
   }
-  const cloned = entries.map((entry) => ({ ...entry, data: entry.data ? entry.data.slice() : undefined }));
-  const indexEntry = cloned[index];
+  const indexEntry = entries[index];
   if (!indexEntry?.data) {
     refuse("missing_index", "index.html has no readable contents");
   }
-  const nextHtml = encoder.encode(injectSdkTag(decoder.decode(indexEntry.data)));
-  cloned[index] = { ...indexEntry, data: nextHtml, size: nextHtml.length };
-  cloned.push({ path: SDK_RUNTIME_PATH, type: "file", data: runtime.slice(), size: runtime.length });
-  return { entries: cloned, asset_sha256: await sha256Hex(runtime) };
+  const html = decoder.decode(indexEntry.data);
+  const injectedHtml = injectSdkTag(html);
+  const out = entries.slice();
+  if (injectedHtml !== html) {
+    const nextHtml = encoder.encode(injectedHtml);
+    out[index] = { ...indexEntry, data: nextHtml, size: nextHtml.length };
+  }
+  out.push({ path: SDK_RUNTIME_PATH, type: "file", data: runtime, size: runtime.length });
+  return { entries: out, asset_sha256: await sha256Hex(runtime) };
 }
 
 // --- Release -----------------------------------------------------------------
