@@ -21,9 +21,8 @@ Players, backend services or the site.
   command bundle (the plugin directory's security scan reviews the code as
   text), with the runtime dependencies inside (`runtime-dependencies.lock.json`),
   plus `assets/`. No bundled file may exceed 256 KiB (the Claude plugin
-  directory reads no more), and the bundler fails on one. It cuts any chunk over
-  235,000 bytes into pieces by module path (`scripts/bundle-release.mjs`); a
-  single module over the limit has to be split in source.
+  directory reads no more); `scripts/bundle-release.mjs` splits large chunks by
+  module path, so a single module over the limit has to be split in source.
   `scripts/check-release-artifact.mjs` states the artifact's inventory.
 - The bundler also fails on any pattern `scripts/directory-scan.mjs` lists: the
   Claude directory reads script text as shell and holds a plugin that seems to
@@ -31,47 +30,43 @@ Players, backend services or the site.
   source: register a `set` or `export` subcommand with `subcommand()`, never
   start a clause of a message with "pass" (write "name a file"), and read the
   environment only by name in `src/host-settings.ts`.
-- `src/pack/release-core.ts` is the platform-neutral half of `app pack` (path rules, inline hoisting, runtime
-  injection, limits, the ustar writer). It imports nothing and uses only what Node and browsers share; the dashboard
-  vendors it to prepare a web app zip in the browser, so a change here changes what both send.
+- `src/pack/release-core.ts` is the platform-neutral half of `app pack`. It
+  imports nothing and uses only what Node and browsers share; the dashboard
+  vendors it to prepare a web app zip in the browser, so a change here changes
+  what both send.
 - Commands load on demand: `src/cli-commands/index.ts` maps each top-level
   command to a bundle in `src/bundles/`, which registers its commands and
   imports their handlers from `src/handlers/`; `src/commands.ts` keeps what
   bundles share. A new registration module joins a bundle there (the catalog
-  test fails otherwise); help guidance loads only for help.
+  test fails otherwise).
 - `npm-release.yml` is the only npm publication path (`RELEASING.md`).
 
 ## Application dev harness
 
-`app dev` (`src/handlers/app-dev.ts`, loaded on demand with `src/dev/`) serves a directory the way a
-Player plays it, so applications are tried before upload.
+`app dev` (`src/handlers/app-dev.ts`, with `src/dev/`) serves a directory the
+way a Player plays it.
 
-- It builds through `releaseEntries` in `src/pack/index.ts`, the same walk, inline-asset hoisting,
-  runtime injection and limits `app pack` uses; never rebuild that path in `src/dev/`.
-- The runtime trusts the harness as its parent on port 18890 only, for a release host
-  `r-<40 hex>.apps.screenrig.localhost` and the Player host `play.screenrig.localhost`; another port is
-  refused. `src/dev/csp.ts` is a copy of the backend's `releaseAssetPolicy`: change it with that function.
-- `src/dev/bridge-host.ts` is the host side of the SDK bridge. It must pass every host fixture of
-  `vendor/protocol/fixtures/sdk-bridge*` (vendored through `contracts.toml`); `sdk-integration.test.ts`
-  also runs the pinned `assets/screenrig.runtime.js` against it.
-- Device simulation lives in `src/dev/hardware.ts` (the example device), `hardware-requests.ts` (what one frame holds:
-  GPIO pull and idle, IR, UDP, serial, Bluetooth, printing) and `udp.ts` (the UDP seam). A line reads its pull when it is
-  floating; the page's written lines are driven to their `idle` level on leaving, a new context and destroy.
-  UDP sockets bind through `LoopbackUdp` (127.0.0.1 only; a datagram for any other host is recorded, never sent) and
-  tests use `SimulatedUdp`. `device.hdmi_input` is a frame `allow="camera; microphone"`, set when the frame loads, so a
-  change of that capability restarts the activation; there is no bridge message. The runtime picks the input whose label says HDMI, else the only video input.
-- The page (`src/dev/page.ts`) is plain script and style in raw strings, without a backtick or a
-  dollar-brace and with no remote URL; `server.test.ts` checks both.
+- It builds through `releaseEntries` in `src/pack/index.ts`, the same path
+  `app pack` uses; never rebuild that path in `src/dev/`.
+- The runtime trusts the harness as its parent on port 18890 only (release host
+  `r-<40 hex>.apps.screenrig.localhost`, Player host
+  `play.screenrig.localhost`). `src/dev/csp.ts` is a copy of the backend's
+  `releaseAssetPolicy`: change it with that function.
+- `src/dev/bridge-host.ts` is the host side of the SDK bridge and must pass
+  every host fixture of `vendor/protocol/fixtures/sdk-bridge*`.
+- Simulated UDP binds through `LoopbackUdp` (127.0.0.1 only; a datagram for any
+  other host is recorded, never sent).
 
 ## Rules
 
 - Edit `src/`, never `dist/`. Never hand-edit `assets/` or `src/generated/`;
   refresh them with `rig contracts sync cli`. `npm run vendor:check` (part of
-  `npm run check`) is the offline gate and `rig contracts check cli` compares
+  `npm test`) is the offline gate and `rig contracts check cli` compares
   against backend origin/main.
 - Read `assets/` only through `src/assets.ts`.
-- A command that sends a new request field must not reach `main` before the backend that accepts it is in production:
-  the backend rejects unknown fields, and the plugin rebundles `main`.
+- A command that sends a new request field must not reach `main` before the
+  backend that accepts it is in production: the backend rejects unknown
+  fields, and the plugin rebundles `main`.
 - Never PATH-swap a local checkout into an installed agent, and never
   `npm i -g screenrig` as the agent path.
 - The README must keep the exact `[security policy](SECURITY.md)`
@@ -90,9 +85,7 @@ Player plays it, so applications are tried before upload.
   not kept; only code that reads credentials or config files saved by released
   CLIs stays. Never rename backend fields to match flags.
 - Declare option relationships with `requireOptionGroup` so human help, JSON
-  help and preflight validation agree. Every command gets a working example, and
-  help states write scope, waiting and recovery where relevant. Document stdin
-  only where implemented.
+  help and preflight validation agree.
 - Output is one envelope per invocation; progress goes to stderr.
 
 ## Behavior invariants
@@ -101,21 +94,20 @@ Player plays it, so applications are tried before upload.
   of another command. Other authenticated commands fail with `not_enrolled`
   (exit 3); keep that code stable.
 - No part of a stored credential reaches stdout. Report presence through
-  `hasToken` / `describeTokenPresence` (`present` / `(none)`).
+  `hasToken` / `describeTokenPresence`.
 - `media upload` transcodes by default and requires external ffmpeg/ffprobe,
   which the CLI never bundles. H.264 is the default with no per-client fallback;
   `--codec hevc` is opt-in. Do not retune quality, bitrate or GOP values: they
   are a product decision. `--no-transcode` uploads accepted source bytes
   unchanged but does not bypass the lossy-WebP delivery policy.
-- `doctor` check status is `pass`, `warn` or `fail`; only `fail` moves the exit
-  code. A missing credential is `warn` with `next.command`.
+- `doctor`: only `fail` moves the exit code. A missing credential is `warn`
+  with `next.command`.
 - Playlist authoring: existing file or an image the agent made, `media upload`;
   live text, built-in cards; live objects, playlist primitives. Never emit native
   `text`, `box` or `line`. screenRIG generates no images.
-- Requests are never charged. An organization's agent requests are capped per minute
-  and per hour (HTTP 429 `rate_limited` with `Retry-After`); a 429 is waited out for that long,
-  never retried in a loop (`events follow` and `support follow` included). Storage is a
-  plan limit: `quota_exceeded` (413) stops the work. Live agents are one too: `agent_limit_exceeded` (409) is the plan's. Add no pay, Stripe or x402 commands.
+- A 429 is waited out for its `Retry-After`, never retried in a loop
+  (`events follow` and `support follow` included). Add no pay, Stripe or x402
+  commands.
 - Optional `log_socket` lives in the 0600 user config; there is no flag or env
   override, and a connect failure never fails the command.
 
