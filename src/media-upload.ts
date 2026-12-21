@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { open, rm } from "node:fs/promises";
+import { constants, type BigIntStats } from "node:fs";
+import { open, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { MediaCommit, MediaUploadDeclaration, MediaUploadSession, Operation } from "./adapters/protocol.js";
@@ -212,9 +212,24 @@ export async function prepareMediaUpload(
   return { bytes, commit, declaration: { filename: mediaUploadNames(filename, contentType).filename, ...commit } };
 }
 
+export interface HashedMediaFile {
+  sha256: string;
+  sourceStat: BigIntStats;
+}
+
+function sameSource(a: BigIntStats, b: BigIntStats): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+}
+
+/** Conversion reopens the source by name and changes its digest. Check the hashed file on both sides. */
+export async function assertMediaSourceUnchanged(filePath: string, source: HashedMediaFile): Promise<void> {
+  const current = await stat(filePath, { bigint: true }).catch(() => undefined);
+  if (!current || !sameSource(source.sourceStat, current)) throw usageError("Media file changed after hashing. Retry the upload.");
+}
+
 function readMediaSnapshot(filePath: string, ceiling: UploadCeiling): Promise<Buffer>;
-function readMediaSnapshot(filePath: string, ceiling: UploadCeiling, hashOnly: true): Promise<string>;
-async function readMediaSnapshot(filePath: string, ceiling: UploadCeiling, hashOnly = false): Promise<Buffer | string> {
+function readMediaSnapshot(filePath: string, ceiling: UploadCeiling, hashOnly: true): Promise<HashedMediaFile>;
+async function readMediaSnapshot(filePath: string, ceiling: UploadCeiling, hashOnly = false): Promise<Buffer | HashedMediaFile> {
   // Open first so admission and reads address the same file. NONBLOCK lets us
   // reject FIFOs without waiting for a writer; regular file reads are unaffected.
   let handle;
@@ -224,7 +239,7 @@ async function readMediaSnapshot(filePath: string, ceiling: UploadCeiling, hashO
     throw usageError("Cannot open media file for reading.");
   }
   try {
-    const before = await handle.stat();
+    const before = await handle.stat({ bigint: true });
     if (!before.isFile()) throw usageError("Media input must be a regular file.");
     if (before.size < 1) throw usageError("Media file must not be empty.");
     if (before.size > ceiling.bytes) throw usageError(ceiling.message);
@@ -232,19 +247,19 @@ async function readMediaSnapshot(filePath: string, ceiling: UploadCeiling, hashO
     // buffer even for a large video, with the same change checks as a PUT.
     const chunk = 256 * 1024;
     const hash = hashOnly ? createHash("sha256") : undefined;
-    const bytes = Buffer.allocUnsafe(hash ? Math.min(before.size, chunk) : before.size);
+    const size = Number(before.size);
+    const bytes = Buffer.allocUnsafe(hash ? Math.min(size, chunk) : size);
     let offset = 0;
-    while (offset < before.size) {
-      const { bytesRead } = await handle.read(bytes, hash ? 0 : offset, Math.min(chunk, before.size - offset), offset);
+    while (offset < size) {
+      const { bytesRead } = await handle.read(bytes, hash ? 0 : offset, Math.min(chunk, size - offset), offset);
       if (bytesRead === 0) throw usageError("Media file changed while reading; retry the upload.");
       hash?.update(bytes.subarray(0, bytesRead));
       offset += bytesRead;
     }
-    const after = await handle.stat();
-    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) {
+    if (!sameSource(before, await handle.stat({ bigint: true }))) {
       throw usageError("Media file changed while reading; retry the upload.");
     }
-    return hash ? hash.digest("hex") : bytes;
+    return hash ? { sha256: hash.digest("hex"), sourceStat: before } : bytes;
   } catch (error) {
     if (error instanceof CliError) throw error;
     throw usageError("Cannot read media file.");
@@ -431,7 +446,7 @@ export function mediaPrimitiveOfFile(filePath: string, explicitContentType?: str
 }
 
 /** SHA-256 of the local source bytes. Batch resume keys this, not the transcoded digest. */
-export async function hashLocalMediaFile(filePath: string): Promise<string> {
+export async function hashLocalMediaFile(filePath: string): Promise<HashedMediaFile> {
   return readMediaSnapshot(filePath, TRANSPORT_CEILING, true);
 }
 

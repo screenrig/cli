@@ -28,6 +28,7 @@ import {
 } from "./media-upload-batch.js";
 import { silentProgressReporter } from "./media/progress.js";
 import { DEFAULT_CODEC, DEFAULT_WEBP_QUALITY } from "./media/transcode.js";
+import { resetFfmpegToolchainCache } from "./media/ffmpeg.js";
 import { networkError } from "./problems.js";
 import { testTemp } from "./test-temp.js";
 import { FakeTransport, listPage } from "./transport/fake.js";
@@ -1380,6 +1381,54 @@ test("a batch cannot transfer a source changed after batch hashing", async (t) =
   assert.match(data.failed[0]!.problem.detail, /changed after hashing/);
   assert.equal(Object.keys((await f.state()).items).length, 1);
 });
+
+for (const change of ["replaced before", "overwritten during"]) {
+  test(`a source ${change} conversion cannot supply a batch receipt or duplicate`, async t => {
+    const f = await retryBatch(t, 2);
+    const dir = path.dirname(f.input.manifestPath);
+    const second = path.join(dir, "poster-1.png");
+    const copy = await writePng(dir, "copy.png", "bytes-1");
+    await writeManifest(dir, [path.join(dir, "poster-0.png"), second, copy]);
+    f.input.noTranscode = false;
+    f.input.concurrency = 1;
+    resetFfmpegToolchainCache();
+    t.after(resetFfmpegToolchainCache);
+    let encodes = 0, changed = false;
+    f.control.intercept = req => {
+      if (change !== "replaced before" || changed || req.path !== "/api/media/uploads") return;
+      changed = true;
+      return writePng(dir, "new.png", "changed").then(file => rename(file, second)).then(() => f.backend.request(req));
+    };
+    f.input.runtime.runProcess = async ({ args }) => {
+      let stdout = "";
+      if (args.includes("-encoders")) stdout = " V....D libwebp WebP";
+      if (args.includes("-show_streams")) stdout = JSON.stringify({ streams: [{ codec_type: "video", codec_name: "png", width: 8, height: 8 }] });
+      if (args.includes("-c:v")) {
+        encodes++;
+        if (change === "overwritten during" && !changed && args.includes(second)) {
+          changed = true;
+          await writeFile(second, "changed");
+        }
+        // An 8 by 8 VP8X canvas, enough for the delivery checks.
+        await writeFile(args.at(-1)!, Buffer.from("524946461600000057454250565038580a00000000000000070000070000", "hex"));
+      }
+      return { code: 0, signal: null, stdout, stderrTail: "" };
+    };
+    const { data } = await f.run();
+    assert.ok(changed);
+    assert.deepEqual([data.accepted, data.resumed, data.failed.length, f.puts.length], [1, 0, 2, 1]);
+    for (const failure of data.failed) assert.match(failure.problem.detail, /changed after hashing/);
+    assert.equal(Object.keys((await f.state()).items).length, 1);
+    assert.equal(encodes, change === "replaced before" ? 1 : 2);
+    await writeFile(second, "bytes-1");
+    const next = await f.run();
+    assert.deepEqual([next.data.accepted, next.data.resumed, f.puts.length], [1, 2, 2]);
+    assert.equal(next.data.items[1]!.media_id, next.data.items[2]!.media_id);
+    const completed = encodes;
+    assert.equal((await f.run()).data.resumed, 3);
+    assert.equal(encodes, completed);
+  });
+}
 
 test("a duplicate with a conflicting tag cannot inherit the first upload", async (t) => {
   const f = await retryBatch(t);

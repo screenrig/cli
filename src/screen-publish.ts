@@ -126,6 +126,7 @@ async function awaitPlayback(options: {
   wait: { timeoutMs: number; pollMs: number }; progress?: (stage: string, state?: string) => void;
 }): Promise<PlaybackResult> {
   const started = options.runtime.now().getTime();
+  const poll = () => options.client.call({ method: "GET", path: `/api/screens/${options.screenId}` });
   let screen = options.screen;
   let reported: string | undefined | null = null;
   for (;;) {
@@ -134,7 +135,11 @@ async function awaitPlayback(options: {
     if (!playback.playing && playback.state !== reported) options.progress?.("assigned", reported = playback.state);
     if (final || waited_ms + options.wait.pollMs > options.wait.timeoutMs) return { ...playback, waited_ms };
     await options.runtime.sleep(options.wait.pollMs);
-    screen = (await options.client.call({ method: "GET", path: `/api/screens/${options.screenId}` })).body;
+    // The last scheduled poll can fall on the deadline. Only a hold that still fits may extend it.
+    const remaining = started + options.wait.timeoutMs - options.runtime.now().getTime();
+    screen = (await (remaining > 0
+      ? readWithRetryAfter({ runtime: options.runtime, timeoutMs: remaining }, poll)
+      : poll())).body;
   }
 }
 

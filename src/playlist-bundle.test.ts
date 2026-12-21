@@ -462,6 +462,25 @@ test("preflight verifies exact files and ignores unlisted file contents", async 
   await rm(dir, { recursive: true, force: true });
 });
 
+test("preflight shares one verified handle per canonical file and checks every declared length", async t => {
+  const dir = await testTemp("bundle-shared-path-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const sources = bundleSources(3);
+  sources[2]!.bytes = sources[0]!.bytes;
+  await writeBundle(dir, sources);
+  const checked = await preflightPlaylistBundle(dir);
+  const handles = sources.map(source => checked.files.get(source.id)!.handle);
+  try {
+    assert.equal(handles[0], handles[2]);
+    assert.notEqual(handles[0], handles[1]);
+  } finally {
+    await checked.close();
+  }
+  assert.ok(handles.every(handle => handle.fd === -1));
+  await replaceManifest(dir, manifest => { manifest.media[2]!.bytes++; });
+  await assert.rejects(preflightPlaylistBundle(dir), /length mismatch/);
+});
+
 test("preflight rejects traversal, backslash, absolute, control, and noncanonical media paths", async () => {
   for (const hostile of ["../escape.png", "media\\escape.png", "/tmp/escape.png", "media/control\u0001.png", "media/other.png"]) {
     const dir = await testTemp("bundle-path-");
@@ -740,6 +759,36 @@ test("import dedupes exact media injectively, rewrites selectors, and performs n
   await rm(dir, { recursive: true, force: true });
 });
 
+test("an import retry preserves exact media identities and the original playlist body after a lost reply", async t => {
+  const dir = await testTemp("bundle-repeat-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const bytes = Buffer.alloc(150_000, 7);
+  const sources = ["med_FIRST", "med_SECOND", "med_THIRD", "med_FOURTH"].map(id => ({ id, filename: "hero.png", bytes }));
+  await writeBundle(dir, sources);
+  // An exact source ID later in the document cannot be taken by an earlier occurrence.
+  const existing = [remoteMedia("med_SECOND", bytes), remoteMedia("med_Z", bytes)];
+  const signed: Uint8Array[] = [];
+  const writes: TransportRequest[] = [];
+  const transport = importTransport(existing, ["med_Y", "med_A"], {
+    playlistResponse: request => {
+      writes.push(request);
+      if (writes.length === 1) throw new Error("Reply lost after creation");
+      return { status: 201, headers: {}, body: { id: "pl_CREATED", revision: 1 } };
+    },
+  });
+  const runImport = () => importPlaylistBundle({ directory: dir, runtime: runtimeForImport(signed),
+    client: new ApiClient({ transport, idempotencyKey: "same-import-key" }) });
+  await assert.rejects(runImport, (e: CliError) => e.problem.code === "bundle_import_partial");
+  existing.unshift(remoteMedia("med_Y", bytes), remoteMedia("med_A", bytes));
+  const retry = await runImport();
+  assert.deepEqual(retry.media, { total: 4, reused: 4, uploaded: 0 });
+  assert.deepEqual(signed, [bytes, bytes]);
+  assert.equal(writes[0]!.headers!["idempotency-key"], writes[1]!.headers!["idempotency-key"]);
+  assert.deepEqual(writes[0]!.body, writes[1]!.body);
+  const ids = (writes[0]!.body as any).pages[0].primitives.map((p: any) => p.selector.media_id);
+  assert.deepEqual(ids, ["med_A", "med_SECOND", "med_Y", "med_Z"]);
+});
+
 test("an iframe's reload_s, fallback_src and navigation_allowlist survive export and import", async () => {
   const dir = await testTemp("bundle-iframe-roundtrip-");
   const output = path.join(dir, "export");
@@ -817,6 +866,63 @@ test("import reuses media that a later page of the media list holds", async () =
   );
   assert.equal(transport.calls.some((call) => call.path === "/api/media/uploads"), false);
   await rm(dir, { recursive: true, force: true });
+});
+
+test("import bounds exact-ID reads in a large project and retains the original first page on fallback", async t => {
+  const dir = await testTemp("bundle-large-project-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const sources = bundleSources(2);
+  await writeBundle(dir, sources);
+  const [a, b] = sources.map(s => remoteMedia(s.id, s.bytes, { filename: s.filename }));
+  const substitute = { ...b!, id: "med_OTHER" };
+  for (const mode of ["exact", "missing", "changed"]) {
+    const transport = importTransport([]);
+    const pages: string[] = [];
+    const request = transport.request.bind(transport);
+    transport.request = async req => {
+      if (req.path !== "/api/media") return request(req);
+      const { after, ids } = req.query ?? {};
+      pages.push(after ?? ids ?? "first");
+      const page = ids ? { items: mode === "missing" ? [] : [mode === "changed" ? { ...b, sha256: sha(Buffer.from("different")) } : b] }
+        : after ? { items: [] } : { items: [substitute, a], total: 50_001, next_cursor: "rest" };
+      return { status: 200, headers: {}, body: page };
+    };
+    const result = await importPlaylistBundle({ directory: dir, client: new ApiClient({ transport }), runtime: runtimeForImport([]) });
+    assert.deepEqual(pages, ["first", sources[1]!.id, ...(mode === "exact" ? [] : ["rest"])]);
+    assert.deepEqual(result.media, { total: 2, reused: 2, uploaded: 0 });
+    const ids = (result.playlist as any).pages[0].primitives.map((p: any) => p.selector.media_id);
+    assert.deepEqual(ids, [sources[0]!.id, mode === "exact" ? sources[1]!.id : "med_OTHER"]);
+  }
+});
+
+test("a missed ID lookup at the request limit retries just the refused media page", async t => {
+  const dir = await testTemp("bundle-page-retry-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const bytes = Buffer.from("local");
+  await writeBundle(dir, [{ id: "med_SOURCE", filename: "hero.png", bytes }]);
+  for (const mode of ["ready", "repeated", "deadline"]) {
+    const transport = importTransport([]), request = transport.request.bind(transport);
+    const clock = importClock(), reads: string[] = [];
+    transport.request = async req => {
+      if (req.path !== "/api/media") return request(req);
+      const { ids, after } = req.query ?? {};
+      reads.push(ids ?? after ?? "first");
+      if (ids) return { status: 200, headers: {}, body: { items: [] } };
+      if (!after) return { status: 200, headers: {}, body: {
+        items: [remoteMedia("med_OTHER", bytes)], total: 3000, next_cursor: "second",
+      } };
+      if (after === "second") return { status: 200, headers: {}, body: { items: [], next_cursor: "last" } };
+      if (reads.length === 4 || mode === "repeated") return rateLimitResponse(reads.length);
+      return { status: 200, headers: {}, body: { items: [] } };
+    };
+    const runImport = () => importPlaylistBundle({ directory: dir, client: new ApiClient({ transport }),
+      runtime: runtimeForImport([], clock), timeoutMs: mode === "deadline" ? 4000 : undefined });
+    if (mode === "ready") assert.equal((await runImport()).media.reused, 1);
+    else await assert.rejects(runImport, (e: CliError) => e.problem.retry_after_seconds === (mode === "deadline" ? 4 : 5));
+    assert.deepEqual(reads, ["first", "med_SOURCE", "second", "last", ...(mode === "deadline" ? [] : ["last"])]);
+    assert.deepEqual(clock.sleeps, mode === "deadline" ? [] : [4000]);
+    assert.equal(transport.calls.length, mode === "ready" ? 1 : 0);
+  }
 });
 
 test("import corrects a mismatched filename before declaring or matching existing media", async (t) => {

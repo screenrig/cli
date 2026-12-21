@@ -232,6 +232,40 @@ test("card reads leave room for publish without replaying writes or bypassing a 
   }
 });
 
+test("playback polling retries a short refusal once within the remaining wait, without replaying writes", async t => {
+  for (const mode of ["ready", "at deadline", "last poll", "repeated", "long"]) {
+    const f = await fixture(t);
+    const request = f.transport.request.bind(f.transport);
+    const sleeps: number[] = [];
+    let now = Date.now(), reads = 0;
+    f.options.runtime.now = () => new Date(now);
+    f.options.runtime.sleep = async ms => { sleeps.push(ms); now += ms; };
+    f.transport.request = async req => {
+      if (req.method !== "GET" || req.path !== "/api/screens/scr_TEST" || ++reads === 1) return request(req);
+      if (reads === 3 || mode === "repeated" && reads === 4) {
+        const seconds = mode === "long" ? 61 : reads === 3 ? 4 : 2;
+        return { status: 429, headers: { "retry-after": String(seconds) }, body: { status: 429, code: "rate_limited", title: "Rate limited" } };
+      }
+      const playlist = { id: "pl_TEST1", revision: 1 };
+      return response({ id: "scr_TEST", playlist_id: playlist.id, revision: 8, online: true,
+        manifest_upgrade: reads === 2 ? { state: "preparing" }
+          : { state: "current", active_playlist: playlist, desired_revision: "man_1", active_revision: "man_1" } });
+    };
+    const timeoutMs = mode === "at deadline" ? 6000 : mode === "last poll" ? 2000 : 120_000;
+    const publish = () => publishScreen({ ...f.options, wait: { timeoutMs, pollMs: 2000 } });
+    if (mode === "ready") {
+      const result = await publish();
+      assert.equal(result.playback_verified, true);
+      assert.ok("playback" in result);
+      assert.equal(result.playback.waited_ms, 6000);
+    } else {
+      await assert.rejects(publish, (error: any) => error.problem.retry_after_seconds === (mode === "repeated" ? 2 : mode === "long" ? 61 : 4));
+    }
+    assert.deepEqual(sleeps, mode === "ready" || mode === "repeated" ? [2000, 4000] : [2000]);
+    assert.deepEqual(f.transport.calls.filter(req => req.method !== "GET").map(req => req.method), ["POST", "PATCH"]);
+  }
+});
+
 test("publish reserves one catalogue read per distinct inline type alongside saved-card details", async t => {
   for (const mode of ["wait", "exact", "stale", "timeout"]) {
     // One screen, one unrelated first page and 55 older cards leave three

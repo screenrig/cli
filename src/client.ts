@@ -1,5 +1,5 @@
 import { accessClaims } from "./oauth.js";
-import { RateLimitError } from "./rate-limits.js";
+import { RateLimitError, readWithRetryAfter, type ReadTiming } from "./rate-limits.js";
 import { projectRequest } from "./project-routing.js";
 import type { WriteRecovery } from "./write-recovery.js";
 import type { NormalizedProblem } from "./envelope.js";
@@ -76,6 +76,10 @@ export const LIST_MAX_PAGES = 50;
 
 /** listAll: no page cap (`uncapped`), and the names a route gives its cursor query parameter and items array. */
 export interface ListAllOptions {
+  /** Continue a list after inspecting its first response, retaining the same page and cursor guards. */
+  firstPage?: TransportResponse;
+  /** Allow one short Retry-After on a refused page without restarting the list. */
+  readTiming?: ReadTiming;
   uncapped?: boolean;
   cursorParam?: string;
   itemsKey?: string;
@@ -475,8 +479,13 @@ export class ApiClient {
     const start = query?.[cursorParam];
     if (start) cursors.add(start);
     let after: string | undefined;
+    const readPage = () => this.call({
+      method: "GET", path, query: after === undefined ? query : { ...query, [cursorParam]: after },
+      ...(options?.queryRepeated ? { queryRepeated: options.queryRepeated } : {}),
+    });
     for (let page = 1; ; page += 1) {
-      const response = await this.call({ method: "GET", path, query: after === undefined ? query : { ...query, [cursorParam]: after }, ...(options?.queryRepeated ? { queryRepeated: options.queryRepeated } : {}) });
+      const response = page === 1 && options?.firstPage ? options.firstPage
+        : options?.readTiming ? await readWithRetryAfter(options.readTiming, readPage) : await readPage();
       const body = response.body as Record<string, unknown> | undefined;
       const rows = body?.[itemsKey];
       if (!body || !Array.isArray(rows)) {

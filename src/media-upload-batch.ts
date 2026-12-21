@@ -8,6 +8,7 @@ import { withDirectoryLock, type ConfigFs } from "./config.js";
 import { ExitCode } from "./exit-codes.js";
 import { loggerOf } from "./log/logger.js";
 import {
+  assertMediaSourceUnchanged,
   cleanupPreparedMediaFile,
   createMediaSubmission,
   hashLocalMediaFile,
@@ -15,6 +16,7 @@ import {
   prepareMediaFileForUpload,
   StoragePutError,
   SUPPORTED_MEDIA_CONTENT_TYPES,
+  type HashedMediaFile,
   type MediaFileUploadInput,
   type PreparedMediaFile,
   waitForMediaOperation,
@@ -680,12 +682,11 @@ function exitCodeForFailures(failed: UploadBatchFailedItem[]): ExitCode {
   return ExitCode.Client;
 }
 
-interface PendingItem {
+interface PendingItem extends HashedMediaFile {
   index: number;
   duplicates: number[];
   sourcePath: string;
   displayPath: string;
-  sha256: string;
   tag?: string;
   content_type?: string;
   operationId?: string;
@@ -766,9 +767,9 @@ export async function runMediaUploadBatch(input: RunMediaUploadBatchInput): Prom
       );
     };
     for (const [index, item] of manifestItems.entries()) {
-      let sha256: string;
+      let hashed: HashedMediaFile;
       try {
-        sha256 = await hashLocalMediaFile(item.path);
+        hashed = await hashLocalMediaFile(item.path);
       } catch (error) {
         const problem = toCliError(error);
         data.failed.push({ path: item.displayPath, problem: compactProblem(problem) });
@@ -780,6 +781,7 @@ export async function runMediaUploadBatch(input: RunMediaUploadBatchInput): Prom
         );
         continue;
       }
+      const { sha256 } = hashed;
       const record = state.items[sha256];
       const first = pending.get(sha256);
       if (first) {
@@ -796,7 +798,7 @@ export async function runMediaUploadBatch(input: RunMediaUploadBatchInput): Prom
         index, duplicates: [],
         sourcePath: item.path,
         displayPath: item.displayPath,
-        sha256,
+        ...hashed,
         tag: item.tag ?? input.defaultTag,
         content_type: item.content_type,
         ...(record?.operation_id ? { operationId: record.operation_id } : {}),
@@ -984,8 +986,11 @@ async function uploadPendingItem(
     return accepted(await recovery.verify(mediaId, { declaration: prepared!.prepared.declaration, operationId, context: input.context }));
   };
   const prepare = async () => {
+    if (!input.noTranscode) await assertMediaSourceUnchanged(item.sourcePath, item);
     prepared = await prepareMediaFileForUpload(uploadInput, videoLimit);
-    if ((!prepared.transcode || prepared.transcode.passthrough) && prepared.prepared.declaration.sha256 !== item.sha256) {
+    if (prepared.transcode && !prepared.transcode.passthrough) {
+      await assertMediaSourceUnchanged(item.sourcePath, item);
+    } else if (prepared.prepared.declaration.sha256 !== item.sha256) {
       throw usageError("Media file changed after hashing. Retry the upload.");
     }
     if (item.declarationSha256 && item.declarationSha256 !== fingerprint(prepared)) throw checkpointMismatch();

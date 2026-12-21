@@ -7,7 +7,7 @@ import path from "node:path";
 import type { ApiClient } from "./client.js";
 import { ExitCode } from "./exit-codes.js";
 import { isValidIdempotencyKey } from "./ids.js";
-import { mediaReader } from "./media-id-groups.js";
+import { mediaIdGroups, mediaReader } from "./media-id-groups.js";
 import { rateLimitWindow, readWithRetryAfter, type ReadTiming } from "./rate-limits.js";
 import { quotedRevision } from "./if-match.js";
 import { acceptedFromOperation, checkpointMismatch } from "./media-upload-recovery.js";
@@ -271,7 +271,7 @@ async function holdVerifiedBundleFile(
   root: string,
   relative: string,
   expectedBytes: number,
-): Promise<{ path: string; handle: FileHandle; sha256: string }> {
+): Promise<{ path: string; handle: FileHandle; bytes: number; sha256: string }> {
   const opened = await openBundleFile(root, relative, MAX_MEDIA_BYTES);
   try {
     if (opened.info.size !== expectedBytes) {
@@ -279,10 +279,23 @@ async function holdVerifiedBundleFile(
     }
     const hash = createHash("sha256");
     for await (const chunk of opened.handle.createReadStream({ autoClose: false, start: 0 })) hash.update(chunk);
-    return { path: opened.absolute, handle: opened.handle, sha256: hash.digest("hex") };
+    return { path: opened.absolute, handle: opened.handle, bytes: opened.info.size, sha256: hash.digest("hex") };
   } catch (error) {
     await opened.handle.close();
     throw error;
+  }
+}
+
+// Each upload starts at byte zero on the verified handle. Creating a stream per
+// alias would leave a close listener on the handle until the entire import ends.
+async function* bundleBytes(handle: FileHandle, length: number): AsyncIterable<Buffer> {
+  let position = 0;
+  while (position < length) {
+    const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, length - position));
+    const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
+    if (!bytesRead) throw usageError("Bundle media ended before its verified length.");
+    position += bytesRead;
+    yield chunk.subarray(0, bytesRead);
   }
 }
 
@@ -383,18 +396,23 @@ export async function preflightPlaylistBundle(directory: string): Promise<Playli
   if (unused.length > 0) throw usageError(`Bundle manifest lists unreferenced media: ${unused.join(", ")}.`);
 
   const files = new Map<string, { path: string; handle: FileHandle }>();
+  const byPath = new Map<string, Awaited<ReturnType<typeof holdVerifiedBundleFile>>>();
   const close = async () => {
-    const held = [...files.values()];
+    const held = [...byPath.values()];
+    byPath.clear();
     files.clear();
     await Promise.allSettled(held.map((file) => file.handle.close()));
   };
   try {
     for (const item of manifest.media) {
-      const verified = await holdVerifiedBundleFile(root, item.path, item.bytes);
-      if (verified.sha256 !== item.sha256) {
-        await verified.handle.close();
-        throw usageError(`Bundle media SHA-256 mismatch for ${item.path}.`);
+      let verified = byPath.get(item.path);
+      if (!verified) {
+        verified = await holdVerifiedBundleFile(root, item.path, item.bytes);
+        byPath.set(item.path, verified);
+      } else if (verified.bytes !== item.bytes) {
+        throw usageError(`Bundle media length mismatch for ${item.path}: expected ${item.bytes}, found ${verified.bytes}.`);
       }
+      if (verified.sha256 !== item.sha256) throw usageError(`Bundle media SHA-256 mismatch for ${item.path}.`);
       files.set(item.source_id, { path: verified.path, handle: verified.handle });
     }
   } catch (error) {
@@ -796,12 +814,48 @@ function existingMediaList(input: unknown): RemoteMedia[] {
   });
 }
 
-function exactMediaMatch(candidate: RemoteMedia, source: PlaylistBundleMedia, filename: string): boolean {
-  return candidate.filename === filename &&
-    candidate.content_type === source.content_type &&
-    candidate.bytes === source.bytes &&
-    candidate.sha256 === source.sha256 &&
-    candidate.tag === source.tag;
+function mediaMatchKey(item: PlaylistBundleMedia, filename = item.filename): string {
+  return JSON.stringify([filename, item.content_type, item.bytes, item.sha256, item.tag]);
+}
+
+/** Keep the one-read path for small and empty destinations. In a large project,
+ * only a complete set of exact original IDs can beat every later candidate. */
+async function importMediaList(
+  client: ApiClient, expected: Map<string, string>, limiter: ReturnType<typeof mediaUploadAdmissionLimiter>, timing: ReadTiming,
+): Promise<RemoteMedia[]> {
+  if (!expected.size) return [];
+  const firstPage = await readWithRetryAfter(timing, () => client.call({ method: "GET", path: "/api/media" }));
+  limiter.observe(firstPage.headers);
+  const rows = existingMediaList(firstPage.body);
+  const { total, next_cursor } = firstPage.body as { total?: number; next_cursor?: string };
+  if (!next_cursor) return rows;
+
+  const fullList = async () => {
+    const all = await client.listAll("/api/media", undefined, { firstPage, readTiming: timing });
+    limiter.observe(all.headers);
+    return existingMediaList(all.body);
+  };
+  const missing = new Set(expected.keys());
+  for (const row of rows) {
+    if (!missing.delete(row.id)) continue;
+    if (expected.get(row.id) !== mediaMatchKey(row)) return fullList();
+  }
+  const groups = mediaIdGroups(missing);
+  if (!groups.length) return rows;
+  if (!rows.length || !total || !Number.isSafeInteger(total) || total <= rows.length * (1 + groups.length)) return fullList();
+  for (const group of groups) {
+    const ids = group.join(",");
+    if (ids.length > 4096) return fullList();
+    const page = await client.listAll("/api/media", { ids }, { readTiming: timing });
+    limiter.observe(page.headers);
+    const requested = new Set(group);
+    for (const row of existingMediaList(page.body)) {
+      if (!requested.delete(row.id) || expected.get(row.id) !== mediaMatchKey(row)) return fullList();
+      rows.push(row);
+    }
+    if (requested.size) return fullList();
+  }
+  return rows;
 }
 
 function rewritePlaylistIds(playlist: JsonRecord, mapping: Map<string, string>): JsonRecord {
@@ -1042,9 +1096,15 @@ export async function importPlaylistBundle(options: {
   try {
     // Validate every destination name before the first write. Older bundles
     // can carry the pre-conversion extension alongside the stored MIME type.
-    const uploads = bundle.manifest.media.map((source) => ({
-      source, ...mediaUploadNames(source.filename, source.content_type),
-    }));
+    const expected = new Map<string, string>();
+    const matches = new Map<string, { sources: string[]; destinations: string[] }>();
+    const uploads = bundle.manifest.media.map(source => {
+      const { filename, storedFilename } = mediaUploadNames(source.filename, source.content_type);
+      const key = mediaMatchKey(source, storedFilename);
+      expected.set(source.source_id, key);
+      if (!matches.has(key)) matches.set(key, { sources: [], destinations: [] });
+      return { source, filename, group: matches.get(key)! };
+    });
     if (options.updateId && options.ifMatch) {
       const target = await callPlaylist(options.client, { method: "GET", id: options.updateId });
       admissionLimiter.observe(target.headers);
@@ -1065,20 +1125,22 @@ export async function importPlaylistBundle(options: {
         );
       }
     }
-    const listing = uploads.length ? await options.client.listAll("/api/media") : undefined;
-    if (listing) admissionLimiter.observe(listing.headers);
-    const existing = listing ? existingMediaList(listing.body) : [];
-    for (const { source, filename, storedFilename } of uploads) {
-      const reusable = existing
-        .filter((candidate) => !usedDestinationIds.has(candidate.id) && exactMediaMatch(candidate, source, storedFilename))
-        .sort((left, right) => {
-          if (left.id === source.source_id) return -1;
-          if (right.id === source.source_id) return 1;
-          return left.id.localeCompare(right.id);
-        })[0];
-      if (reusable) {
-        mapping.set(source.source_id, reusable.id);
-        usedDestinationIds.add(reusable.id);
+    // Reserve same-ID matches before an earlier equivalent source can take them.
+    for (const row of await importMediaList(options.client, expected, admissionLimiter, options)) {
+      const key = mediaMatchKey(row);
+      const group = matches.get(key);
+      if (!group || usedDestinationIds.has(row.id)) continue;
+      usedDestinationIds.add(row.id);
+      if (expected.get(row.id) === key) mapping.set(row.id, row.id);
+      else group.destinations.push(row.id);
+    }
+    for (const { source, filename, group } of uploads) {
+      if (mapping.has(source.source_id)) {
+        reused += 1;
+        continue;
+      }
+      group.sources.push(source.source_id);
+      if (group.sources.length <= group.destinations.length) {
         reused += 1;
         continue;
       }
@@ -1114,7 +1176,7 @@ export async function importPlaylistBundle(options: {
         const held = bundle.files.get(source.source_id);
         if (!held) throw usageError(`Bundle media handle disappeared from preflight: ${source.source_id}.`);
         await performSignedMediaStreamPut(
-          held.handle.createReadStream({ autoClose: false, start: 0 }),
+          bundleBytes(held.handle, source.bytes),
           session,
           options.runtime.signedRawPut ?? fetchSignedRawPut(),
         );
@@ -1139,10 +1201,16 @@ export async function importPlaylistBundle(options: {
       if (!destinationId) throw usageError(`Media import operation for ${source.source_id} returned no ready media id.`);
       if (usedDestinationIds.has(destinationId)) throw usageError("Media import did not produce an injective source-to-destination mapping.");
       usedDestinationIds.add(destinationId);
-      mapping.set(source.source_id, destinationId);
+      group.destinations.push(destinationId);
       uploaded.push(destinationId);
     }
 
+    // A retry sees fresh uploads as ready media. Use the same ordering on the
+    // first write so its playlist body is stable even when a reply is lost.
+    for (const { sources, destinations } of matches.values()) {
+      destinations.sort((a, b) => a.localeCompare(b));
+      sources.forEach((source, i) => mapping.set(source, destinations[i]!));
+    }
     const playlist = rewritePlaylistIds(bundle.playlist, mapping);
     if (options.name !== undefined) playlist.name = options.name.trim();
     const playlistKey = deriveBundleIdempotencyKey(
