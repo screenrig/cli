@@ -15,7 +15,7 @@ import { effectivePlaylistText } from "./screen-control.js";
 import { folderListLines, folderRows, levelsLines, screenFolderName, sumLevels } from "./screen-folders.js";
 import { folderSubtree, screenTarget } from "./screen-fleet.js";
 import { testTemp } from "./test-temp.js";
-import { FakeTransport } from "./transport/fake.js";
+import { FakeTransport, fakeSessionJwt } from "./transport/fake.js";
 import type { TransportResponse } from "./transport/types.js";
 
 const API_URL = "https://api.screenrig.ai";
@@ -527,6 +527,36 @@ for (const count of [0, 500, 501]) {
     assert.equal(result.envelope.data.failed, count);
   });
 }
+
+test("screen screenshot --folder reads each folder of the subtree when the credential spans projects and none is selected", async t => {
+  const dir = await testTemp("screen-shot-projects-");
+  t.after(async () => { await rm(dir, { recursive: true, force: true }); });
+  const token = fakeSessionJwt({ sub: "agent:agt_EXAMPLE", sid: "grt_SHOT", exp: 4102444800, scope: "identity", projects: {
+    prj_NORTHAAAAAAAAAAAAAAAAAAA: ["screens"], prj_SOUTHAAAAAAAAAAAAAAAAAAA: ["screens"],
+  } });
+  await writeConfigAtomic(path.join(dir, "screenrig", "config.json"), { api_url: API_URL, token, identity_token: token }, realFs(dir));
+  const image = Uint8Array.from(Buffer.from("PIXELS", "utf8"));
+  const sha256 = createHash("sha256").update(image).digest("hex");
+  const members = [{ ...screen(B), folder_id: PATIO }, { ...screen(C), folder_id: CAFES }, { ...screen(A), folder_id: NORTH }];
+  const transport = new FakeTransport()
+    .on("GET", `/api/screen-folders/${NORTH}`, () => json(200, folder(NORTH, "North", null)))
+    .on("GET", "/api/screen-folders", () => json(200, { items: TREE }))
+    // ScreenAudienceQuery: an audience names one project's screens, so a list
+    // across the caller's projects answers invalid_request at audience.
+    .on("GET", "/api/screens", req => req.query?.audience !== undefined && !req.query.project
+      ? problem(400, "invalid_request", "audience names one project's screens.")
+      : json(200, { items: members.filter(row => row.folder_id === req.query?.folder), next_cursor: null }))
+    .on("POST", /^\/api\/screens\/[^/]+\/screenshot$/, () => ({ status: 202, headers: {}, body: { capture_id: "shot_AAAAAAAAAAAAAAAA", expires_at: "2026-10-29T17:00:30.000Z" } }))
+    .on("GET", /^\/api\/screens\/[^/]+\/screenshot\/status$/, () => ({ status: 200, headers: {}, body: { state: "ready", capture_id: "shot_AAAAAAAAAAAAAAAA", bytes: image.byteLength, sha256, width: 480, height: 270 } }))
+    .on("GET", /^\/api\/screens\/[^/]+\/screenshot$/, () => ({ status: 200, headers: { "content-type": "image/webp", "content-length": String(image.byteLength) }, body: image }));
+  const result = await cli(["--json", "screen", "screenshot", "--folder", NORTH, "--output", "shots"], transport, dir);
+  assert.equal(result.code, ExitCode.Success, result.stdout);
+  assert.deepEqual(transport.calls.filter(call => call.method === "GET" && call.path === "/api/screens").map(call => call.query),
+    [{ folder: NORTH }, { folder: CAFES }, { folder: PATIO }]);
+  assert.deepEqual(result.envelope.data.results.map((item: { screen_id: string; status: string }) => [item.screen_id, item.status]),
+    [[A, "ok"], [C, "ok"], [B, "ok"]]);
+  assert.deepEqual((await readdir(path.join(dir, "shots"))).sort(), [`${A}.webp`, `${B}.webp`, `${C}.webp`]);
+});
 
 test("screen screenshot --folder keeps scoped ancestry, offline screens and individual capture errors", async t => {
   const dir = await enrolled("screen-shot-scoped-");

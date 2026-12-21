@@ -630,9 +630,11 @@ for (const [status, errorCode, attempts, puts] of [
       offered++;
       return { status, errorCode, ...(status === 429 ? { retryAfterSeconds: 13 } : {}) };
     };
-    const { data } = await f.run();
+    const { data, exitCode } = await f.run();
     assert.deepEqual([data.accepted, data.attempts, offered], [0, attempts, puts]);
+    // Storage's own status sets the batch exit, as an API refusal's does.
     assert.equal(data.failed[0]?.problem.status, status);
+    assert.equal(exitCode, status === 429 ? ExitCode.RateLimited : status >= 500 ? ExitCode.Server : ExitCode.Client);
     assert.equal(f.calls.length, attempts);
     assert.equal(new Set(f.calls.map((call) => call.headers?.["idempotency-key"])).size, 1);
     assert.equal(f.sleeps.length, puts - 1);
@@ -1091,13 +1093,12 @@ for (const mode of ["present", "other owner", "moved", "gone", "denied", "retry"
   });
 }
 
-for (const shape of ["completed", "pending", "list"]) {
+for (const shape of ["pending", "list"]) {
   for (const match of ["yes", "context", "folder", "denied", "missing context"]) {
     test(`unbound ${shape} recovery verifies the actual media once (${match})`, async (t) => {
       const f = await retryBatch(t);
       const media = savedMedia();
-      const record = shape === "completed" ? { media_id: media.id, completed_at: "2026-08-14T17:00:00Z" }
-        : { operation_id: media.operation_id, idempotency_key: deriveBatchIdempotencyKey(media.sha256) };
+      const record = { operation_id: media.operation_id, idempotency_key: deriveBatchIdempotencyKey(media.sha256) };
       if (shape !== "list") await writeUploadBatchStateAtomic(f.input.statePath, {
         api_url: API_URL, project_id: PROJECT_ID, items: { [media.sha256]: record },
       }, f.input.runtime.fs, 1);
@@ -1126,7 +1127,7 @@ for (const shape of ["completed", "pending", "list"]) {
       assert.equal(f.puts.length, 0);
       if (match === "yes") {
         assert.equal(data.items[0]?.media_id, media.id);
-        assert.equal(data.items[0]?.outcome, shape === "completed" ? "resumed" : "accepted");
+        assert.equal(data.items[0]?.outcome, "accepted");
         const calls = f.calls.length;
         assert.equal((await f.run()).data.resumed, 1);
         assert.equal(f.calls.length, calls);
@@ -1137,6 +1138,46 @@ for (const shape of ["completed", "pending", "list"]) {
       }
     });
   }
+}
+
+for (const since of ["unchanged", "moved", "tagged"] as const) {
+  test(`a completed receipt from a released CLI resumes without preparing or reading its media (${since})`, async (t) => {
+    const f = await retryBatch(t, 2);
+    const dir = path.dirname(f.input.manifestPath);
+    await writeManifest(dir, [
+      path.join(dir, "poster-0.png"), path.join(dir, "poster-1.png"), await writePng(dir, "copy-0.png", "bytes-0"),
+    ]);
+    // A released CLI wrote these receipts: no request_hash, pretty-printed.
+    const ids = ["med_DONEAAAAAAAAAAAAAAAAAAAA0", "med_DONEAAAAAAAAAAAAAAAAAAAA1"];
+    const items = Object.fromEntries(ids.map((id, index) => [createHash("sha256").update(`bytes-${index}`).digest("hex"), {
+      media_id: id, completed_at: "2026-08-01T00:00:00.000Z", revision: 4, operation_id: `op_done_${index}`,
+    }]));
+    await writeFile(f.input.statePath, `${JSON.stringify({ api_url: API_URL, project_id: PROJECT_ID, items }, null, 2)}\n`, { mode: 0o600 });
+    // Since the upload the media may have moved into a folder or taken a tag.
+    f.control.intercept = (req) => {
+      const id = /^\/api\/media\/(med_\w+)$/.exec(req.path)?.[1];
+      const index = id ? ids.indexOf(id) : -1;
+      if (req.method !== "GET" || index < 0) return undefined;
+      return { status: 200, headers: {}, body: {
+        id, state: "ready", primitive: "image", operation_id: `op_done_${index}`, revision: 4, project_id: PROJECT_ID,
+        sha256: createHash("sha256").update(`bytes-${index}`).digest("hex"), bytes: 7, content_type: "image/png",
+        source_filename: `poster-${index}.png`, context: { text: "Lobby slides." },
+        ...(since === "moved" ? { folder_id: "mfd_MOVEDAAAAAAAAAAAAAAAAAA" } : {}), ...(since === "tagged" ? { tag: "Lobby" } : {}),
+      } };
+    };
+    const result = await f.run();
+    assert.deepEqual(result.data.failed, []);
+    assert.equal(result.exitCode, ExitCode.Success);
+    assert.equal(result.data.resumed, 3);
+    assert.equal(result.data.accepted, 0);
+    assert.deepEqual(result.data.items.map((item) => [item.path, item.outcome, item.media_id, item.revision]), [
+      ["./poster-0.png", "resumed", ids[0], 4], ["./poster-1.png", "resumed", ids[1], 4], ["./copy-0.png", "resumed", ids[0], 4],
+    ]);
+    assert.deepEqual(f.calls, []);
+    assert.equal(f.puts.length, 0);
+    // The receipts stay as the released CLI wrote them; no hash is added.
+    assert.deepEqual((await f.state()).items, items);
+  });
 }
 
 test("a pending batch never accepts a later replacement on the same upload", async (t) => {

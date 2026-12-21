@@ -695,7 +695,6 @@ interface PendingItem extends HashedMediaFile {
   declarationSha256?: string;
   pendingHash?: string;
   transferred?: string;
-  completedId?: string;
 }
 
 // The choices that affect preparation, in the order used by existing receipts.
@@ -802,7 +801,6 @@ export async function runMediaUploadBatch(input: RunMediaUploadBatchInput): Prom
         tag: item.tag ?? input.defaultTag,
         content_type: item.content_type,
         ...(record?.operation_id ? { operationId: record.operation_id } : {}),
-        ...(record?.media_id ? { completedId: record.media_id } : {}),
         ...(record?.idempotency_key ? { idempotencyKey: record.idempotency_key } : {}),
         ...(record?.attempt !== undefined ? { attempt: record.attempt } : {}),
         ...(record?.declaration_sha256 ? { declarationSha256: record.declaration_sha256 } : {}),
@@ -811,10 +809,13 @@ export async function runMediaUploadBatch(input: RunMediaUploadBatchInput): Prom
       });
     }
     // Keep confirmed files out of the worker pool, including their aliases.
+    // A released CLI saved completed receipts without a request hash; they
+    // resume as they always have, without preparing or reading the media.
     for (const item of pending.values()) {
       const record = state.items[item.sha256];
-      if (!record?.media_id || !record.request_hash) continue;
-      const matches = record.request_hash === completedRequest(input, item, record.media_id, record.operation_id, record.revision);
+      if (!record?.media_id) continue;
+      const matches = !record.request_hash ||
+        record.request_hash === completedRequest(input, item, record.media_id, record.operation_id, record.revision);
       for (const index of [item.index, ...item.duplicates]) {
         if (matches) await resume(index, item.sha256, record.media_id, record.revision);
         else data.failed.push({ path: manifestItems[index]!.displayPath, sha256: item.sha256, problem: compactProblem(checkpointMismatch()) });
@@ -838,18 +839,17 @@ export async function runMediaUploadBatch(input: RunMediaUploadBatchInput): Prom
               ...(outcome.revision !== undefined ? { revision: outcome.revision } : {}),
               ...(outcome.operationId ? { operation_id: outcome.operationId } : {}),
             });
-            const result = item.completedId ? "resumed" : "accepted";
-            data[result] += 1;
+            data.accepted += 1;
             ordered[item.index] = {
               path: item.displayPath,
               source_filename: path.basename(item.sourcePath),
               sha256: item.sha256,
-              outcome: result,
+              outcome: "accepted",
               media_id: outcome.mediaId,
               ...(outcome.revision !== undefined ? { revision: outcome.revision } : {}),
             };
             for (const index of item.duplicates) await resume(index, item.sha256, outcome.mediaId, outcome.revision);
-            span.finish({ id: outcome.mediaId, params: { outcome: result } });
+            span.finish({ id: outcome.mediaId, params: { outcome: "accepted" } });
             for (const warning of outcome.warnings) {
               warnings.push({ code: warning.code, message: `${path.basename(item.sourcePath)}: ${warning.message}` });
             }
@@ -978,8 +978,7 @@ async function uploadPendingItem(
       await checkpoint(file);
     },
   }, file);
-  let step: UploadStep = item.completedId ? { kind: "verify", mediaId: item.completedId }
-    : operationId ? { kind: "resume", operationId } : { kind: "submit" };
+  let step: UploadStep = operationId ? { kind: "resume", operationId } : { kind: "submit" };
   const verify = async (mediaId: string) => {
     // A failed verification retries just the read, never the transfer.
     step = { kind: "verify", mediaId };

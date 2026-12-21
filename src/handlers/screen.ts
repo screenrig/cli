@@ -1709,7 +1709,7 @@ export async function screenScreenshotFleet(args: ParsedArgs, runtime: CliRuntim
   if (selector.by === "ids") {
     ids = selector.screen_ids;
   } else {
-    let query: Record<string, string>;
+    let queries: Record<string, string>[];
     let byFolder: Map<string, Screen[]> | undefined;
     if (selector.by === "folder") {
       // Keep the folder permission check and the visible tree. An ancestor
@@ -1719,19 +1719,24 @@ export async function screenScreenshotFleet(args: ParsedArgs, runtime: CliRuntim
       const folders = ((await client.call({ method: "GET", path: "/api/screen-folders" })).body as { items?: ScreenFolder[] } | undefined)?.items;
       if (!Array.isArray(folders)) throw usageError("Screen folder list response does not match the generated ScreenFolderList contract.");
       const subtree = folderSubtree(folders, root);
-      if (subtree.length === 1) {
-        query = { folder: root };
-      } else {
-        // A folder audience selects the whole subtree in one paged list.
-        query = { audience: JSON.stringify({ folder: root }) };
+      if (subtree.length > 1 && client.singleProjectScope) {
+        // A folder audience selects the whole subtree in one paged list, but
+        // it names one project's screens: a list across projects refuses it.
+        queries = [{ audience: JSON.stringify({ folder: root }) }];
         byFolder = new Map(subtree.map(id => [id, []]));
+      } else {
+        queries = subtree.map(folder => ({ folder }));
       }
     } else {
-      query = selector.by === "tag" ? { tag: selector.tag } : { audience: JSON.stringify(selector.audience) };
+      queries = [selector.by === "tag" ? { tag: selector.tag } : { audience: JSON.stringify(selector.audience) }];
     }
-    const listed = await client.listAll("/api/screens", query, { uncapped: true });
-    const items = (listed.body as { items?: Screen[] } | undefined)?.items;
-    if (!Array.isArray(items)) throw usageError("Screen list response does not match the generated ScreenList contract.");
+    const items: Screen[] = [];
+    for (const query of queries) {
+      const listed = await client.listAll("/api/screens", query, { uncapped: true });
+      const page = (listed.body as { items?: Screen[] } | undefined)?.items;
+      if (!Array.isArray(page)) throw usageError("Screen list response does not match the generated ScreenList contract.");
+      items.push(...page);
+    }
     let active = items.filter(screen => screen?.state === "active" && typeof screen.id === "string");
     if (byFolder) {
       // Preserve parent-first folder order and the list order within each.
