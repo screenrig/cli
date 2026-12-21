@@ -31,13 +31,19 @@ interface Journal {
   warnings?: PlaylistWarningItem[];
 }
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-async function savedCardRevisions(
-  document: any, projectId: string, singleProject: boolean, read: (path: string) => Promise<unknown>,
-): Promise<Pick<Resource, "id" | "revision">[]> {
-  const ids = new Set<string>();
+function publishCards(document: any) {
+  const saved = new Set<string>(), inline = new Set<string>();
   for (const page of document.pages ?? []) for (const { primitive: item } of flatPrimitives(page.primitives)) {
-    if (item.primitive === "card" && typeof item.card === "string" && /^(?:(?:stage|qa|development)_)?crd_/.test(item.card)) ids.add(cardUid(item.card));
+    if (item.primitive !== "card" || typeof item.card !== "string") continue;
+    if (/^(?:(?:stage|qa|development)_)?crd_/.test(item.card)) saved.add(cardUid(item.card));
+    else inline.add(item.card);
   }
+  return { saved, inline };
+}
+
+async function savedCardRevisions(
+  ids: ReadonlySet<string>, projectId: string, singleProject: boolean, read: (path: string) => Promise<unknown>,
+): Promise<Pick<Resource, "id" | "revision">[]> {
   // Cards have no ids filter. For a larger set, try one page of project
   // summaries, never a walk through the project's unrelated saved cards.
   const revisions = new Map<string, number | undefined>();
@@ -154,6 +160,7 @@ export async function publishScreen(options: {
       reason: "Read the project's effective capabilities before publishing an ad-bearing playlist; an advertising-only project cannot publish playlists.",
     });
   }
+  const { saved, inline } = publishCards(document);
   const fingerprint = digest(JSON.stringify([options.apiUrl, project.id, screenId, expected, document, options.requestedKey ?? ""]));
   const directory = path.join(path.dirname(options.configPath), "publishes");
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -215,19 +222,19 @@ export async function publishScreen(options: {
   let publishAfter = 0;
   const read = async (path: string) => {
     const { headers, body } = await readWithRetryAfter(options, () => client.call({ method: "GET", path }));
-    // A page of unrelated cards can leave many detail reads. Allow a short
-    // disclosed window to reset before starting create, assign and verify.
+    // After the saved-card reads, validation still fetches one schema per
+    // distinct inline type before create, assign and verify.
     publishAfter = 0;
     for (const member of headers.ratelimit?.split(",") ?? []) {
       const window = rateLimitWindow(member);
       if (window && (window.scope === "api-request-org-minute" || window.scope === "api-request-org")
-        && window.remaining < 3 && window.seconds <= 60) {
+        && window.remaining < inline.size + 3 && window.seconds <= 60) {
         publishAfter = Math.max(publishAfter, options.runtime.now().getTime() + window.seconds * 1000);
       }
     }
     return body;
   };
-  const readCards = async () => currentCards ??= await savedCardRevisions(document, projectId, client.singleProjectScope, read);
+  const readCards = async () => currentCards ??= await savedCardRevisions(saved, projectId, client.singleProjectScope, read);
   const readScreen = async () => resource(await read(`/api/screens/${screenId}`), "screen");
   const save = async () => {
     const temporary = `${journalPath}.${randomUUID()}.tmp`;
@@ -315,7 +322,7 @@ export async function publishScreen(options: {
       await checkTarget();
       const cards = await readCards();
       const delay = publishAfter - options.runtime.now().getTime();
-      if (cards.length && delay > 0) {
+      if ((cards.length || inline.size) && delay > 0) {
         if (options.timeoutMs && delay >= options.timeoutMs) throw timeoutError("Waiting for the request limit to reset before publishing would exceed --timeout.");
         await options.runtime.sleep(delay);
         if (expected !== undefined) await checkTarget();

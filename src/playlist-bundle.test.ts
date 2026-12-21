@@ -128,7 +128,6 @@ function exportTransport(bytes: Uint8Array, options: { playlist?: unknown; heade
       body: options.playlist ?? playlist(mediaPrimitive({ by: "id", media_id: id })),
     }))
     .on("GET", `/api/media/${id}`, () => ({ status: 200, headers: {}, body: item }))
-    .on("HEAD", `/api/media/${id}/content`, () => ({ status: 200, headers, body: undefined }))
     .onDownload("GET", `/api/media/${id}/content`, () => ({
       status: 200,
       headers,
@@ -332,7 +331,7 @@ test("exports through a private sibling, streams bytes, verifies headers and has
   assert.equal(savedPlaylist.pages[0].primitives[0].selector.by, "id");
   assert.equal(savedManifest.selector_policy, "snapshot");
   assert.equal(savedManifest.comments_policy, "excluded");
-  assert.deepEqual(transport.calls.map((call) => call.method), ["GET", "GET", "HEAD", "GET"]);
+  assert.deepEqual(transport.calls.map((call) => call.method), ["GET", "GET", "GET"]);
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -349,16 +348,20 @@ test("export fails closed on existing destination and cleans temporary output on
   }), /already exists/);
   assert.deepEqual(existingTransport.calls.map((call) => call.path), []);
 
-  for (const [name, transport] of [
-    ["type", exportTransport(bytes, { headers: { "content-type": "video/mp4" } })],
-    ["hash", exportTransport(bytes, { body: Uint8Array.from([1, 2, 3, 9]) })],
+  for (const [name, transport, message] of [
+    ["type", exportTransport(bytes, { headers: { "content-type": "video/mp4" } }), /Content-Type/],
+    ["length", exportTransport(bytes, { headers: { "content-length": "3" } }), /Content-Length/],
+    ["etag", exportTransport(bytes, { headers: { etag: '"other"' } }), /ETag/],
+    ["short", exportTransport(bytes, { body: bytes.subarray(1) }), /ended before the declared length/],
+    ["long", exportTransport(bytes, { body: Uint8Array.from([...bytes, 5]) }), /exceeded the declared length/],
+    ["hash", exportTransport(bytes, { body: Uint8Array.from([1, 2, 3, 9]) }), /SHA-256/],
   ] as const) {
     const output = path.join(dir, name);
     await assert.rejects(() => exportPlaylistBundle({
       playlistId: "pl_SOURCE",
       outputDirectory: output,
       client: new ApiClient({ transport, token: "token" }),
-    }));
+    }), message);
     await assert.rejects(() => lstat(output), /ENOENT/);
     const leftovers = (await import("node:fs/promises")).readdir(dir);
     assert.equal((await leftovers).some((entry) => entry.startsWith(`.${name}.tmp-`)), false);
@@ -637,7 +640,7 @@ function importTransport(
   });
   transport.on("POST", /^\/api\/media\/uploads\/upload_\d+\/commit$/, (req) => {
     const index = req.path.match(/upload_(\d+)/)?.[1] ?? "0";
-    return { status: 202, headers: {}, body: { id: `op_${index}`, state: "queued" } };
+    return { status: 202, headers: {}, body: { id: `op_${index}`, kind: "media.upload", state: "queued" } };
   });
   transport.on("GET", /^\/api\/operations\/op_\d+$/, (req) => {
     const operationId = req.path.split("/").pop()!;
@@ -862,6 +865,81 @@ test("import uploads missing media serially without transcoding, preserves decla
   assert.ok(methods.indexOf("POST /api/media/uploads/upload_0/commit") < methods.indexOf("POST /api/media/uploads" , methods.indexOf("POST /api/media/uploads") + 1));
   assert.equal(transport.calls.at(-1)?.path, "/api/playlists");
   await rm(dir, { recursive: true, force: true });
+});
+
+test("import resumes a lost commit response with the original action and skips only a confirmed transfer", async t => {
+  const dir = await testTemp("bundle-replay-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const source = bundleSources(1)[0]!;
+  await writeBundle(dir, [source]);
+  for (const state of ["queued", "running", "uncommitted"]) {
+    const signed: Uint8Array[] = [];
+    const transport = importTransport([], ["med_READY"]);
+    const request = transport.request.bind(transport);
+    let session: TransportResponse | undefined, commits = 0;
+    transport.request = async req => {
+      const response = await request(req);
+      if (req.path === "/api/media/uploads") {
+        if (!session) session = response;
+        else {
+          const operation = { id: "op_0", kind: "media.upload", state, stage: "commit_requested" };
+          return state === "uncommitted" ? session : { ...session, body: { ...session.body as object, operation } };
+        }
+      }
+      if (req.path.endsWith("/commit") && ++commits === 1) throw new Error("commit response interrupted");
+      return response;
+    };
+    const runImport = () => importPlaylistBundle({ directory: dir, runtime: runtimeForImport(signed),
+      client: new ApiClient({ transport, idempotencyKey: "portable-key" }) });
+    await assert.rejects(runImport, (err: CliError) => err.problem.code === "bundle_import_partial");
+    assert.equal((await runImport()).media.uploaded, 1);
+    assert.equal(signed.length, state === "uncommitted" ? 2 : 1, state);
+    for (const [path, phase] of [["/api/media/uploads", "media-declare"], ["/api/media/uploads/upload_0/commit", "media-commit"]] as const) {
+      const calls = transport.calls.filter(req => req.path === path);
+      assert.equal(calls.length, 2);
+      assert.deepEqual(calls[1]!.body, calls[0]!.body);
+      const key = deriveBundleIdempotencyKey("portable-key", phase, source.id);
+      assert.deepEqual(calls.map(req => req.headers?.["idempotency-key"]), [key, key]);
+    }
+    assert.deepEqual(transport.calls.slice(-2).map(req => req.path), ["/api/operations/op_0", "/api/playlists"]);
+    assert.equal(transport.calls.filter(req => req.path === "/api/playlists").length, 1);
+    const written = transport.calls.at(-1)!.body as { pages: Array<{ primitives: Array<{ selector: unknown }> }> };
+    assert.deepEqual(written.pages[0]!.primitives[0]!.selector, { by: "id", media_id: "med_READY" });
+  }
+});
+
+test("a replayed import cannot adopt a conflicting commit, another owner or a replacement", async t => {
+  const dir = await testTemp("bundle-owner-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeBundle(dir, bundleSources(1));
+  for (const failure of ["conflict", "commit", "operation", "project", "replacement"]) {
+    const signed: Uint8Array[] = [];
+    const transport = importTransport([]);
+    const request = transport.request.bind(transport);
+    transport.request = async req => {
+      const response = await request(req);
+      const body = response.body as Record<string, unknown>;
+      if (req.path === "/api/media/uploads") {
+        body.operation = { id: "op_0", project_id: "prj_LOCAL", kind: "media.upload", state: "running", stage: "commit_requested" };
+      } else if (req.path.endsWith("/commit")) {
+        if (failure === "conflict") return { status: 409, headers: {}, body: { status: 409, code: "idempotency_mismatch", title: "Conflict" } };
+        if (failure === "commit") body.id = "op_1";
+      } else if (req.path.startsWith("/api/operations/")) {
+        if (failure === "operation") body.id = "op_1";
+        if (failure === "project") body.project_id = "prj_OTHER";
+        if (failure === "replacement") body.result = { media_id: "med_EXISTS", version: 2 };
+      }
+      return response;
+    };
+    await assert.rejects(() => importPlaylistBundle({ directory: dir, runtime: runtimeForImport(signed),
+      client: new ApiClient({ transport, idempotencyKey: "portable-key" }) }), (err: CliError) =>
+      err.problem.code === "bundle_import_partial" && err.problem.errors.length === 0);
+    assert.equal(signed.length, 0, failure);
+    assert.equal(transport.calls.filter(req => req.path.endsWith("/commit")).length, 1);
+    assert.deepEqual(transport.calls.filter(req => req.path.startsWith("/api/operations/")).map(req => req.path),
+      failure === "commit" || failure === "conflict" ? [] : ["/api/operations/op_0"]);
+    assert.equal(transport.calls.some(req => req.path === "/api/playlists"), false);
+  }
 });
 
 test("import paces the twenty-first missing media declaration without delaying the first twenty", async () => {
@@ -1414,12 +1492,12 @@ test("an untouched 40-image folder export imports into an empty project with eve
     });
     for (const { item, bytes } of media) {
       const headers = { "content-type": item.content_type, "content-length": String(bytes.byteLength), etag: `"${item.sha256}"` };
-      transport.on("HEAD", `/api/media/${item.id}/content`, () => ({ status: 200, headers, body: undefined }))
-        .onDownload("GET", `/api/media/${item.id}/content`, () => ({ status: 200, headers, body: byteStream(bytes) }));
+      transport.onDownload("GET", `/api/media/${item.id}/content`, () => ({ status: 200, headers, body: byteStream(bytes) }));
     }
     const directory = path.join(dir, "bundle");
     const exported = await exportPlaylistBundle({ playlistId: source.id, outputDirectory: directory, client: new ApiClient({ transport, token: "token" }) });
     assert.equal(exported.media_count, 40);
+    assert.equal(transport.calls.length, 43, "playlist, selector, metadata and one download per file");
     const manifest = JSON.parse(await readFile(path.join(directory, PLAYLIST_BUNDLE_MANIFEST), "utf8")) as PlaylistBundleManifest;
     const bySourceId = new Map(media.map(item => [item.item.id, item]));
     const destinationIds = manifest.media.map(item => bySourceId.get(item.source_id)!.destinationId);
@@ -1533,13 +1611,12 @@ test("export batches metadata in bounded project and Library lists before downlo
       return listPage(req, items.map(id => remoteMedia(id, bytes, { library })), 60);
     })
     .on("GET", "/api/media/" + ids[110], () => ({ status: 200, headers: {}, body: remoteMedia(ids[110]!, bytes) }))
-    .on("HEAD", "/api/media/" + ids[0] + "/content", () => ({ status: 200, headers, body: undefined }))
     .onDownload("GET", "/api/media/" + ids[0] + "/content", () => ({ status: 200, headers, body: byteStream(bytes) }));
   const client = new ApiClient({ transport, projectId: project, token: fakeSessionJwt({ exp: 4_000_000_000, projects: { [project]: [] } }) });
   const outputDirectory = path.join(dir, "bundle");
   const result = await exportPlaylistBundle({ client, playlistId: source.id, outputDirectory });
   assert.equal(result.media_count, ids.length);
-  assert.deepEqual(transport.calls.map(req => req.method), ["GET", "GET", "GET", "GET", "GET", "HEAD", "GET"]);
+  assert.deepEqual(transport.calls.map(req => req.method), ["GET", "GET", "GET", "GET", "GET", "GET"]);
   const manifest: PlaylistBundleManifest = JSON.parse(await readFile(path.join(outputDirectory, PLAYLIST_BUNDLE_MANIFEST), "utf8"));
   assert.deepEqual(manifest.media.map(row => row.source_id), ids);
   assert.deepEqual(await readdir(path.join(outputDirectory, "media")), [sha(bytes) + ".png"]);
@@ -1575,8 +1652,8 @@ test("export retries only the refused read once, within timeout, and never keeps
     if (variant === "cancel") clock.sleep = async () => { throw new Error("cancelled"); };
     const transport = exportTransport(Buffer.from([1, 2, 3]));
     const request = transport.request.bind(transport), download = transport.download.bind(transport);
-    let heads = 0, gets = 0;
-    transport.request = async req => req.method === "HEAD" && ++heads === 1 && variant === "recover" ? rateLimitResponse(1) : request(req);
+    let details = 0, gets = 0;
+    transport.request = async req => req.path === "/api/media/med_SOURCE" && ++details === 1 && variant === "recover" ? rateLimitResponse(1) : request(req);
     transport.download = async req => {
       if (++gets === 2 && variant === "recover") return download(req);
       const refusal = rateLimitResponse(variant === "hourly" ? 3600 : gets + 1);
@@ -1586,12 +1663,12 @@ test("export retries only the refused read once, within timeout, and never keeps
       outputDirectory: path.join(dir, variant), runtime: clock, timeoutMs: variant === "timeout" ? 1500 : undefined });
     if (variant === "recover") {
       await runExport();
-      assert.equal(heads, 2);
+      assert.equal(details, 2);
       assert.deepEqual(clock.sleeps, [1000, 2000]);
     } else {
       await assert.rejects(runExport, (error: CliError) => variant === "cancel" ? error.message === "cancelled"
         : error.problem.retry_after_seconds === (variant === "hourly" ? 3600 : variant === "twice" ? 3 : 2));
-      assert.equal(heads, 1);
+      assert.equal(details, 1);
       assert.deepEqual(clock.sleeps, variant === "twice" ? [2000] : []);
     }
     assert.equal(gets, ["recover", "twice"].includes(variant) ? 2 : 1);

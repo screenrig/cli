@@ -231,3 +231,45 @@ test("card reads leave room for publish without replaying writes or bypassing a 
     assert.deepEqual(waits, mode === "timeout" ? [] : [3000]);
   }
 });
+
+test("publish reserves one catalogue read per distinct inline type alongside saved-card details", async t => {
+  for (const mode of ["wait", "exact", "stale", "timeout"]) {
+    // One screen, one unrelated first page and 55 older cards leave three
+    // requests. The two schemas would put assignment at request 61.
+    const f = await fixture(t, "", undefined, mode === "exact" ? 53 : 55);
+    const pages = f.options.document.pages;
+    for (const card of ["text", "clock", "text"]) {
+      const page = structuredClone(pages[0]!);
+      page.id = "page-" + pages.length;
+      page.primitives[0]!.card = card;
+      pages.push(page);
+    }
+    f.transport.on("GET", "/api/cards", () => response({ items: [], next_cursor: "more" }));
+    f.transport.on("GET", /^\/api\/card-types\//, req => response({
+      id: req.path.split("/").at(-1), major: 1, layouts: ["full"], params_schema: { type: "object" },
+    }));
+    const request = f.transport.request.bind(f.transport);
+    const waits: number[] = [];
+    let spent = 0, now = Date.now();
+    f.options.runtime.now = () => new Date(now);
+    f.options.runtime.sleep = async ms => { waits.push(ms); now += ms; spent = 0; };
+    f.transport.request = async req => {
+      if (req.path === "/api/project") return request(req);
+      if (++spent > 60) return { status: 429, headers: { "retry-after": "4" }, body: { code: "rate_limited", status: 429, title: "Rate limited" } };
+      if (mode === "stale" && waits.length && req.path === "/api/screens/scr_TEST") return response({ id: "scr_TEST", revision: 8 });
+      const result = await request(req);
+      result.headers.ratelimit = `"api-request-org-minute";r=${60 - spent};t=4, "api-request-org";r=75;t=800`;
+      return result;
+    };
+    const publish = () => publishScreen({ ...f.options, revision: "7", timeoutMs: mode === "timeout" ? 4000 : undefined });
+    if (mode === "timeout" || mode === "stale") {
+      await assert.rejects(publish, (error: any) => error.problem.code === (mode === "timeout" ? "timeout" : "revision_conflict"));
+      assert.equal(f.created.size, 0);
+    } else {
+      assert.equal((await publish()).assignment_verified, true);
+      assert.deepEqual(f.transport.calls.filter(req => req.method !== "GET").map(req => req.method), ["POST", "PATCH"]);
+      assert.equal(f.transport.calls.filter(req => req.path.startsWith("/api/card-types/")).length, 2);
+    }
+    assert.deepEqual(waits, mode === "timeout" || mode === "exact" ? [] : [4000]);
+  }
+});

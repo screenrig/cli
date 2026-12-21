@@ -10,7 +10,9 @@ import { isValidIdempotencyKey } from "./ids.js";
 import { mediaReader } from "./media-id-groups.js";
 import { rateLimitWindow, readWithRetryAfter, type ReadTiming } from "./rate-limits.js";
 import { quotedRevision } from "./if-match.js";
+import { acceptedFromOperation, checkpointMismatch } from "./media-upload-recovery.js";
 import {
+  mediaCommitRequested,
   mediaExtension,
   mediaUploadNames,
   performSignedMediaStreamPut,
@@ -604,8 +606,8 @@ async function writePrivateJson(filename: string, value: unknown): Promise<void>
 }
 
 async function streamMediaToFile(client: ApiClient, media: RemoteMedia, filename: string, timing: ReadTiming): Promise<void> {
-  const head = await readWithRetryAfter(timing, () => client.call({ method: "HEAD", path: `/api/media/${media.id}/content` }));
-  validateMediaHeaders(head.headers, media);
+  // Validate the response we will actually save. A separate HEAD would
+  // spend a second request for the same object.
   const response = await readWithRetryAfter(timing, () => client.download({ method: "GET", path: `/api/media/${media.id}/content` }));
   try {
     validateMediaHeaders(response.headers, media);
@@ -833,9 +835,11 @@ function rewritePlaylistIds(playlist: JsonRecord, mapping: Map<string, string>):
   return output;
 }
 
-function mediaIdFromOperation(operation: Operation): string | undefined {
-  const id = operation.result?.media_id;
-  return typeof id === "string" && MEDIA_ID_PATTERN.test(id) ? id : undefined;
+function checkUploadOwner(owner: Operation, operation: Operation): void {
+  if (operation?.id !== owner.id || operation.kind !== "media.upload" ||
+      (owner.project_id !== undefined && operation.project_id !== undefined && operation.project_id !== owner.project_id)) {
+    throw checkpointMismatch();
+  }
 }
 
 function writeImportProgress(runtime: CliRuntime, message: string): void {
@@ -874,21 +878,21 @@ function mediaUploadAdmissionLimiter(runtime: CliRuntime, timeoutMs?: number) {
         if (admissions.length > FALLBACK_ADMISSIONS_PER_MINUTE) admissions.shift();
       }
     },
-    async waitForSlot(phase: "declare" | "commit" | "playlist"): Promise<void> {
+    async waitForSlot(phase: "admission" | "commit" | "playlist"): Promise<void> {
       const now = runtime.now().getTime();
       let until = now;
       for (const [scope, budget] of budgets) {
-        if (scope === admission && phase !== "declare") continue;
-        const needed = phase === "declare" && scope !== admission ? 3 : 1;
+        if (scope === admission && phase !== "admission") continue;
+        const needed = phase === "admission" && scope !== admission ? 3 : 1;
         if (budget.remaining < needed) until = Math.max(until, budget.until);
       }
-      if (phase === "declare" && !disclosed && admissions.length === FALLBACK_ADMISSIONS_PER_MINUTE) {
+      if (phase === "admission" && !disclosed && admissions.length === FALLBACK_ADMISSIONS_PER_MINUTE) {
         until = Math.max(until, admissions[0]! + MEDIA_UPLOAD_ADMISSION_WINDOW_MS);
       }
       if (until <= now) return;
       const waitMs = until - now;
       const seconds = Math.ceil(waitMs / 1000);
-      const action = phase === "declare" ? "media upload admission" : phase === "commit" ? "media upload commit" : "the playlist write";
+      const action = phase === "admission" ? "media upload admission" : phase === "commit" ? "media upload commit" : "the playlist write";
       if (timeoutMs && waitMs >= timeoutMs) throw timeoutError(`Waiting ${seconds} seconds for ${action} would exceed --timeout.`);
       writeImportProgress(runtime, `Playlist import is waiting ${seconds} seconds for ${action}.`);
       await runtime.sleep(waitMs);
@@ -906,7 +910,7 @@ async function declareBundleMediaUpload(options: {
 }): Promise<Awaited<ReturnType<ApiClient["call"]>>> {
   let rateLimitRetries = 0;
   while (true) {
-    await options.limiter.waitForSlot("declare");
+    await options.limiter.waitForSlot("admission");
     try {
       const response = await options.client.call({
         method: "POST",
@@ -1100,14 +1104,21 @@ export async function importPlaylistBundle(options: {
       if (header(declarationResponse.headers, "cache-control") !== "private, no-store") {
         throw usageError("Media upload declaration did not return the required private, no-store cache policy.");
       }
-      const session = validateMediaUploadSession(declarationResponse.body as MediaUploadSession, options.runtime.now().getTime());
-      const held = bundle.files.get(source.source_id);
-      if (!held) throw usageError(`Bundle media handle disappeared from preflight: ${source.source_id}.`);
-      await performSignedMediaStreamPut(
-        held.handle.createReadStream({ autoClose: false, start: 0 }),
-        session,
-        options.runtime.signedRawPut ?? fetchSignedRawPut(),
-      );
+      const declaration = declarationResponse.body as MediaUploadSession;
+      const session = validateMediaUploadSession(declaration, options.runtime.now().getTime());
+      const owner = declaration.operation;
+      if (owner.kind !== "media.upload") throw checkpointMismatch();
+      // A same-key declaration can return the upload already processing.
+      // A replacement shares that stage, so still confirm our own commit.
+      if (!mediaCommitRequested(owner)) {
+        const held = bundle.files.get(source.source_id);
+        if (!held) throw usageError(`Bundle media handle disappeared from preflight: ${source.source_id}.`);
+        await performSignedMediaStreamPut(
+          held.handle.createReadStream({ autoClose: false, start: 0 }),
+          session,
+          options.runtime.signedRawPut ?? fetchSignedRawPut(),
+        );
+      }
       await admissionLimiter.waitForSlot("commit");
       const commit = await options.client.call({
         method: "POST",
@@ -1117,13 +1128,14 @@ export async function importPlaylistBundle(options: {
         body: { content_type: source.content_type, bytes: source.bytes, sha256: source.sha256 },
       });
       admissionLimiter.observe(commit.headers);
-      let operation = commit.body as Operation;
-      operation = await options.client.waitForOperation(operation.id, {
+      checkUploadOwner(owner, commit.body as Operation);
+      const operation = await options.client.waitForOperation(session.operationId, {
         timeoutMs: options.timeoutMs ?? 120_000,
         pollMs: options.pollMs ?? 1000,
         sleep: options.runtime.sleep,
       });
-      const destinationId = mediaIdFromOperation(operation);
+      checkUploadOwner(owner, operation);
+      const destinationId = acceptedFromOperation(operation)?.mediaId;
       if (!destinationId) throw usageError(`Media import operation for ${source.source_id} returned no ready media id.`);
       if (usedDestinationIds.has(destinationId)) throw usageError("Media import did not produce an injective source-to-destination mapping.");
       usedDestinationIds.add(destinationId);
