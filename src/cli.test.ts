@@ -2,16 +2,17 @@ import { LIMITS_HELP } from "./help-text.js";
 import { commandHelp } from "./help-tree.js";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { PassThrough } from "node:stream";
+import { getEventListeners } from "node:events";
+import { PassThrough, Writable } from "node:stream";
 import { mkdir, open, readFile, readdir, rename, chmod, stat, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import { EVENT_STREAM_BACKOFF_CAP_MS, EVENT_STREAM_BACKOFF_MS } from "./commands.js";
+import { EVENT_STREAM_BACKOFF_CAP_MS, EVENT_STREAM_BACKOFF_MS, sleepWhileOpen } from "./commands.js";
 import { formatEventLine } from "./handlers/events.js";
 import { installationName } from "./installation-name.js";
 import { CLI_VERSION } from "./version.js";
 import { run } from "./main.js";
-import { type CliRuntime } from "./runtime.js";
+import { processRuntime, type CliRuntime } from "./runtime.js";
 import { fakeSessionJwt, FakeTransport, memoryBackend } from "./transport/fake.js";
 import type { TransportResponse } from "./transport/types.js";
 import { ExitCode } from "./exit-codes.js";
@@ -2689,6 +2690,27 @@ test("events follow does not retry a persistent 401", async () => {
   await rm(configDir, { recursive: true, force: true });
 });
 
+test("follow releases the real reconnect timer and abort listeners when the stream closes", async () => {
+  const { sleep } = processRuntime();
+  const controller = new AbortController();
+  const { signal } = controller;
+  const timers = () => process.getActiveResourcesInfo().filter((name) => name === "Timeout").length;
+  await sleepWhileOpen(1, signal, sleep);
+  assert.deepEqual(getEventListeners(signal, "abort"), []);
+  const failure = new Error("sleep failed");
+  await assert.rejects(sleepWhileOpen(1, signal, async () => { throw failure; }), (error) => error === failure);
+  assert.deepEqual(getEventListeners(signal, "abort"), []);
+
+  const before = timers();
+  const waiting = sleepWhileOpen(1000, signal, sleep);
+  assert.equal(timers(), before + 1, "the live retry keeps the process running");
+  controller.abort();
+  await waiting;
+  assert.equal(timers(), before, "a cancelled retry must not delay process exit");
+  assert.deepEqual(getEventListeners(signal, "abort"), []);
+  await sleepWhileOpen(1, signal, async () => assert.fail("already closed"));
+});
+
 test("events follow --timeout exits during backoff without hanging", async () => {
   const transport = memoryBackend();
   transport.streamHandler = async () => {
@@ -2754,6 +2776,105 @@ async function followConfig(prefix: string) {
   );
   return { configDir, fsLike };
 }
+
+for (const name of ["events", "support"] as const) {
+  const frame = (i: number) => name === "events"
+    ? followEventFrame(`ev1_${i}`, "screen.paired", "2026-08-14T17:00:00.000Z")
+    : `id: ${i}\nevent: support.message\ndata: ${JSON.stringify({ conversation_id: "sc_test", sequence: i, author: "support", body: "Reply" })}\n\n`;
+
+  test(`${name} follow pauses within a chunk until stdout drains, then reconnects from the last frame`, async (t) => {
+    const { configDir, fsLike } = await followConfig("follow-drain-");
+    t.after(() => rm(configDir, { recursive: true, force: true }));
+    const transport = new FakeTransport();
+    let pulls = 0;
+    transport.streamHandler = async () => {
+      if (transport.calls.length > 1) throw new DOMException("Closed", "AbortError");
+      return { async *[Symbol.asyncIterator]() {
+        pulls++;
+        yield frame(1) + frame(2);
+        pulls++;
+        yield frame(3);
+      } };
+    };
+    const rows: string[] = [];
+    let release!: () => void, blocked!: () => void;
+    const first = new Promise<void>((resolve) => { blocked = resolve; });
+    const stdout = new Writable({ highWaterMark: 1, write(chunk, _encoding, done) {
+      rows.push(chunk.toString());
+      if (rows.length !== 1) return done();
+      release = done;
+      blocked();
+    } });
+    const running = withRuntime([name, "follow", "--timeout", "2000"], transport, { fs: fsLike, stdout });
+    await first;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const queued = stdout.writableLength, seen = pulls;
+    release();
+    const result = await running;
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(queued, Buffer.byteLength(rows[0]!));
+    assert.equal(seen, 1);
+    assert.deepEqual(rows.map((row) => {
+      const { data } = JSON.parse(row);
+      return name === "events" ? data.cursor : data.sequence;
+    }), name === "events" ? ["ev1_1", "ev1_2", "ev1_3"] : [1, 2, 3]);
+    assert.equal(transport.calls[1]?.query?.after, name === "events" ? "ev1_3" : "3");
+    assert.deepEqual(stdout.eventNames(), []);
+  });
+
+  test(`${name} follow releases a blocked write on timeout, pipe close or error without reconnecting`, async (t) => {
+    const { configDir, fsLike } = await followConfig("follow-stop-");
+    t.after(() => rm(configDir, { recursive: true, force: true }));
+    for (const reason of ["timeout", "close", "error"] as const) {
+      const transport = new FakeTransport().pushStream(frame(1) + frame(2));
+      let release!: () => void;
+      const rows: string[] = [];
+      const stdout = new Writable({ highWaterMark: 1, write(chunk, _encoding, done) {
+        rows.push(chunk.toString());
+        release = done;
+        if (reason !== "timeout") setImmediate(() => stdout.destroy(reason === "error" ? new Error("broken output") : undefined));
+      } });
+      const result = await withRuntime([name, "follow", "--timeout", reason === "timeout" ? "40" : "2000"], transport, { fs: fsLike, stdout });
+      release();
+      assert.equal(result.code, reason === "timeout" ? ExitCode.Success : ExitCode.Unexpected);
+      assert.equal(rows.length, 1);
+      assert.equal(transport.calls.length, 1);
+      assert.deepEqual(stdout.eventNames(), []);
+      assert.deepEqual(getEventListeners(transport.calls[0]!.signal!, "abort"), []);
+      if (reason !== "timeout") assert.match(result.stderr, /could not be written to stdout/);
+    }
+  });
+}
+
+test("follow waits for a rate-limit notice on stderr and stops on a broken pipe", async (t) => {
+  const { configDir, fsLike } = await followConfig("follow-notice-");
+  t.after(() => rm(configDir, { recursive: true, force: true }));
+  for (const fail of [false, true]) {
+    const transport = new FakeTransport()
+      .queueStream(new CliError({ ...makeProblem("rate_limited", "Too many requests", 429, "Spent."), retry_after_seconds: 90 }))
+      .queueStream(new DOMException("Closed", "AbortError"));
+    const waits: number[] = [];
+    let callsBeforeDrain = 0, notice = "";
+    const stderr = new Writable({ highWaterMark: 1, write(chunk, _encoding, done) {
+      notice += chunk;
+      setImmediate(() => {
+        callsBeforeDrain = transport.calls.length;
+        done(fail ? new Error("broken pipe") : undefined);
+      });
+    } });
+    const result = await withRuntime(["events", "follow", "--timeout", "2000"], transport, {
+      fs: fsLike, stderr, sleep: async (ms) => { waits.push(ms); },
+    });
+    assert.deepEqual(waits, [90_000]);
+    assert.match(notice, /reconnecting in 90 s/);
+    assert.equal(callsBeforeDrain, 1);
+    assert.equal(transport.calls.length, fail ? 1 : 2);
+    assert.equal(result.code, fail ? ExitCode.Unexpected : ExitCode.Success);
+    if (fail) assert.equal(result.stdout, "");
+    else assert.deepEqual(JSON.parse(result.stdout).data.items, []);
+    assert.deepEqual(stderr.eventNames(), []);
+  }
+});
 
 test("events follow waits the server's Retry-After after a 429 on connect, not 250 ms", async () => {
   const transport = memoryBackend();

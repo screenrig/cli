@@ -8,7 +8,7 @@ import { ExitCode } from "../exit-codes.js";
 import { CliError, unexpectedResponseError, usageError } from "../problems.js";
 import { parseSse } from "../sse.js";
 import { redactEvent, redactText } from "../redact.js";
-import { FollowBackoff, clientFor, commandHandler, isAbortError, isHardFollowError, jsonBody, noteRateLimitWait, readFeedbackBody, sleepWhileOpen, streamEnvelope, streamToken, transportFor } from "../commands.js";
+import { FollowBackoff, clientFor, commandHandler, followOutput, isAbortError, isHardFollowError, jsonBody, readFeedbackBody, streamEnvelope, streamToken, transportFor } from "../commands.js";
 
 
 // Support messages are deliberately kept out of operation-log bodies.
@@ -66,6 +66,8 @@ export const handleSupportFollow = commandHandler(async (args, runtime, resolved
   const client = clientFor(runtime, args, resolved.apiUrl, token);
   const transport = transportFor(runtime, resolved.apiUrl, token);
   const controller = new AbortController();
+  const output = followOutput(runtime, controller);
+  const human = flagBool(args.flags, "human");
   const timeout = flagNumber(args.flags, "timeout");
   const timer = timeout && timeout > 0 ? setTimeout(() => controller.abort(), timeout) : undefined;
   const backoff = new FollowBackoff();
@@ -79,6 +81,7 @@ export const handleSupportFollow = commandHandler(async (args, runtime, resolved
         const stream = await transport.stream({ method: "GET", path: "/stream/support", query: { after, ...projectStreamQuery(resolved.projectId) }, headers: { authorization: `Bearer ${token}`, "x-request-id": client.nextRequestId() }, signal: controller.signal });
         backoff.connected();
         for await (const chunk of stream) {
+          if (controller.signal.aborted) break;
           buffer += chunk;
           const parsed = parseSse(buffer); buffer = parsed.rest;
           if (buffer.length > 128 * 1024 || parsed.events.some((frame) => (frame.data?.length ?? 0) > 128 * 1024)) throw unexpectedResponseError("Support stream frame exceeded its size limit.");
@@ -92,11 +95,12 @@ export const handleSupportFollow = commandHandler(async (args, runtime, resolved
             if (BigInt(frame.id) <= BigInt(after)) continue;
             after = frame.id;
             if (selected && message.conversation_id !== selected) continue;
-            if (flagBool(args.flags, "human") && !printedContext) {
-              if (formatResultContext(runtime)) runtime.stdout.write(`${formatResultContext(runtime)}\n`);
-              printedContext = true;
-            }
-            runtime.stdout.write(flagBool(args.flags, "human") ? `${message.author}: ${redactText(message.body)}\n` : `${JSON.stringify(streamEnvelope(runtime, redactEvent(message), client.requestId))}\n`);
+            const context = human && !printedContext && formatResultContext(runtime);
+            printedContext = true;
+            const line = human ? `${message.author}: ${redactText(message.body)}` : JSON.stringify(streamEnvelope(runtime, redactEvent(message), client.requestId));
+            const pending = output.write(context ? `${context}\n${line}\n` : `${line}\n`);
+            if (pending) await pending;
+            if (controller.signal.aborted) break;
           }
           if (controller.signal.aborted) break;
         }
@@ -106,11 +110,12 @@ export const handleSupportFollow = commandHandler(async (args, runtime, resolved
         failure = error;
       }
       if (!controller.signal.aborted) {
-        const wait = backoff.next(failure);
-        if (wait.rateLimited) noteRateLimitWait(runtime, wait.ms);
-        await sleepWhileOpen(wait.ms, controller.signal, runtime.sleep);
+        await output.wait(backoff.next(failure));
       }
     }
-  } finally { if (timer) clearTimeout(timer); }
-  return { envelope: successEnvelope({ after }, { request_id: client.requestId }), exitCode: ExitCode.Success, human: "", output: "stream" };
+  } finally {
+    if (timer) clearTimeout(timer);
+    output.close();
+  }
+  return { envelope: successEnvelope({ after }, { request_id: client.requestId }), exitCode: output.exitCode, human: "", output: "stream" };
 });

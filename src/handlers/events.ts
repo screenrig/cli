@@ -14,7 +14,7 @@ import { usageError } from "../problems.js";
 import type { CliRuntime } from "../runtime.js";
 import { parseSse, projectEventOf } from "../sse.js";
 import { isSensitiveKey, isSensitiveValue, redactEvent } from "../redact.js";
-import { FollowBackoff, clientFor, commandHandler, isAbortError, isHardFollowError, jsonBody, noteRateLimitWait, requireFlagValue, sleepWhileOpen, streamEnvelope, streamToken, transportFor, type CommandResult } from "../commands.js";
+import { FollowBackoff, clientFor, commandHandler, followOutput, isAbortError, isHardFollowError, jsonBody, requireFlagValue, streamEnvelope, streamToken, transportFor, type CommandResult } from "../commands.js";
 
 
 export const handleEventsList = commandHandler(eventsList);
@@ -222,22 +222,20 @@ export async function eventsFollow(args: ParsedArgs, runtime: CliRuntime, resolv
   let after = flagString(args.flags, "after");
   const backoff = new FollowBackoff();
   const controller = new AbortController();
+  const output = followOutput(runtime, controller);
   const timeoutMs = flagNumber(args.flags, "timeout");
   const timer = timeoutMs && timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
-  const emit = (event: ProjectEvent): void => {
+  const emit = (event: ProjectEvent): Promise<void> | void => {
     if (!eventTypeMatches(event?.type, typeFilter)) return;
     if (json) {
       printed += 1;
-      runtime.stdout.write(`${JSON.stringify(streamEnvelope(runtime, redactEvent(event), client.requestId))}\n`);
-      return;
+      return output.write(`${JSON.stringify(streamEnvelope(runtime, redactEvent(event), client.requestId))}\n`);
     }
     const line = formatEventLine(event);
     if (!line) return;
-    if (printed === 0) {
-      if (formatResultContext(runtime)) runtime.stdout.write(`${formatResultContext(runtime)}\n`);
-    }
+    const context = printed === 0 && formatResultContext(runtime);
     printed += 1;
-    runtime.stdout.write(`${line}\n`);
+    return output.write(context ? `${context}\n${line}\n` : `${line}\n`);
   };
   try {
     while (!controller.signal.aborted) {
@@ -254,6 +252,7 @@ export async function eventsFollow(args: ParsedArgs, runtime: CliRuntime, resolv
         });
         backoff.connected();
         for await (const chunk of stream) {
+          if (controller.signal.aborted) break;
           buffer += chunk;
           const parsed = parseSse(buffer);
           buffer = parsed.rest;
@@ -267,7 +266,9 @@ export async function eventsFollow(args: ParsedArgs, runtime: CliRuntime, resolv
             if (frame.id) {
               after = frame.id;
             }
-            emit(event);
+            const pending = emit(event);
+            if (pending) await pending;
+            if (controller.signal.aborted) break;
           }
           if (controller.signal.aborted) {
             break;
@@ -285,19 +286,18 @@ export async function eventsFollow(args: ParsedArgs, runtime: CliRuntime, resolv
       if (controller.signal.aborted) {
         break;
       }
-      const wait = backoff.next(failure);
-      if (wait.rateLimited) noteRateLimitWait(runtime, wait.ms);
-      await sleepWhileOpen(wait.ms, controller.signal, runtime.sleep);
+      await output.wait(backoff.next(failure));
     }
   } finally {
     if (timer) clearTimeout(timer);
+    output.close();
   }
-  if (printed === 0 && json) {
+  if (printed === 0 && json && output.exitCode === ExitCode.Success) {
     runtime.stdout.write(`${JSON.stringify(streamEnvelope(runtime, { items: [] }, client.requestId))}\n`);
   }
   return {
     envelope: successEnvelope({ items: [] }, { request_id: client.requestId }),
-    exitCode: ExitCode.Success,
+    exitCode: output.exitCode,
     human: "",
     output: "stream",
   };

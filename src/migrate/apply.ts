@@ -2,6 +2,7 @@ import path from "node:path";
 import type { Campaign, FleetLink, Screen } from "../adapters/protocol.js";
 import type { ApiClient } from "../client.js";
 import { ExitCode } from "../exit-codes.js";
+import { mediaIdGroups } from "../media-id-groups.js";
 import { cleanupPreparedMediaFile, createMediaSubmission, mediaCommitRequested, prepareMediaFileForUpload, waitForMediaOperation, type MediaFileUploadInput } from "../media-upload.js";
 import { computeBackoffMs, uploadRetryPolicy, UPLOAD_BATCH_MAX_ATTEMPTS } from "../media-upload-batch.js";
 import {
@@ -238,8 +239,7 @@ interface Snapshot {
   folders: Set<string>;
 }
 
-/** Only mapped items need existence and duration checks. The ids filter takes
- * up to 200 IDs and 4096 characters. For a dense import a normal 1000-row
+/** Only mapped items need existence and duration checks. For a dense import a normal 1000-row
  * page can be cheaper than many filtered reads. */
 async function mappedMedia(client: ApiClient, ids: Set<string>): Promise<Snapshot["media"]> {
   const media: Snapshot["media"] = new Map();
@@ -258,18 +258,7 @@ async function mappedMedia(client: ApiClient, ids: Set<string>): Promise<Snapsho
     }
     return page;
   };
-  const groups: string[][] = [];
-  let group: string[] = [], length = 0;
-  for (const id of ids) {
-    if (group.length >= 200 || length + id.length > 4096) {
-      groups.push(group);
-      group = [];
-      length = 0;
-    }
-    group.push(id);
-    length += id.length + 1;
-  }
-  groups.push(group);
+  const groups = mediaIdGroups(ids);
   if (groups.length > 1) {
     const first = collect((await client.call({ method: "GET", path: "/api/media" })).body);
     if (!ids.size || !first.next_cursor) return media;

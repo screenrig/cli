@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { chmod, mkdir, open, rename, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { Readable, type Writable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import { processSettings, type HostSettings } from "./host-settings.js";
 import type { Transport } from "./transport/types.js";
 import type { ConfigFs } from "./config.js";
@@ -19,7 +20,7 @@ export interface CliRuntime {
   stdout: Writable;
   stderr: Writable;
   now: () => Date;
-  sleep: (ms: number) => Promise<void>;
+  sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   homedir: () => string;
   fs: ConfigFs;
   logger?: OperationLogger;
@@ -363,7 +364,7 @@ export function processRuntime(): CliRuntime {
     stdout: process.stdout,
     stderr: process.stderr,
     now: () => new Date(),
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    sleep: (ms, signal) => delay(ms, undefined, { signal }),
     homedir,
     cwd: () => process.cwd(),
     signedRawPut: fetchSignedRawPut(),

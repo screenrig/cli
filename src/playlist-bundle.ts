@@ -1031,8 +1031,7 @@ export async function importPlaylistBundle(options: {
         );
       }
     }
-    const list = await options.client.listAll("/api/media");
-    const existing = existingMediaList(list.body);
+    const existing = uploads.length === 0 ? [] : existingMediaList((await options.client.listAll("/api/media")).body);
     for (const { source, filename, storedFilename } of uploads) {
       const reusable = existing
         .filter((candidate) => !usedDestinationIds.has(candidate.id) && exactMediaMatch(candidate, source, storedFilename))

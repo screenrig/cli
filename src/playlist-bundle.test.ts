@@ -768,6 +768,30 @@ test("an iframe's reload_s, fallback_src and navigation_allowlist survive export
   await rm(dir, { recursive: true, force: true });
 });
 
+test("an iframe-only import skips the destination media list on create and guarded update", async (t) => {
+  const dir = await testTemp("bundle-iframe-only-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const directory = path.join(dir, "export");
+  const source = playlist(mediaPrimitive({ by: "id", media_id: "med_SOURCE" }));
+  source.pages[0]!.primitives.shift();
+  const client = new ApiClient({ transport: exportTransport(new Uint8Array(), { playlist: source }) });
+  const exported = await exportPlaylistBundle({ playlistId: "pl_SOURCE", outputDirectory: directory, client });
+  assert.equal(exported.media_count, 0);
+  const document = JSON.parse(await readFile(path.join(directory, PLAYLIST_BUNDLE_PLAYLIST), "utf8"));
+  for (const update of [false, true]) {
+    const transport = importTransport([]);
+    const result = await importPlaylistBundle({
+      directory, client: new ApiClient({ transport }), runtime: runtimeForImport([]),
+      ...(update ? { updateId: "pl_TARGET", ifMatch: "8" } : {}),
+    });
+    assert.deepEqual(result.media, { total: 0, reused: 0, uploaded: 0 });
+    assert.deepEqual(transport.calls.map(call => `${call.method} ${call.path}`),
+      update ? ["GET /api/playlists/pl_TARGET", "PUT /api/playlists/pl_TARGET"] : ["POST /api/playlists"]);
+    assert.deepEqual(transport.calls.at(-1)!.body, document);
+    if (update) assert.equal(transport.calls.at(-1)!.headers?.["if-match"], '"8"');
+  }
+});
+
 test("import reuses media that a later page of the media list holds", async () => {
   const dir = await testTemp("bundle-paged-");
   const bytes = Uint8Array.from([7, 8, 9]);

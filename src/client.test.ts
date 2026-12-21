@@ -266,6 +266,40 @@ test("--request-id is limited to what the API accepts", () => {
   }
 });
 
+test("only an active operation logger walks HTTP bodies for summaries", async () => {
+  const { logger, events } = createMemoryLogger();
+  const secret = `srac_${"L".repeat(43)}`;
+  for (const active of [false, true]) {
+    let requestReads = 0, responseReads = 0;
+    const body = { get name() { requestReads++; return `Lobby ${secret}`; } };
+    const result = { items: [{ get name() { responseReads++; return `Display ${secret}`; } }] };
+    const transport = new FakeTransport()
+      .on("POST", "/api/screens", () => ({ status: 201, headers: {}, body: result }))
+      .on("GET", "/api/screens", () => ({
+        status: 429, headers: { "retry-after": "19" },
+        body: { code: "rate_limited", status: 429, title: "Too many requests", detail: `Slow down ${secret}` },
+      }));
+    const client = new ApiClient({ transport, logger: active ? logger : undefined });
+    const response = await client.call({ method: "POST", path: "/api/screens", body });
+    assert.equal(transport.calls[0]?.body, body);
+    assert.equal(response.body, result);
+    assert.equal(requestReads > 0, active);
+    assert.equal(responseReads > 0, active);
+    const problem = await problemOf(client.call({ method: "GET", path: "/api/screens" }));
+    assert.equal(problem.code, "rate_limited");
+    assert.equal(problem.retry_after_seconds, 19);
+    assert.doesNotMatch(problem.detail, /LLLL/);
+  }
+  const http = events.filter((event) => event.kind === "http");
+  assert.deepEqual(http.map((event) => event.phase), ["request", "response", "request", "error"]);
+  assert.match(JSON.stringify(http[0]?.request), /Lobby/);
+  assert.match(JSON.stringify(http[1]?.response), /Display/);
+  assert.match(JSON.stringify(http[3]?.response), /Slow down/);
+  assert.ok(events.some((event) => event.surface === "http_request_log"));
+  assert.ok(events.some((event) => event.surface === "http_response_log"));
+  assert.doesNotMatch(JSON.stringify(events), /LLLL/);
+});
+
 test("privateBodies withholds service-clients, scim-tokens, and other secret-issuing routes from operation logs", async () => {
   for (const [method, route] of [
     ["POST", "/api/service-clients"],

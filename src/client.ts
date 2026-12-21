@@ -273,7 +273,7 @@ export class ApiClient {
     const pending = await recovery?.prepare(recoveryQuery === undefined ? transportRequest : { ...transportRequest, query: recoveryQuery }, this.requestedKey, recoverySupersede);
     const headers = this.headers(idempotent === true, req.headers, pending?.key ?? idempotencyKey);
     const extraType = req.headers?.["content-type"];
-    const hideBodies = privateBodies(req.method, req.path);
+    const hideBodies = !this.logger.enabled || privateBodies(req.method, req.path);
     let requestLeak = false;
     const summary = hideBodies
       ? requestSummary(undefined, extraType ?? (req.body === undefined ? undefined : "application/json"))

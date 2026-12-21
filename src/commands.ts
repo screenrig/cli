@@ -4,6 +4,8 @@ import { WriteRecovery } from "./write-recovery.js";
 import { cacheProjectContexts, clearResultContext, contextFromProject, formatResultContext, resultContext, setResultContext, validateProjectContext } from "./project-context.js";
 import { AGGREGATE_MAX_DAYS } from "./playback-export.js";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { finished } from "node:stream";
 import { tmpdir } from "node:os";
 import { memoryConfigFs } from "./memory-config.js";
 import { readFile, stat } from "node:fs/promises";
@@ -816,9 +818,45 @@ export class FollowBackoff {
   }
 }
 
-/** Progress for a person watching stderr; the NDJSON on stdout is untouched. */
-export function noteRateLimitWait(runtime: CliRuntime, ms: number): void {
-  runtime.stderr.write(`screenrig: request limit reached; reconnecting in ${Math.ceil(ms / 1000)} s\n`);
+/** A slow pipe pauses the stream at the current frame. A lost pipe ends the
+ * command, since reconnecting cannot repair local output. */
+export function followOutput(runtime: CliRuntime, controller: AbortController) {
+  const { signal } = controller;
+  const watched = new Map<CliRuntime["stdout"], () => void>();
+  let failed: CliRuntime["stdout"] | undefined;
+  const fail = (stream: CliRuntime["stdout"]) => {
+    failed ??= stream;
+    controller.abort();
+  };
+  function write(stream: CliRuntime["stdout"], text: string): Promise<void> | void {
+    if (signal.aborted) return;
+    if (!stream.writable) return fail(stream);
+    if (!watched.has(stream)) watched.set(stream, finished(stream, { readable: false }, () => fail(stream)));
+    try {
+      if (stream.write(text)) return;
+    } catch {
+      return fail(stream);
+    }
+    return once(stream, "drain", { signal }).then(() => undefined, () => {
+      if (!signal.aborted) fail(stream);
+    });
+  }
+  return {
+    write: (text: string) => write(runtime.stdout, text),
+    async wait({ ms, rateLimited }: { ms: number; rateLimited: boolean }) {
+      const note = rateLimited && write(runtime.stderr, `screenrig: request limit reached; reconnecting in ${Math.ceil(ms / 1000)} s\n`);
+      await sleepWhileOpen(ms, signal, runtime.sleep);
+      if (note) await note;
+    },
+    get exitCode() { return failed ? ExitCode.Unexpected : ExitCode.Success; },
+    close() {
+      controller.abort();
+      for (const remove of watched.values()) remove();
+      if (failed === runtime.stdout && runtime.stderr.writable) {
+        try { runtime.stderr.write("error: the follow stream could not be written to stdout.\n"); } catch { /* stderr may also be closed. */ }
+      }
+    },
+  };
 }
 
 export function isAbortError(err: unknown): boolean {
@@ -843,7 +881,7 @@ export function isHardFollowError(err: unknown): boolean {
 export async function sleepWhileOpen(
   ms: number,
   signal: AbortSignal,
-  sleep: (ms: number) => Promise<void>,
+  sleep: CliRuntime["sleep"],
 ): Promise<void> {
   if (signal.aborted || ms <= 0) {
     return;
@@ -854,7 +892,8 @@ export async function sleepWhileOpen(
     signal.addEventListener("abort", onAbort, { once: true });
   });
   try {
-    await Promise.race([sleep(ms), aborted]);
+    // Cancel the process timer too. Injected clocks may ignore the signal.
+    await Promise.race([sleep(ms, signal), aborted]);
   } finally {
     if (onAbort) {
       signal.removeEventListener("abort", onAbort);

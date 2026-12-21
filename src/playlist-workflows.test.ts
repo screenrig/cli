@@ -7,7 +7,7 @@ import { Writable, Readable } from "node:stream";
 import { run } from "./main.js";
 import { processRuntime } from "./runtime.js";
 import { preparePlaylist, editablePlaylist, shortApplicationPageWarning, targetDimensions } from "./playlist-authoring.js";
-import { FakeTransport, memoryBackend } from "./transport/fake.js";
+import { FakeTransport, fakeSessionJwt, memoryBackend } from "./transport/fake.js";
 import { parseArgv } from "./argv.js";
 import { publishScreen } from "./screen-publish.js";
 import { ApiClient } from "./client.js";
@@ -282,7 +282,7 @@ test("publish checks the expected screen revision before creating a playlist",as
 test("init CLI writes a reusable document", async t => {
  const dir=await mkdtemp(path.join(tmpdir(), 'authoring-commands-'));t.after(()=>rm(dir,{recursive:true,force:true}));
  const config=dir+'/config.json';await writeFile(config,JSON.stringify({api_url:'https://api.screenrig.ai',project_id:'prj_AAAAAAAAAAAAAAAAAAAAAAAA',project_name:'Screens',organization_id:'org_AAAAAAAAAAAAAAAAAAAAAAAA',organization_name:'Example organization',token:'test-token'}),{mode:0o600});
- const transport=new FakeTransport().on('GET','/api/media/med_IMAGE',()=>response(media[0])).on('GET','/api/media/med_VIDEO',()=>response(media[1]));
+ const transport=new FakeTransport().on('GET','/api/media',()=>response({items:[...media].reverse()}));
  async function invoke(argv:string[], input?:string) {
   let out=''; const code=await run({...processRuntime(),argv:['--config',config,...argv],settings:{},cwd:()=>dir,transport,stdin:Readable.from([input??'']),isStdinTty:()=>false,stdout:new Writable({write(c,_e,d){out+=c;d();}}),stderr:new Writable({write(_c,_e,d){d();}})});
   return {code,data:JSON.parse(out)};
@@ -290,7 +290,7 @@ test("init CLI writes a reusable document", async t => {
  const initialized=await invoke(['playlist','init','med_IMAGE','med_VIDEO','--name','Lobby','--output','lobby.json','--target-width','1080','--target-height','1920']);
  assert.equal(initialized.code,0,JSON.stringify(initialized.data));
  assert.equal(initialized.data.data.page_count,2);
- assert.deepEqual(transport.calls.map(call => call.path), ['/api/media/med_IMAGE', '/api/media/med_VIDEO']);
+ assert.deepEqual(transport.calls.map(call => [call.path,call.query]), [['/api/media',{ids:'med_IMAGE,med_VIDEO'}]]);
  assert.deepEqual(JSON.parse(await readFile(dir+'/lobby.json','utf8')),document());
  assert.equal((await invoke(['playlist','validate','lobby.json'])).code,0);
 });
@@ -406,15 +406,15 @@ for (const prefix of ["", "development_", "qa_", "stage_"]) test(`mixed preparat
  assert.equal(transport.calls.some(c=>c.method!=='GET'),false);
 });
 
-async function prepareFiles(t: TestContext, transport: FakeTransport, flags: string[] = []) {
+async function prepareInputs(t: TestContext, transport: FakeTransport, flags: string[] = [], token = "test-token") {
  const dir = await mkdtemp(path.join(tmpdir(), "prepare-files-"));
  t.after(() => rm(dir, { recursive: true, force: true }));
  const config = path.join(dir, "config.json");
  await writeFile(config, JSON.stringify({ api_url: "https://api.screenrig.ai", project_id: "prj_AAAAAAAAAAAAAAAAAAAAAAAA",
-  project_name: "Screens", organization_id: "org_AAAAAAAAAAAAAAAAAAAAAAAA", organization_name: "Example organization", token: "test-token" }), { mode: 0o600 });
+  project_name: "Screens", organization_id: "org_AAAAAAAAAAAAAAAAAAAAAAAA", organization_name: "Example organization", token }), { mode: 0o600 });
  let attempt = 0;
  return async (...sources: string[]) => {
-  for (const source of new Set(sources)) await writeFile(path.join(dir, source), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  for (const source of new Set(sources)) if (source.endsWith(".png")) await writeFile(path.join(dir, source), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   transport.calls.length = 0;
   const output = path.join(dir, `prepared-${++attempt}.json`);
   let out = "", puts = 0;
@@ -426,6 +426,119 @@ async function prepareFiles(t: TestContext, transport: FakeTransport, flags: str
   return { code, body: JSON.parse(out), output, puts };
  };
 }
+
+test("init batches supplied ids within both query limits and keeps every page and track in input order", async t => {
+ const transport = new FakeTransport()
+  .on("GET", "/api/screens/scr_TEST", () => response({ id: "scr_TEST", revision: 7 }))
+  .on("GET", "/api/media", req => {
+   const ids = req.query!.ids!.split(",");
+   return response({ items: ids.reverse().map(id => ({ id, primitive: Number(id.slice(4)) < 100 ? "image" : "audio", state: "ready" })) });
+  });
+ const invoke = await prepareInputs(t, transport);
+ for (const [n, width, batches] of [[60, 32, 1], [61, 32, 1], [228, 32, 3], [228, 3, 2]] as const) {
+  const ids = Array.from({ length: n }, (_, i) => `med_${String(i).padStart(width, "0")}`);
+  const { code, body, output } = await invoke(...ids, "--screen-id", "scr_TEST");
+  assert.equal(code, 0, JSON.stringify(body));
+  assert.deepEqual(body.data.media_ids, ids);
+  assert.deepEqual(transport.calls.map(req => req.path), ["/api/screens/scr_TEST", ...Array(batches).fill("/api/media")]);
+  const queries = transport.calls.slice(1).map(req => req.query!.ids!);
+  assert.ok(queries.every(ids => ids.length <= 4096 && ids.split(",").length <= 200));
+  assert.deepEqual(queries.flatMap(ids => ids.split(",")), ids);
+  const doc = JSON.parse(await readFile(output, "utf8"));
+  assert.deepEqual(doc.pages.map((page: any) => page.primitives[0].selector.media_id), ids.slice(0, 100));
+  assert.deepEqual((doc.audio?.tracks ?? []).map((track: any) => track.media_id), ids.slice(100));
+ }
+});
+
+test("init batches Library misses and reads an omitted or repeated id only once", async t => {
+ const library = { id: "med_TRACK", primitive: "audio", state: "ready", library: true };
+ const transport = new FakeTransport()
+  .on("GET", "/api/media", req => response({ items: req.query?.library ? [library] : [media[0]] }))
+  .on("GET", "/api/media/med_VIDEO", () => response({ ...media[1], library: true }))
+  .on("GET", "/api/media/med_TRACK", () => response(library));
+ const invoke = await prepareInputs(t, transport);
+ const ids = ["med_TRACK", "med_VIDEO", "med_IMAGE", "med_VIDEO", "med_TRACK"];
+ const { code, body, output } = await invoke(...ids);
+ assert.equal(code, 0, JSON.stringify(body));
+ assert.deepEqual(body.data.media_ids, ids);
+ const doc = JSON.parse(await readFile(output, "utf8"));
+ assert.deepEqual(doc.pages.map((page: any) => page.primitives[0].selector.media_id), ["med_VIDEO", "med_IMAGE", "med_VIDEO"]);
+ assert.deepEqual(doc.audio.tracks.map((track: any) => track.media_id), ["med_TRACK", "med_TRACK"]);
+ assert.deepEqual(transport.calls.map(req => [req.path, req.query]), [
+  ["/api/media", { ids: "med_TRACK,med_VIDEO,med_IMAGE" }], ["/api/media", { ids: "med_TRACK,med_VIDEO", library: "true" }],
+  ["/api/media/med_VIDEO", undefined],
+ ]);
+ assert.equal((await invoke("med_IMAGE", "med_TRACK")).code, 0);
+ assert.deepEqual(transport.calls.map(req => req.path), ["/api/media", "/api/media/med_TRACK"]);
+ assert.equal((await invoke("med_VIDEO", "med_VIDEO")).code, 0);
+ assert.deepEqual(transport.calls.map(req => req.path), ["/api/media/med_VIDEO"]);
+});
+
+test("init scopes both lists to the sole granted project and keeps 61 Library inputs in order", async t => {
+ const project = "prj_AAAAAAAAAAAAAAAAAAAAAAAA";
+ const token = fakeSessionJwt({ exp: 4102444800, projects: { [project]: ["content"] } });
+ const ids = Array.from({ length: 61 }, (_, i) => `med_${String(i).padStart(32, "0")}`);
+ const transport = new FakeTransport().on("GET", "/api/media", req => {
+  const items = req.query?.library ? [...ids].reverse().map(id => ({ id, primitive: "image", state: "ready", library: true })) : [];
+  return response({ items });
+ });
+ const invoke = await prepareInputs(t, transport, [], token);
+ const { code, body, output } = await invoke(...ids);
+ assert.equal(code, 0, JSON.stringify(body));
+ assert.deepEqual(body.data.media_ids, ids);
+ assert.deepEqual(JSON.parse(await readFile(output, "utf8")).pages.map((page: any) => page.primitives[0].selector.media_id), ids);
+ assert.deepEqual(transport.calls.map(req => req.query), [
+  { project, ids: ids.join(",") }, { project, ids: ids.join(","), library: "true" },
+ ]);
+});
+
+test("init keeps global detail reads across grants even with a selected project", async t => {
+ const a = "prj_AAAAAAAAAAAAAAAAAAAAAAAA", b = "prj_BBBBBBBBBBBBBBBBBBBBBBBB";
+ const token = fakeSessionJwt({ exp: 4102444800, projects: { [a]: ["content"], [b]: ["content"] } });
+ const transport = new FakeTransport()
+  .on("GET", "/api/media/med_IMAGE", () => response({ ...media[0], project_id: a }))
+  .on("GET", "/api/media/med_VIDEO", () => response({ ...media[1], project_id: b }));
+ const invoke = await prepareInputs(t, transport, [], token);
+ const ids = ["med_IMAGE", "med_VIDEO", "med_IMAGE"];
+ const { code, body } = await invoke(...ids);
+ assert.equal(code, 0, JSON.stringify(body));
+ assert.deepEqual(body.data.media_ids, ids);
+ assert.deepEqual(transport.calls.map(req => [req.path, req.query]), [["/api/media/med_IMAGE", undefined], ["/api/media/med_VIDEO", undefined]]);
+});
+
+test("init fails at the first bad input, without writing files or trying a later batch", async t => {
+ const transport = new FakeTransport()
+  .on("GET", "/api/media", () => response({ items: [media[0], { ...media[1], id: "med_OTHER" }, { ...media[1], primitive: "iframe" }] }))
+  .on("GET", "/api/media/med_VIDEO", () => response(media[0]));
+ const invoke = await prepareInputs(t, transport);
+ for (const [inputs, paths, code, detail] of [
+  [["med_!", "med_IMAGE", "med_MISSING"], [], 2, /Each input/],
+  [["med_IMAGE", "missing.jpg", "med_MISSING"], ["/api/media"], 2, /Each input/],
+  [["med_IMAGE", "med_MISSING", "missing.jpg"], ["/api/media", "/api/media/med_MISSING"], 4, /med_MISSING/],
+  [["med_MISSING", ...Array.from({ length: 111 }, (_, i) => `med_${String(i).padStart(32, "0")}`)], ["/api/media", "/api/media", "/api/media/med_MISSING"], 4, /med_MISSING/],
+  [["menu.png", "med_VIDEO", "med_IMAGE"], ["/api/media", "/api/media/med_VIDEO"], 2, /identity/],
+ ] as const) {
+  const result = await invoke(...inputs);
+  assert.equal(result.code, code, JSON.stringify(result.body));
+  assert.match(result.body.error.detail, detail);
+  assert.deepEqual(transport.calls.map(req => req.path), paths);
+  assert.equal(result.puts, 0);
+  await assert.rejects(readFile(result.output), { code: "ENOENT" });
+ }
+});
+
+test("init propagates a filtered list refusal without retrying the ids", async t => {
+ const transport = new FakeTransport().on("GET", "/api/media", () => ({
+  status: 429, headers: { "retry-after": "19" }, body: { status: 429, code: "rate_limited", title: "Rate limited", detail: "Try later." },
+ }));
+ const invoke = await prepareInputs(t, transport);
+ const result = await invoke("menu.png", "med_IMAGE", "med_VIDEO");
+ assert.equal(result.code, 7, JSON.stringify(result.body));
+ assert.equal(result.body.error.retry_after_seconds, 19);
+ assert.deepEqual(transport.calls.map(req => req.path), ["/api/media"]);
+ assert.equal(result.puts, 0);
+ await assert.rejects(readFile(result.output), { code: "ENOENT" });
+});
 
 test("playlist init shares one library page across thirteen uploads and reads each ready record once", async t => {
  const sources = Array.from({ length: 13 }, (_, i) => `poster${i}.png`);
@@ -448,7 +561,7 @@ test("playlist init shares one library page across thirteen uploads and reads ea
    return response({ id, state: "succeeded", result: { media_id: id.replace("op_", "med_") } });
   })
   .on("GET", /^\/api\/media\/med_\d+$/, req => response(ready.get(req.path.split("/").at(-1)!)));
- const invoke = await prepareFiles(t, transport);
+ const invoke = await prepareInputs(t, transport);
  for (const reused of [false, true]) {
   const { code, body, output, puts } = await invoke(...sources);
   assert.equal(code, 0, JSON.stringify(body));
@@ -472,7 +585,7 @@ test("init stops on a refused media lookup, then recovers a completed upload aft
   if (!refuse?.test(req.path)) return backend.request(req);
   return { status: 429, headers: { "retry-after": "19" }, body: { status: 429, code: "rate_limited", title: "Rate limited", detail: "Try later." } };
  }).on("POST", /.*/, req => backend.request(req));
- const invoke = await prepareFiles(t, transport, ["--idempotency-key", "prepare-retry-test"]);
+ const invoke = await prepareInputs(t, transport, ["--idempotency-key", "prepare-retry-test"]);
  for (const { route, sources, puts } of [
   { route: /^\/api\/media$/, sources: ["menu.png", "menu.png"], puts: 0 },
   { route: /^\/api\/media\/med_/, sources: ["menu.png"], puts: 1 },
@@ -509,7 +622,7 @@ test("init recovers a lost read-back and rechecks a cached match before using it
   })
   .on("GET", /.*/, req => backend.request(req))
   .on("POST", /.*/, req => backend.request(req));
- const invoke = await prepareFiles(t, transport);
+ const invoke = await prepareInputs(t, transport);
  const first = await invoke("menu.png");
  assert.equal(first.code, 0, JSON.stringify(first.body));
  assert.equal(first.puts, 1);
