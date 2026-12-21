@@ -5,9 +5,11 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { testTemp } from "../test-temp.js";
+import { listPage } from "../transport/fake.js";
 import type { TransportRequest, TransportResponse } from "../transport/types.js";
 import { fixtureRouter, FIXTURE_TOKEN, FIXTURE_URL, registerFixtureVendor } from "./fixture-vendor.test.js";
 import { fakeProject, harness, PROJECT_ID, type FakeProject, type Harness } from "./project-fake.test.js";
+import { MigrationDir, type MigrationMap } from "./state.js";
 
 registerFixtureVendor();
 
@@ -167,6 +169,26 @@ test("migration retries a commit and operation read without moving the file twic
   }
 });
 
+for (const [status, attempts, puts] of [[400, 1, 1], [413, 1, 1], [403, 2, 2], [429, 2, 2], [503, 2, 8]] as const) {
+  test(`migration storage retry budget for ${status}`, async (t) => {
+    const w = await world();
+    t.after(w.cleanup);
+    await scanFiles(w);
+    let offered = 0;
+    const waits: number[] = [];
+    const result = await w.h.invoke([...APPLY, "--concurrency", "1", "--only", "media"], {
+      signedRawPut: async () => { offered++; return { status, retryAfterSeconds: status === 429 ? 11 : undefined }; },
+      sleep: async (ms) => { waits.push(ms); },
+    });
+    assert.equal(result.json.data.stopped.code, "transport_error");
+    assert.equal(offered, puts);
+    assert.equal(writesTo(w.project, "POST /api/media/uploads"), attempts);
+    assert.equal(waits.length, puts - 1);
+    if (status === 429) assert.deepEqual(waits, [11_000]);
+    assert.equal(w.project.media.size, 0);
+  });
+}
+
 for (const mode of ["retry", "missing", "denied", "exhausted", "malformed"] as const) {
   test(`migration retries only the lookup after an already finished declaration (${mode})`, async (t) => {
     const w = await world();
@@ -220,6 +242,539 @@ for (const mode of ["retry", "missing", "denied", "exhausted", "malformed"] as c
       assert.equal(lookups, mode === "denied" ? 1 : 8);
       if (mode === "malformed") assert.equal(waits.length, 7);
       else assert.deepEqual(waits, mode === "denied" ? [] : [9000, ...Array(6).fill(3000)]);
+    }
+  });
+}
+
+for (const mode of [
+  "derived", "unrelated first", "unrelated only", "root", "duplicate on another page", "moved before detail", "returned to root",
+  "assigned to another entry", "typed owner", "commit owner", "denied owner", "library", "wrong owner", "video",
+] as const) {
+  test(`migration recovery verifies the original before touching its folder (${mode})`, async (t) => {
+    const w = await world();
+    t.after(async () => { await w.cleanup(); });
+    await scanFiles(w);
+    const options = ["--only", "media", "--concurrency", "1"];
+    const atRoot = mode === "root" || mode === "typed owner" || mode === "commit owner";
+    // Fail the original move before it records a successful idempotent answer.
+    if (atRoot) w.project.intercept = req => {
+      if (req.path !== "/api/media/move") return;
+      const id = (req.body as { media_ids: string[] }).media_ids[0]!;
+      if (w.project.media.get(id)?.source_filename === "menu.png") {
+        return { status: 409, headers: {}, body: { status: 409, code: "resource_conflict", detail: "Move refused." } };
+      }
+    };
+    assert.equal((await applyFiles(w, options)).code === 0, !atRoot);
+    assert.equal(w.project.transport.calls.filter(call => call.path === "/api/media").length, 0);
+    const key = mode === "video" ? "media:video/intro.mp4" : "media:images/menu.png";
+    const map = await readMap(w);
+    const id = atRoot ? [...w.project.media.values()].find(item => item.source_filename === "menu.png")!.id : map.items[key].id;
+    const row = w.project.media.get(id)!;
+    const folder = map.items["folder:root"].id;
+    assert.equal(row.folder_id, atRoot ? undefined : folder);
+    const owner = row.operation_id;
+    // Exercise replay of an older migration without a saved declaration.
+    if (mode === "typed owner" || mode === "commit owner") delete map.pending_uploads;
+    if (mode === "assigned to another entry") map.items["media:old/source.png"] = map.items[key];
+    delete map.items[key];
+    await writeFile(path.join(w.dir, "map.json"), JSON.stringify(map));
+    if (mode === "derived") {
+      const { filename, source_filename, sha256, content_type, bytes } = row;
+      row.upload_source = { filename, source_filename, sha256, content_type, bytes };
+      Object.assign(row, { filename: "menu.webp", content_type: "image/webp", sha256: "f".repeat(64), bytes: 76 });
+    }
+    if (mode === "library") row.library = true;
+    if (mode === "wrong owner") row.operation_id = "op_another";
+    const other = { ...row, id: "med_other", operation_id: "op_other" };
+    if (mode === "unrelated first" || mode === "unrelated only") {
+      w.project.media.delete(id);
+      Object.assign(other, { filename: "elsewhere.png", source_filename: "elsewhere.png", folder_id: "mfd_other" });
+      w.project.media.set(other.id, other);
+      if (mode === "unrelated first") w.project.media.set(id, row);
+    }
+    if (mode === "duplicate on another page" || mode === "typed owner") w.project.media.set(other.id, other);
+    const typed = mode === "typed owner" || mode === "denied owner" || mode === "wrong owner";
+    let declarations = 0, puts = 0, lists = 0, operations = 0, details = 0;
+    const moved: string[] = [];
+    const conflict = {
+      status: 409, headers: {}, body: { status: 409, code: "resource_conflict", detail: "This upload already finished.", ...(typed ? { operation_id: owner } : {}) },
+    };
+    const start = w.project.transport.calls.length;
+    w.project.intercept = req => {
+      if (req.path === "/api/media/uploads" && ++declarations === 1) {
+        if (mode !== "commit owner") return conflict;
+        return { status: 201, headers: { "cache-control": "private, no-store" }, body: {
+          id: "upl_original", operation: { id: owner, kind: "media.upload", state: "running", stage: "commit_requested" },
+          upload_url: "https://storage.example.invalid/upload", method: "PUT", headers: {}, expires_at: "2099-01-01T00:00:00.000Z",
+        } };
+      }
+      if (req.path.endsWith("/commit") && mode === "commit owner") return conflict;
+      if (req.path === "/api/media" && !req.query?.ids) {
+        lists++;
+        if (mode === "duplicate on another page") return listPage(req, [row, other], 1);
+      }
+      if (req.path === `/api/operations/${owner}`) {
+        operations++;
+        if (mode === "denied owner") return { status: 403, headers: {}, body: { status: 403, code: "insufficient_access", detail: "Access denied." } };
+      }
+      if (req.path === `/api/media/${id}`) {
+        details++;
+        if (mode === "moved before detail") return { status: 200, headers: {}, body: { ...row, folder_id: "mfd_other" } };
+        if (mode === "returned to root") return { status: 200, headers: {}, body: { ...row, folder_id: undefined } };
+        if (mode === "video" && details === 1) return { status: 429, headers: { "retry-after": "2" }, body: { status: 429, code: "rate_limited", detail: "Try later." } };
+      }
+      if (req.path === "/api/media/move") moved.push(...(req.body as { media_ids: string[] }).media_ids);
+    };
+    const waits: number[] = [];
+    const result = await w.h.invoke([...APPLY, ...options], {
+      signedRawPut: async () => { puts++; return { status: 200 }; },
+      sleep: async ms => { waits.push(ms); },
+    });
+    const initial = w.project.transport.calls.slice(start).filter(call => call.path === "/api/media" && call.query?.ids);
+    assert.equal(initial.length, 1);
+    assert.equal(initial[0]!.query!.ids!.split(",").length, 3);
+    assert.deepEqual([declarations, puts], [mode === "root" ? 0 : 1, 0]);
+    const bound = typed || mode === "commit owner" || mode === "root";
+    assert.equal(operations, bound ? 1 : 0);
+    assert.equal(lists, bound ? 0 : mode === "duplicate on another page" ? 2 : 1);
+    assert.deepEqual(waits, mode === "video" ? [2000] : []);
+    const after = await readMap(w);
+    const success = ["derived", "unrelated first", "root", "typed owner", "commit owner", "video"].includes(mode);
+    assert.equal(result.code === 0, success, result.stdout);
+    assert.equal(after.items[key]?.id, success ? id : undefined);
+    assert.deepEqual(moved, atRoot ? [id] : []);
+    if (success) {
+      assert.equal(details, mode === "video" ? 2 : 1);
+      assert.equal(row.folder_id, folder);
+    }
+  });
+}
+
+async function scanMenu(w: World, copies = 1): Promise<void> {
+  await scanFiles(w);
+  const file = path.join(w.dir, "scan.json");
+  const scan = JSON.parse(await readFile(file, "utf8"));
+  const menu = scan.catalog.media.find((item: { id: string }) => item.id === "images/menu.png");
+  scan.catalog.media = copies === 1 ? [menu] : Array.from({ length: copies }, (_, i) => ({
+    ...menu, id: `menu-${i}`, filename: `menu-${i}.png`, name: `menu-${i}`,
+  }));
+  await writeFile(file, JSON.stringify(scan));
+}
+
+test("migration owner must be durable before the PUT", async (t) => {
+  const w = await world();
+  t.after(async () => { await w.cleanup(); });
+  await scanMenu(w);
+  const writeMap = MigrationDir.prototype.writeMap;
+  let refused = false, puts = 0;
+  t.mock.method(MigrationDir.prototype, "writeMap", async function (this: MigrationDir, map: MigrationMap) {
+    if (map.pending_uploads && !refused) {
+      refused = true;
+      throw new Error("Could not write upload checkpoint.");
+    }
+    await writeMap.call(this, map);
+  });
+  const result = await w.h.invoke([...APPLY, "--only", "media"], {
+    signedRawPut: async () => { puts++; return { status: 200 }; },
+  });
+  assert.notEqual(result.code, 0);
+  assert.equal(refused, true);
+  assert.equal(puts, 0);
+  assert.equal(w.project.writes().some(route => route.endsWith("/commit") || route.endsWith("/move")), false);
+});
+
+test("migration owner lock stays held until peers finish after a checkpoint and its error save both fail", async t => {
+  const w = await world();
+  t.after(async () => { await w.cleanup(); });
+  await scanMenu(w, 2);
+  let startPut!: () => void, finishPut!: () => void, saved!: () => void;
+  const started = new Promise<void>(resolve => { startPut = resolve; });
+  const failed = new Promise<void>(resolve => { finishPut = resolve; });
+  const settled = new Promise<void>(resolve => { saved = resolve; });
+  const events: string[] = [];
+  const { lock, writeMap } = MigrationDir.prototype;
+  t.mock.method(MigrationDir.prototype, "lock", async function (this: MigrationDir) {
+    const unlock = await lock.call(this);
+    return async () => { events.push("unlock"); await unlock(); };
+  });
+  let writes = 0;
+  t.mock.method(MigrationDir.prototype, "writeMap", async function (this: MigrationDir, map: MigrationMap) {
+    if (map.pending_uploads && ++writes >= 2 && writes <= 3) {
+      await started;
+      events.push("write failed");
+      if (writes === 3) finishPut();
+      throw new Error("Could not write migration map.");
+    }
+    await writeMap.call(this, map);
+    if (Object.keys(map.items).some(key => key.startsWith("media:"))) {
+      events.push("saved");
+      saved();
+    }
+  });
+  const result = await w.h.invoke([...APPLY, "--only", "media", "--concurrency", "2"], {
+    signedRawPut: async () => {
+      startPut();
+      await failed;
+      // Give the rejected worker a turn to propagate the second failure.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      events.push("transferred");
+      return { status: 200 };
+    },
+  });
+  await settled;
+  assert.notEqual(result.code, 0);
+  assert.deepEqual(events, ["write failed", "write failed", "transferred", "saved", "unlock"]);
+});
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+test("migration owner is rechecked if storage backoff crosses declaration expiry", async t => {
+  const w = await world();
+  t.after(async () => { await w.cleanup(); });
+  await scanMenu(w);
+  const waits: number[] = [];
+  let puts = 0;
+  const result = await w.h.invoke([...APPLY, "--only", "media"], {
+    signedRawPut: async () => { puts++; return { status: 429, retryAfterSeconds: DAY_MS / 1000 }; },
+    sleep: async ms => { waits.push(ms); w.project.advance(ms); },
+  });
+  assert.notEqual(result.code, 0);
+  assert.deepEqual(waits, [DAY_MS]);
+  assert.equal(puts, 1);
+  assert.equal(writesTo(w.project, "POST /api/media/uploads"), 1);
+  assert.equal(w.project.transport.calls.filter(req => req.path.startsWith("/api/operations/")).length, 1);
+  assert.equal(Object.keys((await readMap(w)).pending_uploads).length, 1);
+});
+
+test("migration owner outlives deleted media and requires a fresh search before any new declaration", async (t) => {
+  const w = await world();
+  t.after(async () => { await w.cleanup(); });
+  await scanMenu(w);
+  const args = [...APPLY, "--only", "media"];
+  const keys: (string | undefined)[] = [];
+  w.project.intercept = req => {
+    if (req.path === "/api/media/uploads") keys.push(req.headers?.["idempotency-key"]);
+    if (req.path === "/api/media/move") return { status: 409, headers: {}, body: { status: 409, code: "resource_conflict", detail: "Move refused." } };
+  };
+  assert.notEqual((await w.h.invoke(args)).code, 0);
+  const [original] = w.project.media.keys();
+  assert.ok(original);
+  w.project.media.delete(original);
+  w.project.advance(DAY_MS);
+  let pages = 0, puts = 0;
+  w.project.intercept = req => {
+    if (req.path === "/api/media") pages++;
+    if (req.path === "/api/media/uploads") keys.push(req.headers?.["idempotency-key"]);
+    return undefined;
+  };
+  const result = await w.h.invoke(args, { signedRawPut: async () => { puts++; return { status: 200 }; } });
+  assert.equal(result.code, 0, result.stdout);
+  assert.deepEqual([keys.length, pages, puts], [2, 1, 1]);
+  assert.ok(keys.every(Boolean));
+  assert.notEqual(keys[0], keys[1]);
+  const paths = w.project.transport.calls.map(call => call.path);
+  assert.ok(paths.indexOf("/api/media") < paths.lastIndexOf("/api/media/uploads"));
+  const after = await readMap(w);
+  assert.ok(w.project.media.has(after.items["media:images/menu.png"].id));
+  assert.equal(after.pending_uploads, undefined);
+});
+
+for (const mode of [
+  "retagged", "moved away", "duplicate", "rekeyed", "denied", "throttled", "tampered", "malformed", "changed destination",
+  "expired operation", "expired operation and deleted original",
+  "legacy retagged", "legacy moved away", "legacy root only", "legacy unique",
+] as const) {
+  test(`migration owner survives a lost move reply and a new invocation (${mode})`, async (t) => {
+    const w = await world();
+    t.after(async () => { await w.cleanup(); });
+    await scanMenu(w);
+    const args = [...APPLY, "--only", "media"];
+    const key = "media:images/menu.png";
+    const terminal = { status: 409, headers: {}, body: { status: 409, code: "resource_conflict", detail: "This upload already finished." } };
+    const request = w.project.transport.request.bind(w.project.transport);
+    let rekey = mode === "rekeyed";
+    w.project.transport.request = async req => {
+      if (rekey && req.path === "/api/media/uploads") {
+        rekey = false;
+        return terminal;
+      }
+      const response = await request(req);
+      if (req.path === "/api/media/move" && response.status === 200) {
+        return { status: 503, headers: {}, body: { status: 503, code: "dependency_unavailable", detail: "Move reply lost." } };
+      }
+      return response;
+    };
+    let beforePut: MigrationMap | undefined;
+    const first = await w.h.invoke(args, {
+      signedRawPut: async () => { beforePut = await readMap(w); return { status: 200 }; },
+    });
+    w.project.transport.request = request;
+    assert.notEqual(first.code, 0);
+    const row = [...w.project.media.values()][0]!;
+    const map = await readMap(w);
+    assert.equal(map.items[key], undefined);
+    assert.equal(row.folder_id, map.items["folder:root"].id);
+    const legacy = mode.startsWith("legacy");
+    const mapFile = path.join(w.dir, "map.json");
+    if (legacy) {
+      delete map.pending_uploads;
+      await writeFile(mapFile, JSON.stringify(map));
+    } else if (mode === "malformed") {
+      map.pending_uploads = [];
+      await writeFile(mapFile, JSON.stringify(map));
+    } else if (mode === "tampered") {
+      assert.ok(map.pending_uploads);
+      Object.values<{ operation_id: string }>(map.pending_uploads)[0]!.operation_id = "op_other";
+      await writeFile(mapFile, JSON.stringify(map));
+    }
+    const other: typeof row = { ...row, id: "med_other", operation_id: "op_other" };
+    if (!legacy && mode !== "duplicate") delete other.folder_id;
+    if (mode === "retagged" || mode === "legacy retagged") row.tag = "Edited";
+    if (mode === "moved away" || mode === "legacy moved away") row.folder_id = "mfd_elsewhere";
+    if (mode === "legacy root only") delete row.folder_id;
+    if (mode === "legacy unique") other.source_filename = "another.png";
+    if (mode === "changed destination") {
+      w.project.folders.set("mfd_elsewhere", { id: "mfd_elsewhere" });
+      args.push("--folder", "mfd_elsewhere");
+    }
+    if (mode !== "legacy root only") w.project.media.set(other.id, other);
+    const expired = mode.startsWith("expired operation");
+    if (expired) w.project.advance(34 * DAY_MS);
+    if (mode === "expired operation and deleted original") w.project.media.delete(row.id);
+    let declarations = 0, puts = 0, pages = 0, operations = 0, details = 0, moves = 0;
+    w.project.intercept = req => {
+      if (req.path === "/api/media/uploads") { declarations++; if (legacy) return terminal; }
+      if (req.path === "/api/media/move") moves++;
+      if (req.path === "/api/media") {
+        pages++;
+        return listPage(req, mode === "legacy moved away" || mode === "expired operation" ? [other, row] : [...w.project.media.values()], 1);
+      }
+      if (req.path === `/api/operations/${row.operation_id}`) {
+        operations++;
+        if (expired) return { status: 404, headers: {}, body: { status: 404, code: "not_found", detail: "No such operation." } };
+        if (mode === "denied") return { status: 403, headers: {}, body: { status: 403, code: "insufficient_access", detail: "Access denied." } };
+      }
+      if (req.path === `/api/media/${row.id}`) {
+        details++;
+        if (mode === "throttled" && details === 1) return { status: 429, headers: { "retry-after": "2" }, body: { status: 429, code: "rate_limited", detail: "Try later." } };
+      }
+    };
+    const waits: number[] = [];
+    const result = await w.h.invoke(args, {
+      signedRawPut: async () => { puts++; return { status: 200 }; },
+      sleep: async ms => { waits.push(ms); },
+    });
+    const success = ["duplicate", "rekeyed", "throttled", "legacy unique", "expired operation"].includes(mode);
+    const after = await readMap(w);
+    assert.equal(after.items[key]?.id, success ? row.id : undefined);
+    assert.equal(result.code === 0, success, result.stdout);
+    assert.deepEqual([puts, moves], [0, 0]);
+    assert.deepEqual([declarations, pages], [legacy ? 1 : 0, legacy || expired ? w.project.media.size : 0]);
+    const invalid = mode === "tampered" || mode === "malformed" || mode === "changed destination";
+    assert.equal(operations, legacy || invalid ? 0 : 1);
+    const noDetail = invalid || mode === "denied" || ((legacy || expired) && !success);
+    assert.equal(details, noDetail ? 0 : mode === "throttled" ? 2 : 1);
+    assert.deepEqual(waits, mode === "throttled" ? [2000] : []);
+    assert.deepEqual(after.pending_uploads, success ? undefined : map.pending_uploads);
+    if (!legacy) {
+      assert.equal(beforePut?.items[key], undefined);
+      const saved = Object.values(beforePut?.pending_uploads ?? {});
+      assert.equal(saved.length, 1);
+      assert.deepEqual(Object.keys(saved[0]!).sort(), ["attempt", "operation_id", "request_hash"]);
+      assert.equal(saved[0]!.operation_id, row.operation_id);
+      assert.equal(saved[0]!.attempt, mode === "rekeyed" ? 1 : 0);
+      assert.match(saved[0]!.request_hash, /^[a-f0-9]{64}$/);
+    }
+  });
+}
+
+for (const mode of [
+  "failed", "cancelled", "missing", "denied", "truncated", "throttled", "failed with media",
+  "awaiting expiry", "in flight", "fresh", "conflicting owner",
+] as const) {
+  test(`migration owner after an interrupted upload (${mode})`, async t => {
+    const w = await world();
+    t.after(async () => { await w.cleanup(); });
+    await scanMenu(w);
+    const args = [...APPLY, "--only", "media"];
+    const request = w.project.transport.request.bind(w.project.transport);
+    // In one case the commit reached the service and its answer did not
+    // reach the caller. The other cases stopped before commit.
+    if (mode === "in flight") w.project.transport.request = async req => {
+      const response = await request(req);
+      if (req.path.endsWith("/commit")) return { status: 503, headers: {}, body: {
+        status: 503, code: "dependency_unavailable", detail: "Commit reply lost.", retryable: false,
+      } };
+      return response;
+    };
+    const first = await w.h.invoke(args, { signedRawPut: async () => ({ status: mode === "in flight" ? 200 : 413 }) });
+    w.project.transport.request = request;
+    assert.notEqual(first.code, 0);
+    const map = await readMap(w);
+    const owner = Object.values<{ operation_id: string }>(map.pending_uploads)[0]!.operation_id;
+    const original = w.project.transport.calls.find(req => req.path === "/api/media/uploads")!;
+    const op = { id: owner, kind: "media.upload", created_at: w.project.now().toISOString() };
+    const active = mode === "fresh" || mode === "conflicting owner";
+    w.project.advance(active ? 60_000 : mode === "missing" ? 34 * DAY_MS : DAY_MS);
+    if (mode === "failed with media") w.project.media.set("med_existing", {
+      ...original.body as object, id: "med_existing", operation_id: owner, state: "ready",
+    });
+    const start = w.project.transport.calls.length;
+    let operations = 0, pages = 0;
+    w.project.intercept = req => {
+      if (req.path === `/api/operations/${owner}`) {
+        operations++;
+        if (active || mode === "awaiting expiry") return;
+        if (mode === "in flight") {
+          if (operations === 1) return { status: 200, headers: {}, body: { ...op, state: "running", stage: "commit_requested" } };
+          return;
+        }
+        if (mode === "missing") return { status: 404, headers: {}, body: { status: 404, code: "not_found", detail: "No such operation." } };
+        return { status: 200, headers: {}, body: { ...op, state: mode === "cancelled" ? "cancelled" : "failed" } };
+      }
+      if (req.path === "/api/media/uploads" && mode === "conflicting owner") return {
+        status: 201, headers: { "cache-control": "private, no-store" }, body: {
+          id: "upl_other", operation: { ...op, id: "op_other", state: "queued", stage: "accepted" },
+          upload_url: "https://storage.example.invalid/upload", method: "PUT", headers: {}, expires_at: "2099-01-01T00:00:00.000Z",
+        },
+      };
+      if (req.path === "/api/media") {
+        pages++;
+        if (mode === "denied") return { status: 403, headers: {}, body: { status: 403, code: "insufficient_access", detail: "Access denied." } };
+        if (mode === "truncated") return { status: 200, headers: {}, body: { items: [], total: 1 } };
+        if (mode === "throttled") {
+          if (pages === 2) return { status: 429, headers: { "retry-after": "2" }, body: { status: 429, code: "rate_limited", detail: "Try later." } };
+          return listPage(req, ["a", "b"].map(letter => ({ id: `med_${letter}`, sha256: letter.repeat(64) })), 1);
+        }
+      }
+    };
+    const waits: number[] = [];
+    const persisted: string[] = [];
+    const result = await w.h.invoke(args, {
+      signedRawPut: async () => {
+        const pending = (await readMap(w)).pending_uploads;
+        persisted.push(Object.values<{ operation_id: string }>(pending)[0]!.operation_id);
+        return { status: 200 };
+      },
+      sleep: async ms => { waits.push(ms); },
+    });
+    const calls = w.project.transport.calls.slice(start);
+    const declarations = calls.filter(req => req.path === "/api/media/uploads");
+    const after = await readMap(w);
+    const replace = ["failed", "cancelled", "missing", "throttled"].includes(mode);
+    const success = replace || mode === "fresh" || mode === "in flight";
+    assert.equal(result.code === 0, success, result.stdout);
+    assert.equal(declarations.length, replace || active ? 1 : 0);
+    assert.equal(operations, mode === "fresh" || mode === "in flight" ? 2 : 1);
+    assert.equal(pages, active || mode === "awaiting expiry" || mode === "in flight" ? 0 : mode === "throttled" ? 3 : 1);
+    assert.equal(persisted.length, replace || mode === "fresh" ? 1 : 0);
+    assert.deepEqual(waits, mode === "throttled" ? [2000] : []);
+    if (replace) {
+      assert.ok(calls.findIndex(req => req.path === "/api/media") < calls.indexOf(declarations[0]!));
+      assert.notEqual(declarations[0]!.headers?.["idempotency-key"], original.headers?.["idempotency-key"]);
+      assert.notEqual(persisted[0], owner);
+    }
+    if (success) {
+      const id = after.items["media:images/menu.png"].id;
+      assert.equal(w.project.media.get(id)?.operation_id, persisted[0] ?? owner);
+      assert.equal(after.pending_uploads, undefined);
+    } else {
+      assert.deepEqual(after.pending_uploads, map.pending_uploads);
+      assert.equal(after.items["media:images/menu.png"], undefined);
+      assert.ok(!calls.some(req => req.path === "/api/media/move" || req.path.endsWith("/commit")));
+    }
+  });
+}
+
+test("migration owner checks for 24 expired operations share pages and verify each original", async t => {
+  const w = await world();
+  t.after(async () => { await w.cleanup(); });
+  await scanMenu(w, 24);
+  const args = ["--only", "media", "--concurrency", "4"];
+  w.project.intercept = req => {
+    if (req.path === "/api/media/move") return { status: 409, headers: {}, body: { status: 409, code: "resource_conflict", detail: "Move refused." } };
+  };
+  assert.notEqual((await applyFiles(w, args)).code, 0);
+  assert.equal(Object.keys((await readMap(w)).pending_uploads).length, 24);
+  w.project.advance(34 * DAY_MS);
+  w.project.intercept = req => {
+    if (req.path.startsWith("/api/operations/")) return { status: 404, headers: {}, body: { status: 404, code: "not_found", detail: "No such operation." } };
+  };
+  const start = w.project.transport.calls.length;
+  const result = await applyFiles(w, args);
+  assert.equal(result.code, 0, result.stdout);
+  const calls = w.project.transport.calls.slice(start);
+  assert.equal(calls.filter(call => call.path === "/api/media").length, 1);
+  assert.equal(calls.filter(call => call.path.startsWith("/api/media/med_")).length, 24);
+  assert.equal(calls.filter(call => call.path === "/api/media/uploads").length, 0);
+  assert.equal(w.project.media.size, 24);
+  assert.equal((await readMap(w)).pending_uploads, undefined);
+});
+
+test("migration recovery shares one search for 24 lost receipts", async (t) => {
+  const w = await world();
+  t.after(async () => { await w.cleanup(); });
+  await scanMenu(w, 24);
+  const options = ["--only", "media", "--concurrency", "4"];
+  assert.equal((await applyFiles(w, options)).code, 0);
+  const map = await readMap(w);
+  const expected = new Map<string, string>();
+  for (const key of Object.keys(map.items).filter(key => key.startsWith("media:"))) {
+    expected.set(key, map.items[key].id);
+    delete map.items[key];
+  }
+  await writeFile(path.join(w.dir, "map.json"), JSON.stringify(map));
+  let pages = 0, details = 0;
+  w.project.intercept = req => {
+    if (req.path === "/api/media/uploads") return { status: 409, headers: {}, body: { status: 409, code: "resource_conflict", detail: "This upload already finished." } };
+    if (req.path === "/api/media") pages++;
+    if (req.path.startsWith("/api/media/med_")) details++;
+  };
+  const result = await applyFiles(w, options);
+  assert.equal(result.code, 0, result.stdout);
+  assert.deepEqual([pages, details], [1, 24]);
+  const after = await readMap(w);
+  for (const [key, id] of expected) assert.equal(after.items[key].id, id);
+});
+
+for (const mode of ["all on first page", "dense", "sparse", "long IDs"] as const) {
+  test(`migration recovery bounds project reads to the mapped IDs (${mode})`, async (t) => {
+    const w = await world();
+    t.after(async () => { await w.cleanup(); });
+    await scanFiles(w);
+    assert.equal((await applyFiles(w, ["--only", "media"])).code, 0);
+    const map = await readMap(w);
+    const scanPath = path.join(w.dir, "scan.json");
+    const scan = JSON.parse(await readFile(scanPath, "utf8"));
+    const rows = Array.from({ length: 220 }, (_, index) => ({
+      id: `med_${String(index).padStart(mode === "long IDs" ? 24 : 6, "A")}`,
+    }));
+    scan.catalog.media = rows.map((row, i) => {
+      const id = `file-${i}.png`;
+      map.items[`media:${id}`] = { id: row.id };
+      return { ...scan.catalog.media[0], id };
+    });
+    await writeFile(scanPath, JSON.stringify(scan));
+    await writeFile(path.join(w.dir, "map.json"), JSON.stringify(map));
+    const requests: TransportRequest[] = [];
+    w.project.intercept = req => {
+      if (req.path !== "/api/media") return;
+      requests.push(req);
+      const ids = req.query?.ids?.split(",");
+      if (ids) return listPage(req, rows.filter(item => ids.includes(item.id)), 1000);
+      if (req.query?.after === "next") return { status: 200, headers: {}, body: { items: rows.slice(1) } };
+      const total = mode === "dense" ? 1219 : 50001;
+      return { status: 200, headers: {}, body: { items: mode === "all on first page" ? rows : rows.slice(0, 1), total, next_cursor: "next" } };
+    };
+    const result = await applyFiles(w, ["--dry-run", "--only", "media"]);
+    assert.equal(result.code, 0, result.stdout);
+    assert.equal(result.json.data.plan.media.reuse, 220);
+    assert.equal(requests.length, mode === "all on first page" ? 1 : mode === "dense" ? 2 : 3);
+    if (mode === "dense") assert.equal(requests[1]?.query?.after, "next");
+    if (mode === "sparse" || mode === "long IDs") {
+      const groups = requests.slice(1).map(req => req.query!.ids!);
+      assert.ok(groups.every(ids => ids.length <= 4096 && ids.split(",").length <= 200));
+      assert.deepEqual(groups.flatMap(ids => ids.split(",")), rows.slice(1).map(row => row.id));
     }
   });
 }

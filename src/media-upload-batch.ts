@@ -2,9 +2,9 @@ import { isResourceID } from "./generated/resource-ids.js";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import type { MediaUploadDeclaration, Project, Operation } from "./adapters/protocol.js";
+import type { Project } from "./adapters/protocol.js";
 import type { ApiClient } from "./client.js";
-import type { ConfigFs } from "./config.js";
+import { withDirectoryLock, type ConfigFs } from "./config.js";
 import { ExitCode } from "./exit-codes.js";
 import { loggerOf } from "./log/logger.js";
 import {
@@ -13,15 +13,19 @@ import {
   hashLocalMediaFile,
   mediaCommitRequested,
   prepareMediaFileForUpload,
-  readyMediaId,
+  StoragePutError,
   SUPPORTED_MEDIA_CONTENT_TYPES,
   type MediaFileUploadInput,
   type PreparedMediaFile,
   waitForMediaOperation,
 } from "./media-upload.js";
+import {
+  acceptedFromOperation, assertReplayableUpload, checkpointMismatch, isTerminalOperationConflict, readUploadOperation,
+  uploadReplayDeadline, UploadRecovery, type RecoverUpload,
+} from "./media-upload-recovery.js";
 import { silentProgressReporter, type ProgressReporter } from "./media/progress.js";
 import type { TranscodeOptions } from "./media/transcode.js";
-import { CliError, makeProblem, unexpectedResponseError, usageError, withDefaultHint } from "./problems.js";
+import { CliError, usageError, withDefaultHint } from "./problems.js";
 import type { ProblemNext } from "./envelope.js";
 import type { CliRuntime } from "./runtime.js";
 
@@ -58,6 +62,8 @@ export interface UploadBatchStateRecord {
   request_hash?: string;
   /** The prepared request bound to this pending operation and key before PUT. */
   declaration_sha256?: string;
+  /** Binds the original inputs to that declaration before it can be resumed without preparation. */
+  pending_hash?: string;
   /** A confirmed transfer, bound to its declaration and upload. */
   transferred?: string;
 }
@@ -174,14 +180,21 @@ export function computeBackoffMs(options: {
   return Math.floor(exp * (0.5 + 0.5 * clamped));
 }
 
-export function isRetryableUploadError(error: unknown): error is CliError {
-  // A failed or cancelled operation can itself report a 5xx. Repeating
-  // its successful status read cannot change that terminal result.
-  if (!(error instanceof CliError) || error.exitCode === ExitCode.OperationFailed) {
-    return false;
-  }
-  const status = error.problem.status;
-  return status === 429 || status >= 500;
+/** Storage already retries buffered PUTs. Allow one fresh session per file,
+ * independently of the remaining attempts for API reads and writes. */
+export function uploadRetryPolicy() {
+  let renewed = false;
+  return (error: unknown): error is CliError => {
+    if (error instanceof StoragePutError) {
+      if (!error.renewable || renewed) return false;
+      renewed = true;
+      return true;
+    }
+    // A failed or cancelled operation can itself report a 5xx. Repeating
+    // its successful status read cannot change that terminal result.
+    if (!(error instanceof CliError) || error.exitCode === ExitCode.OperationFailed) return false;
+    return error.problem.status === 429 || (error.problem.status >= 500 && error.problem.retryable !== false);
+  };
 }
 
 function compactProblem(error: CliError): UploadBatchFailedItem["problem"] {
@@ -279,6 +292,11 @@ function parseStateRecord(value: unknown): UploadBatchStateRecord | undefined {
     if (!record.idempotency_key || typeof rec.declaration_sha256 !== "string" || !SHA256_PATTERN.test(rec.declaration_sha256)) return undefined;
     record.declaration_sha256 = rec.declaration_sha256;
   }
+  if (rec.pending_hash !== undefined) {
+    if (record.media_id || !record.operation_id || !record.declaration_sha256 ||
+        typeof rec.pending_hash !== "string" || !/^[\w-]{43}$/.test(rec.pending_hash)) return undefined;
+    record.pending_hash = rec.pending_hash;
+  }
   if (rec.transferred !== undefined) {
     if (!record.operation_id || !record.idempotency_key || typeof rec.transferred !== "string" || !SHA256_PATTERN.test(rec.transferred)) return undefined;
     record.transferred = rec.transferred;
@@ -327,19 +345,39 @@ function emptyState(apiUrl: string, projectId: string): UploadBatchState {
   return { api_url: apiUrl.replace(/\/+$/, ""), project_id: projectId, items: {} };
 }
 
-async function readStateFile(statePath: string, fsLike: ConfigFs): Promise<UploadBatchState | undefined> {
+// While a large batch is running, checkpoints can reference immutable groups
+// of receipts in the same directory. Bind each name to this state file and
+// its exact contents. Never accept a path from a checkpoint.
+function historyDigest(statePath: string, body: string): string {
+  return createHash("sha256").update(path.basename(statePath)).update("\0").update(body).digest("hex");
+}
+
+function historyPath(statePath: string, digest: string): string {
+  return path.join(path.dirname(statePath), `.screenrig-upload-${digest}.json`);
+}
+
+interface StoredState {
+  state: UploadBatchState;
+  history: string[];
+  privateMode: boolean;
+}
+
+async function readStateFile(statePath: string, fsLike: ConfigFs, digest?: string): Promise<StoredState | undefined> {
   let handle;
   try {
-    handle = await fsLike.open(statePath, "r");
+    handle = await fsLike.open(digest ? historyPath(statePath, digest) : statePath, "r");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    if (!digest && (error as NodeJS.ErrnoException).code === "ENOENT") {
       return undefined;
     }
-    throw usageError("Cannot read media upload-batch state file.");
+    throw usageError(digest ? "Cannot read media upload-batch receipt history." : "Cannot read media upload-batch state file.");
   }
   try {
     const body = await handle.readFile("utf8");
-    if (body.trim().length === 0) {
+    if (digest && historyDigest(statePath, body) !== digest) {
+      throw usageError("Media upload-batch receipt history does not match its checkpoint.");
+    }
+    if (!digest && body.trim().length === 0) {
       return undefined;
     }
     let parsed: unknown;
@@ -348,7 +386,15 @@ async function readStateFile(statePath: string, fsLike: ConfigFs): Promise<Uploa
     } catch {
       throw usageError("media upload-batch state file is not valid JSON.");
     }
-    return parseUploadBatchState(parsed);
+    const envelope = asRecord(parsed);
+    const history = envelope?.history;
+    if (history !== undefined && (digest || !Array.isArray(history) || history.length === 0 ||
+        history.some(hash => typeof hash !== "string" || !SHA256_PATTERN.test(hash)) ||
+        new Set(history).size !== history.length)) {
+      throw usageError("Invalid media upload-batch receipt history.");
+    }
+    const state = parseUploadBatchState(history === undefined ? parsed : envelope?.checkpoint);
+    return { state, history: history ?? [], privateMode: ((await handle.stat()).mode & 0o777) === 0o600 };
   } finally {
     await handle.close();
   }
@@ -367,10 +413,22 @@ async function fsyncDir(dir: string, fsLike: ConfigFs): Promise<void> {
 
 export async function writeUploadBatchStateAtomic(
   statePath: string,
-  state: UploadBatchState,
+  state: UploadBatchState | { checkpoint: UploadBatchState; history: string[] },
   fsLike: ConfigFs,
   nowMs: number,
   onSnapshot?: () => void,
+): Promise<void> {
+  await writeSnapshot(statePath, () => {
+    onSnapshot?.();
+    return `${JSON.stringify(state)}\n`;
+  }, fsLike, nowMs);
+}
+
+async function writeSnapshot(
+  statePath: string,
+  snapshot: () => string,
+  fsLike: ConfigFs,
+  nowMs: number,
 ): Promise<void> {
   const dir = path.dirname(statePath);
   const tmp = `${statePath}.${process.pid}.${nowMs}.tmp`;
@@ -380,8 +438,7 @@ export async function writeUploadBatchStateAtomic(
     try {
       // All updates through open can share the write. Take the snapshot
       // synchronously before yielding to another worker.
-      onSnapshot?.();
-      await handle.writeFile(`${JSON.stringify(state)}\n`, "utf8");
+      await handle.writeFile(snapshot(), "utf8");
       await handle.sync();
     } finally {
       await handle.close();
@@ -401,19 +458,79 @@ export async function writeUploadBatchStateAtomic(
 
 type SaveItem = (sha256: string, record: UploadBatchStateRecord) => Promise<void>;
 
+async function consolidate(input: RunMediaUploadBatchInput, state: UploadBatchState, history: string[]): Promise<void> {
+  await writeUploadBatchStateAtomic(input.statePath, state, input.runtime.fs, input.runtime.now().getTime());
+  // Only the new, durable, self-contained file makes the older groups redundant.
+  for (const hash of history) {
+    await input.runtime.fs.rm(historyPath(input.statePath, hash), { force: true });
+  }
+}
+
+async function loadState(input: RunMediaUploadBatchInput, projectId: string): Promise<UploadBatchState> {
+  const existing = await readStateFile(input.statePath, input.runtime.fs);
+  const apiUrl = input.apiUrl.replace(/\/+$/, "");
+  const state = existing?.state ?? emptyState(apiUrl, projectId);
+  if (state.api_url !== apiUrl || state.project_id !== projectId) {
+    throw usageError(
+      "media upload-batch state file belongs to a different project or API URL. Use a separate --state file; do not share one across projects.",
+    );
+  }
+  const history = existing?.history ?? [];
+  for (const hash of history) {
+    const group = await readStateFile(input.statePath, input.runtime.fs, hash);
+    if (!group || group.state.api_url !== apiUrl || group.state.project_id !== projectId ||
+        Object.keys(group.state.items).some(key => key in state.items)) {
+      throw usageError("Media upload-batch receipt history conflicts with its checkpoint.");
+    }
+    Object.assign(state.items, group.state.items);
+  }
+  if (!existing?.privateMode || history.length) await consolidate(input, state, history);
+  return state;
+}
+
 /**
  * Workers waiting behind a write share the next snapshot. A worker only
  * proceeds once the snapshot containing its update is durable, including
  * when another worker finishes during the rename or directory sync.
  */
-function batchWriter(input: RunMediaUploadBatchInput, state: UploadBatchState): SaveItem {
+function batchWriter(input: RunMediaUploadBatchInput, state: UploadBatchState, pending: Map<string, PendingItem>) {
+  const checkpoint: UploadBatchState = { ...state, items: {} };
+  const history: string[] = [];
+  const settled = new Set<string>();
+  if (pending.size) {
+    for (const [key, record] of Object.entries(state.items)) {
+      checkpoint.items[key] = record;
+      if (!pending.has(key)) settled.add(key);
+    }
+  }
   let tail = Promise.resolve();
   let queued: Promise<void> | undefined;
-  const flush = () => writeUploadBatchStateAtomic(
-    input.statePath, state, input.runtime.fs, input.runtime.now().getTime(), () => { queued = undefined; },
-  );
-  return (sha256, record) => {
+  const flush = async () => {
+    // Active declarations stay in the checkpoint until their owner completes.
+    // Bound repeated serialization even for a thousand new successes. A group
+    // is durable before the first checkpoint that references it.
+    if (settled.size >= 128) {
+      const items: UploadBatchState["items"] = {};
+      for (const key of settled) items[key] = state.items[key]!;
+      const body = `${JSON.stringify({ ...state, items })}\n`;
+      const hash = historyDigest(input.statePath, body);
+      await writeSnapshot(historyPath(input.statePath, hash), () => body, input.runtime.fs, input.runtime.now().getTime());
+      history.push(hash);
+      // Other workers can settle while the group is being written.
+      for (const key of Object.keys(items)) {
+        delete checkpoint.items[key];
+        settled.delete(key);
+      }
+    }
+    // A partial checkpoint must not look like a complete state file to a
+    // client that doesn't know how to restore the archived receipts.
+    await writeUploadBatchStateAtomic(input.statePath, history.length ? { checkpoint, history } : checkpoint,
+      input.runtime.fs, input.runtime.now().getTime(), () => { queued = undefined; });
+  };
+  const save: SaveItem = (sha256, record) => {
     state.items[sha256] = record;
+    checkpoint.items[sha256] = record;
+    if (record.media_id) settled.add(sha256);
     if (!queued) {
       const write = tail.then(flush);
       queued = write;
@@ -422,6 +539,12 @@ function batchWriter(input: RunMediaUploadBatchInput, state: UploadBatchState): 
       tail = write.catch(() => { if (queued === write) queued = undefined; });
     }
     return queued;
+  };
+  return {
+    save,
+    async finish() {
+      if (history.length) await consolidate(input, state, history);
+    },
   };
 }
 
@@ -542,108 +665,22 @@ interface PendingItem {
   idempotencyKey?: string;
   attempt?: number;
   declarationSha256?: string;
+  pendingHash?: string;
   transferred?: string;
   completedId?: string;
 }
 
-// Completed files skip preparation entirely. Include the input choices that
-// affect the declaration and bind the receipt to the result saved with it.
-function completedRequest(input: RunMediaUploadBatchInput, item: PendingItem, mediaId: string, operationId?: string, revision?: number): string {
+// The choices that affect preparation, in the order used by existing receipts.
+function requestInputs(input: RunMediaUploadBatchInput, item: PendingItem) {
   const { codec, maxFps, webpQuality, maxEdge, preset, noAudio } = input.transcodeOptions;
-  return createHash("sha256").update(JSON.stringify([
+  return [
     item.sha256, path.basename(item.sourcePath), item.tag, item.content_type, input.folderId, input.context,
     input.noTranscode ? null : [codec, maxFps, webpQuality, maxEdge, preset, !!noAudio],
-    mediaId, operationId, revision,
-  ])).digest("base64url");
+  ];
 }
 
-function checkpointMismatch(): CliError {
-  return new CliError(makeProblem("idempotency_mismatch", "Upload request changed", 409,
-    "The saved upload could not be matched to this file, its settings and its context. Resume with the original request or check the existing media before starting another batch."));
-}
-
-/**
- * The server's answer to a declaration or commit of an upload that already
- * finished (succeeded, failed or expired), which takes a new upload. Older
- * servers said "operation is terminal"; current ones say "This upload already
- * finished". A conflict is never retried as it is.
- */
-export function isTerminalOperationConflict(error: unknown): error is CliError {
-  return error instanceof CliError && error.exitCode !== ExitCode.OperationFailed &&
-    error.problem.code === "resource_conflict" && error.problem.status === 409 && /terminal|upload already finished/i.test(error.problem.detail);
-}
-
-interface MediaResult { mediaId: string; revision?: number }
-
-function matchesDeclaration(row: Record<string, unknown>, declaration: MediaUploadDeclaration): boolean {
-  const source = asRecord(row.upload_source) ?? row;
-  return row.state === "ready" && row.library !== true &&
-    source.sha256 === declaration.sha256 && source.bytes === declaration.bytes &&
-    source.content_type === declaration.content_type &&
-    (source.source_filename ?? source.filename) === declaration.source_filename &&
-    row.folder_id === declaration.folder_id && row.tag === declaration.tag;
-}
-
-function mediaMatchFromList(body: unknown, declaration: MediaUploadDeclaration, operationId?: string): string | undefined {
-  const rec = asRecord(body);
-  if (!rec || !Array.isArray(rec.items)) {
-    throw unexpectedResponseError("Media recovery did not receive a list of items.");
-  }
-  let ambiguous = false;
-  for (const item of rec.items) {
-    const row = asRecord(item);
-    if (!row || row.state !== "ready" || (asRecord(row.upload_source) ?? row).sha256 !== declaration.sha256) continue;
-    if (!isResourceID(row.id, "media") || (operationId && row.operation_id !== operationId) || !matchesDeclaration(row, declaration)) {
-      ambiguous = true;
-      continue;
-    }
-    return row.id;
-  }
-  // A matching digest alone proves neither completion nor absence.
-  if (ambiguous) throw checkpointMismatch();
-  return undefined;
-}
-
-async function verifyRecoveredMedia(input: RunMediaUploadBatchInput, mediaId: string, declaration: MediaUploadDeclaration, operationId?: string): Promise<MediaResult> {
-  const response = await input.client.call({ method: "GET", path: `/api/media/${encodeURIComponent(mediaId)}` });
-  const row = asRecord(response.body);
-  if (!row || row.id !== mediaId || !matchesDeclaration(row, declaration) ||
-      (input.projectId && row.project_id !== undefined && row.project_id !== input.projectId) ||
-      (operationId && row.operation_id !== operationId) ||
-      (input.context !== undefined && asRecord(row.context)?.text !== input.context)) {
-    throw checkpointMismatch();
-  }
-  return { mediaId, ...(typeof row.revision === "number" && Number.isInteger(row.revision) ? { revision: row.revision } : {}) };
-}
-
-function acceptedFromOperation(operation: Operation | undefined): MediaResult | undefined {
-  if (operation?.state !== "succeeded") {
-    return undefined;
-  }
-  // Replacements share the upload kind and stage but return a new version.
-  if (operation.kind !== "media.upload" || operation.result?.version !== undefined) throw checkpointMismatch();
-  const mediaId = readyMediaId(operation);
-  if (!isResourceID(mediaId, "media")) {
-    return undefined;
-  }
-  const revisionRaw = operation.result?.revision;
-  const revision = typeof revisionRaw === "number" && Number.isInteger(revisionRaw) ? revisionRaw : undefined;
-  return { mediaId, ...(revision !== undefined ? { revision } : {}) };
-}
-
-async function readUploadOperation(client: ApiClient, id: string): Promise<Operation | undefined> {
-  try {
-    const operation = await client.getOperation(encodeURIComponent(id));
-    if (operation.id !== id || operation.kind !== "media.upload") {
-      throw usageError("Media upload operation did not match the saved upload.");
-    }
-    return operation;
-  } catch (error) {
-    // A missing operation permits recovery. A refusal or an interrupted read
-    // is not evidence that a new upload is needed.
-    if (error instanceof CliError && error.problem.status === 404) return undefined;
-    throw error;
-  }
+function completedRequest(input: RunMediaUploadBatchInput, item: PendingItem, mediaId: string, operationId?: string, revision?: number): string {
+  return createHash("sha256").update(JSON.stringify([...requestInputs(input, item), mediaId, operationId, revision])).digest("base64url");
 }
 
 export async function runMediaUploadBatch(input: RunMediaUploadBatchInput): Promise<MediaUploadBatchResult> {
@@ -659,17 +696,19 @@ export async function runMediaUploadBatch(input: RunMediaUploadBatchInput): Prom
     const manifestDir = path.dirname(input.manifestPath);
     const manifestItems = parseUploadBatchManifest(parsed, manifestDir);
     const projectId = await resolveProjectId(input.client, input.projectId);
+    // Loading can consolidate history and unlink its old groups. Hold the
+    // same lock through the last write, including while workers back off.
+    await input.runtime.fs.mkdir(path.dirname(input.statePath), { recursive: true, mode: 0o700 });
+    return withDirectoryLock(`${input.statePath}.lock`, input.runtime.fs,
+      { sleep: input.runtime.sleep, now: () => input.runtime.now().getTime(), maxWaitMs: 0 },
+      () => usageError("Another process is already using this upload-batch state file. Retry after it finishes."),
+      () => upload(manifestItems, projectId));
+  });
+
+  async function upload(manifestItems: UploadBatchManifestItem[], projectId: string): Promise<MediaUploadBatchResult> {
     const boundInput = { ...input, projectId };
-    const apiUrl = input.apiUrl.replace(/\/+$/, "");
-    const existing = await readStateFile(input.statePath, input.runtime.fs);
-    if (existing && (existing.api_url !== apiUrl || existing.project_id !== projectId)) {
-      throw usageError(
-        "media upload-batch state file belongs to a different project or API URL. Use a separate --state file; do not share one across projects.",
-      );
-    }
-    const state = existing ?? emptyState(apiUrl, projectId);
-    await writeUploadBatchStateAtomic(input.statePath, state, input.runtime.fs, input.runtime.now().getTime());
-    const save = batchWriter(input, state);
+    const recovery = new UploadRecovery(input.client, projectId);
+    const state = await loadState(input, projectId);
 
     const data: UploadBatchEnvelopeData = {
       attempts: 0,
@@ -738,6 +777,7 @@ export async function runMediaUploadBatch(input: RunMediaUploadBatchInput): Prom
         ...(record?.idempotency_key ? { idempotencyKey: record.idempotency_key } : {}),
         ...(record?.attempt !== undefined ? { attempt: record.attempt } : {}),
         ...(record?.declaration_sha256 ? { declarationSha256: record.declaration_sha256 } : {}),
+        ...(record?.pending_hash ? { pendingHash: record.pending_hash } : {}),
         ...(record?.transferred ? { transferred: record.transferred } : {}),
       });
     }
@@ -754,11 +794,12 @@ export async function runMediaUploadBatch(input: RunMediaUploadBatchInput): Prom
     }
     writeBatchProgress(input, data, total);
 
+    const { save, finish } = batchWriter(input, state, pending);
     await mapPool([...pending.values()], input.concurrency, async (item) => {
       await logger.withLocal(
         { op: "media.upload.batch.item", message: path.basename(item.sourcePath), quiet: true },
         async (span) => {
-          const outcome = await uploadPendingItem(boundInput, item, data, save);
+          const outcome = await uploadPendingItem(boundInput, item, data, save, recovery);
           if (outcome.kind === "accepted") {
             await save(item.sha256, {
               media_id: outcome.mediaId,
@@ -794,6 +835,7 @@ export async function runMediaUploadBatch(input: RunMediaUploadBatchInput): Prom
       );
     });
 
+    await finish();
     data.items = ordered.filter(Boolean);
     return {
       data,
@@ -801,7 +843,7 @@ export async function runMediaUploadBatch(input: RunMediaUploadBatchInput): Prom
       exitCode: exitCodeForFailures(data.failed),
       human: humanReport(data),
     };
-  });
+  }
 }
 
 async function readManifestFile(manifestPath: string): Promise<string> {
@@ -820,14 +862,15 @@ type UploadStep =
   | { kind: "resume"; operationId: string }
   | { kind: "verify"; mediaId: string }
   | { kind: "wait"; operationId: string }
-  | { kind: "submit"; submission: ReturnType<typeof createMediaSubmission> }
-  | { kind: "recover"; conflict: CliError };
+  | { kind: "submit"; submission?: ReturnType<typeof createMediaSubmission> }
+  | { kind: "recover"; conflict?: CliError; lookup: RecoverUpload };
 
 async function uploadPendingItem(
   input: RunMediaUploadBatchInput,
   item: PendingItem,
   data: UploadBatchEnvelopeData,
   save: SaveItem,
+  recovery: UploadRecovery,
 ): Promise<ItemOutcome> {
   const transcodeWarnings = (messages: string[] | undefined): { code: string; message: string }[] =>
     (messages ?? []).map((message) => ({ code: "transcode_warning", message }));
@@ -847,62 +890,77 @@ async function uploadPendingItem(
     pollMs: input.pollMs,
     // The state file keeps each item's keys, so a retry resumes its declared upload.
     resumable: true,
+    deferRateLimit: true,
   };
   let prepared: PreparedMediaFile | undefined;
-  try {
-    prepared = await prepareMediaFileForUpload(uploadInput);
-  } catch (error) {
-    return { kind: "failed", error: toCliError(error) };
-  }
-  if (!prepared) {
-    return { kind: "failed", error: usageError("Media upload-batch item produced no prepared bytes.") };
-  }
   let attempt = item.attempt ?? 0;
+  const shouldRetry = uploadRetryPolicy();
   let idempotencyKey = item.idempotencyKey ?? deriveBatchIdempotencyKey(item.sha256, attempt, item.operationId ? undefined : input.context);
   let operationId = item.operationId;
   let transferred = item.transferred;
+  let replayBefore = 0;
   // A released client may have saved a key or operation without the context
   // it sent. A successful replay of that key cannot supply the missing proof.
   let unbound = !item.declarationSha256 && !!(item.operationId || item.idempotencyKey);
-  const warnings = transcodeWarnings(prepared.transcode?.warnings);
+  const warnings: { code: string; message: string }[] = [];
   const accepted = (media: { mediaId: string; revision?: number }): ItemOutcome =>
     ({ kind: "accepted", ...media, operationId, warnings });
   // Before PUT, bind the operation to the exact request. A confirmed PUT
   // additionally needs the same upload ID on an authorized declaration replay.
-  const fingerprint = (uploadId?: string) => createHash("sha256")
-    .update(JSON.stringify([idempotencyKey, operationId, uploadId, prepared.prepared.declaration, uploadInput.context]))
+  const fingerprint = (file: PreparedMediaFile, uploadId?: string) => createHash("sha256")
+    .update(JSON.stringify([idempotencyKey, operationId, uploadId, file.prepared.declaration, uploadInput.context]))
     .digest("hex");
-  const checkpoint = () => save(item.sha256, {
-    idempotency_key: idempotencyKey, attempt,
-    ...(operationId ? { operation_id: operationId } : {}),
-    ...(!unbound ? { declaration_sha256: fingerprint() } : {}),
-    ...(transferred ? { transferred } : {}),
-  });
-  const begin = () => ({
-    kind: "submit" as const,
-    submission: createMediaSubmission({
-      ...uploadInput,
-      idempotencyKey,
-      onDeclared: async (session) => {
-        const sameOperation = operationId === session.operationId;
-        operationId = session.operationId;
-        if (transferred && transferred === fingerprint(session.id)) return "uploaded";
-        if (transferred && sameOperation && unbound) throw checkpointMismatch();
-        transferred = undefined;
-        await checkpoint();
-      },
-    }, prepared),
-  });
+  const pendingHash = (declaration: string) => createHash("sha256").update(JSON.stringify([
+    ...requestInputs(input, item), input.apiUrl.replace(/\/+$/, ""), input.projectId, idempotencyKey, operationId, attempt, declaration,
+  ])).digest("base64url");
+  const checkpoint = (file: PreparedMediaFile) => {
+    const declaration = unbound ? undefined : fingerprint(file);
+    return save(item.sha256, {
+      idempotency_key: idempotencyKey, attempt,
+      ...(operationId ? { operation_id: operationId } : {}),
+      ...(declaration ? { declaration_sha256: declaration } : {}),
+      ...(declaration && operationId ? { pending_hash: pendingHash(declaration) } : {}),
+      ...(transferred ? { transferred } : {}),
+    });
+  };
+  const begin = (file: PreparedMediaFile) => createMediaSubmission({
+    ...uploadInput,
+    idempotencyKey,
+    onDeclared: async (session, operation) => {
+      replayBefore = uploadReplayDeadline(operation);
+      const sameOperation = operationId === session.operationId;
+      operationId = session.operationId;
+      if (transferred && transferred === fingerprint(file, session.id)) return "uploaded";
+      if (transferred && sameOperation && unbound) throw checkpointMismatch();
+      transferred = undefined;
+      await checkpoint(file);
+    },
+  }, file);
   let step: UploadStep = item.completedId ? { kind: "verify", mediaId: item.completedId }
-    : operationId ? { kind: "resume", operationId } : begin();
+    : operationId ? { kind: "resume", operationId } : { kind: "submit" };
   const verify = async (mediaId: string) => {
     // A failed verification retries just the read, never the transfer.
     step = { kind: "verify", mediaId };
-    return accepted(await verifyRecoveredMedia(input, mediaId, prepared.prepared.declaration, operationId));
+    return accepted(await recovery.verify(mediaId, { declaration: prepared!.prepared.declaration, operationId, context: input.context }));
+  };
+  const prepare = async () => {
+    prepared = await prepareMediaFileForUpload(uploadInput);
+    if ((!prepared.transcode || prepared.transcode.passthrough) && prepared.prepared.declaration.sha256 !== item.sha256) {
+      throw usageError("Media file changed after hashing. Retry the upload.");
+    }
+    if (item.declarationSha256 && item.declarationSha256 !== fingerprint(prepared)) throw checkpointMismatch();
+    warnings.push(...transcodeWarnings(prepared.transcode?.warnings));
+    return prepared;
   };
   try {
-    if (item.declarationSha256 && item.declarationSha256 !== fingerprint()) {
-      return { kind: "failed", error: checkpointMismatch() };
+    // A bound operation can finish even after the project's upload limit
+    // changes. Older checkpoints still need the prepared declaration first.
+    if (item.pendingHash) {
+      if (!item.declarationSha256 || item.pendingHash !== pendingHash(item.declarationSha256)) {
+        return { kind: "failed", error: checkpointMismatch() };
+      }
+    } else {
+      try { await prepare(); } catch (error) { return { kind: "failed", error: toCliError(error) }; }
     }
     for (let loop = 0; ; loop += 1) {
       const started = input.runtime.now().getTime();
@@ -910,24 +968,47 @@ async function uploadPendingItem(
       let failure: CliError;
       try {
         if (step.kind === "resume") {
-          const saved = await readUploadOperation(input.client, step.operationId);
+          const saved = await readUploadOperation(input.client, step.operationId, input.projectId);
           const media = acceptedFromOperation(saved);
+          if (saved?.state === "succeeded" && !media) throw checkpointMismatch();
           if (media) {
             if (unbound) return await verify(media.mediaId);
             // A completed upload found at startup took no upload attempt.
             countAttempt = loop !== 0;
             return accepted(media);
           }
-          step = !unbound && saved && mediaCommitRequested(saved) ? { kind: "wait", operationId: saved.id } : begin();
+          if (!saved) {
+            // The operation and declaration key can both expire while the
+            // media is still present. Check its owner before another PUT.
+            prepared ??= await prepare();
+            step = { kind: "recover", lookup: recovery.resumeMissing({
+              declaration: prepared.prepared.declaration, operationId: step.operationId, context: input.context,
+            }) };
+          } else if (mediaCommitRequested(saved)) {
+            step = { kind: "wait", operationId: saved.id };
+          } else {
+            if (saved.state !== "failed" && saved.state !== "cancelled") {
+              assertReplayableUpload(saved, input.runtime.now());
+              replayBefore = uploadReplayDeadline(saved);
+            }
+            step = { kind: "submit" };
+          }
         }
         if (step.kind === "wait") {
-          const media = acceptedFromOperation(await waitForMediaOperation(uploadInput, step.operationId));
+          const finished = await waitForMediaOperation(uploadInput, step.operationId);
+          if (finished.project_id !== undefined && finished.project_id !== input.projectId) throw checkpointMismatch();
+          const media = acceptedFromOperation(finished);
           if (!media) throw usageError("Media upload-batch item completed without a media id.");
+          if (unbound) return await verify(media.mediaId);
           return accepted(media);
         }
         if (step.kind === "submit") {
+          if (!prepared) {
+            try { prepared = await prepare(); } catch (error) { return { kind: "failed", error: toCliError(error) }; }
+          }
+          const submission: ReturnType<typeof createMediaSubmission> = step.submission ??= begin(prepared);
           try {
-            const submitted = await step.submission.submit();
+            const submitted = await submission.submit();
             const media = acceptedFromOperation(submitted.operation);
             if (!media) throw usageError("Media upload-batch item completed without a media id.");
             operationId = submitted.operation.id;
@@ -936,24 +1017,27 @@ async function uploadPendingItem(
             step = { kind: "verify", mediaId: media.mediaId };
           } catch (error) {
             if (!isTerminalOperationConflict(error)) throw error;
-            step = { kind: "recover", conflict: error };
+            step = { kind: "recover", conflict: error, lookup: recovery.start(error, {
+              declaration: prepared.prepared.declaration, operationId: submission.operationId ?? operationId, context: input.context,
+            }) };
           }
         }
         if (step.kind === "verify") return await verify(step.mediaId);
-        // Keep recovery as the active step if either lookup is throttled.
-        const recovered = operationId && acceptedFromOperation(await readUploadOperation(input.client, operationId));
-        if (recovered) return unbound ? await verify(recovered.mediaId) : accepted(recovered);
-        const list = await input.client.listAll("/api/media");
-        const match = mediaMatchFromList(list.body, prepared.prepared.declaration, operationId);
-        if (match) return await verify(match);
-        if (loop + 1 >= UPLOAD_BATCH_MAX_ATTEMPTS) return { kind: "failed", error: step.conflict };
+        const recovered = await step.lookup();
+        if (recovered) {
+          operationId = recovered.operationId ?? operationId;
+          return accepted(recovered);
+        }
+        if (loop + 1 >= UPLOAD_BATCH_MAX_ATTEMPTS) return {
+          kind: "failed", error: step.conflict ?? usageError("The saved upload expired. Retry the batch to upload this file again."),
+        };
         attempt += 1;
         idempotencyKey = deriveBatchIdempotencyKey(item.sha256, attempt, input.context);
         operationId = undefined;
         transferred = undefined;
         unbound = false;
-        await checkpoint();
-        step = begin();
+        await checkpoint(prepared!);
+        step = { kind: "submit" };
         continue;
       } catch (error) {
         failure = toCliError(error);
@@ -964,16 +1048,15 @@ async function uploadPendingItem(
         }
       }
       if (failure.problem.status === 429) data.rate_limited += 1;
-      if (!isRetryableUploadError(failure)) {
-        return { kind: "failed", error: failure };
+      const retry = shouldRetry(failure);
+      // A refused commit ends this run, but a later one can still replay
+      // the declaration. Save the same proof before exit as before backoff.
+      if (step.kind === "submit" && step.submission?.uploadedId && !transferred &&
+          (retry || !step.submission.commitAccepted)) {
+        transferred = fingerprint(prepared!, step.submission.uploadedId);
+        await checkpoint(prepared!);
       }
-      // Preserve confirmed bytes across interruption during backoff, without
-      // adding a state write to the successful path or saving signed material.
-      if (step.kind === "submit" && step.submission.uploadedId && !transferred) {
-        transferred = fingerprint(step.submission.uploadedId);
-        await checkpoint();
-      }
-      if (loop + 1 >= UPLOAD_BATCH_MAX_ATTEMPTS) return { kind: "failed", error: failure };
+      if (!retry || loop + 1 >= UPLOAD_BATCH_MAX_ATTEMPTS) return { kind: "failed", error: failure };
       const waitMs = computeBackoffMs({
         attemptIndex: loop,
         retryAfterSeconds: failure.problem.retry_after_seconds,
@@ -981,6 +1064,12 @@ async function uploadPendingItem(
       });
       data.wait_ms += waitMs;
       if (waitMs > 0) await input.runtime.sleep(waitMs);
+      // A long storage backoff can outlive the key. Only a new declaration
+      // needs a fresh owner check. A commit or poll uses the same session.
+      if (step.kind === "submit" && !step.submission?.operationId && operationId &&
+          input.runtime.now().getTime() >= replayBefore) {
+        step = { kind: "resume", operationId };
+      }
     }
   } finally {
     await cleanupPreparedMediaFile(prepared);

@@ -7,6 +7,7 @@ import type { Transport } from "./transport/types.js";
 import type { ConfigFs } from "./config.js";
 import type { OperationLogger } from "./log/types.js";
 import { redactTextForSurface } from "./redact.js";
+import { parseRetryAfter } from "./problems.js";
 import { USER_AGENT } from "./user-agent.js";
 import { openExternalUrl, type OpenUrl } from "./open-url.js";
 
@@ -53,6 +54,7 @@ export interface SignedRawPutRequest {
 
 export interface SignedRawPutResponse {
   status: number;
+  retryAfterSeconds?: number;
   /** Never read: a storage body can carry signed request material. */
   bodyText?: string;
   /** A refusal's error code from storage (ExpiredRequest, BadDigest, SignatureDoesNotMatch, ...). */
@@ -335,7 +337,8 @@ export function fetchSignedRawPut(fetchImpl: typeof fetch = fetch): SignedRawPut
         return { status: response.status };
       }
       arm(SIGNED_PUT_IDLE_MS, "UPLOAD_STALLED");
-      return { status: response.status, ...(await readStorageError(response)) };
+      const retryAfterSeconds = parseRetryAfter(response.headers.get("retry-after") ?? undefined, Date.now());
+      return { status: response.status, ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}), ...(await readStorageError(response)) };
     } catch (error) {
       // A stall is reported as itself, not as the abort it caused.
       throw controller.signal.aborted && controller.signal.reason instanceof Error ? controller.signal.reason : error;

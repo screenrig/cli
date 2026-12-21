@@ -463,15 +463,28 @@ import { isResourceID } from "./generated/resource-ids.js";
       callback: () => Promise<T>,
     ): Promise<T> {
       return withConfigLog(fsLike, "config.lock", configPath, async () => {
-      const dir = path.dirname(configPath);
-      const lockPath = `${configPath}.lock`;
+        const dir = path.dirname(configPath);
+        const lockPath = `${configPath}.lock`;
+        await fsLike.mkdir(dir, { recursive: true, mode: 0o700 });
+        await fsLike.chmod(dir, 0o700).catch(() => undefined);
+        return withDirectoryLock(lockPath, fsLike, options,
+          () => configError(`Timed out waiting for the credential lock at ${lockPath}.`), callback);
+      });
+    }
+
+    /** The caller owns the parent directory and its permissions. */
+    export async function withDirectoryLock<T>(
+      lockPath: string,
+      fsLike: DirLockFs,
+      options: ConfigLockOptions,
+      busy: () => Error,
+      callback: () => Promise<T>,
+    ): Promise<T> {
       const retryMs = options.retryMs ?? 50;
       const staleMs = options.staleMs ?? 180_000;
       // A delayed replay may need two minute-long OAuth attempts plus I/O.
       const maxWaitMs = options.maxWaitMs ?? 180_000;
       const started = options.now();
-      await fsLike.mkdir(dir, { recursive: true, mode: 0o700 });
-      await fsLike.chmod(dir, 0o700).catch(() => undefined);
 
       const isAlive = options.isAlive ?? processAlive;
       const nonce = randomBytes(16).toString("hex");
@@ -538,7 +551,7 @@ import { isResourceID } from "./generated/resource-ids.js";
             }
           }
           if (options.now() - started >= maxWaitMs) {
-            throw configError(`Timed out waiting for the credential lock at ${lockPath}.`);
+            throw busy();
           }
           await options.sleep(retryMs);
         }
@@ -553,7 +566,6 @@ import { isResourceID } from "./generated/resource-ids.js";
           await fsLike.rm(lockPath, { recursive: true, force: true });
         }
       }
-      });
     }
 
     export interface ResolvedConfig {

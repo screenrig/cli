@@ -22,6 +22,9 @@ type Row = Record<string, unknown> & { id: string };
 
 export interface FakeProject {
   transport: FakeTransport;
+  now(): Date;
+  /** Advance replay expiry independently of the operation's state. */
+  advance(ms: number): void;
   media: Map<string, Row>;
   folders: Map<string, Row>;
   playlists: Map<string, Row>;
@@ -54,7 +57,8 @@ export function fakeProject(options: { linkCap?: number; campaignCap?: number } 
   const campaigns = new Map<string, Row>();
   const uploads = new Map<string, { declaration: Record<string, unknown>; operationId: string }>();
   const operations = new Map<string, Record<string, unknown>>();
-  const replays = new Map<string, TransportResponse>();
+  const replays = new Map<string, { response: TransportResponse; expires: number }>();
+  let clock = Date.parse("2026-10-28T10:00:00.000Z");
   const counters: Record<string, number> = {};
   const next = (kind: string): string => {
     counters[kind] = (counters[kind] ?? 0) + 1;
@@ -62,6 +66,8 @@ export function fakeProject(options: { linkCap?: number; campaignCap?: number } 
   };
   const project: FakeProject = {
     transport, media, folders, playlists, screens, links, campaigns,
+    now: () => new Date(clock),
+    advance(ms) { clock += ms; },
     openLink(linkId, label) {
       const link = links.get(linkId);
       if (!link) throw new Error(`no link ${linkId}`);
@@ -85,12 +91,13 @@ export function fakeProject(options: { linkCap?: number; campaignCap?: number } 
   const route = (method: string, pattern: string | RegExp, handler: (req: TransportRequest) => TransportResponse): void => {
     transport.on(method, pattern, (req) => project.intercept?.(req) ?? handler(req));
   };
-  /** An idempotent write replays its first answer, whatever it is asked the second time. */
+  /** Expired keys admit a new write even when the old operation still exists. */
   const keyed = (handler: (req: TransportRequest) => TransportResponse) => (req: TransportRequest): TransportResponse => {
     const key = req.headers?.["idempotency-key"];
-    if (key && replays.has(key)) return replays.get(key)!;
+    const previous = key ? replays.get(key) : undefined;
+    if (previous && clock < previous.expires) return previous.response;
     const response = handler(req);
-    if (key && response.status < 400) replays.set(key, response);
+    if (key && response.status < 400) replays.set(key, { response, expires: clock + 24 * 60 * 60 * 1000 });
     return response;
   };
   const id = (req: TransportRequest): string => req.path.split("/").pop() ?? "";
@@ -100,13 +107,17 @@ export function fakeProject(options: { linkCap?: number; campaignCap?: number } 
 
   // The project's plan video limit (Standard's), which a video import is held to.
   route("GET", "/api/project/capabilities", () => ({ status: 200, headers: {}, body: { media_video_bytes: 500_000_000 } }));
-  route("GET", "/api/media", (req) => listPage(req, [...media.values()], 1000));
+  route("GET", "/api/media", (req) => {
+    const ids = req.query?.ids?.split(",");
+    return listPage(req, [...media.values()].filter(row => !ids || ids.includes(row.id)), 1000);
+  });
   route("POST", "/api/media/uploads", keyed((req) => {
     const declaration = body(req);
     const uploadId = next("upl");
     const operationId = next("op");
     uploads.set(uploadId, { declaration, operationId });
-    const operation = { id: operationId, kind: "media.upload", state: "queued", created_at: "2026-10-28T10:00:00.000Z", updated_at: "2026-10-28T10:00:00.000Z" };
+    const now = project.now().toISOString();
+    const operation = { id: operationId, kind: "media.upload", state: "queued", stage: "accepted", created_at: now, updated_at: now };
     operations.set(operationId, operation);
     return {
       status: 201, headers: { "cache-control": "private, no-store" },
@@ -121,10 +132,10 @@ export function fakeProject(options: { linkCap?: number; campaignCap?: number } 
     const primitive = content.startsWith("image/") ? "image" : content.startsWith("video/") ? "video" : "audio";
     const mediaId = next("med");
     media.set(mediaId, {
-      id: mediaId, filename: declaration.filename, source_filename: declaration.source_filename, primitive, content_type: content, sha256: declaration.sha256, bytes: declaration.bytes,
+      id: mediaId, operation_id: upload.operationId, project_id: PROJECT_ID, filename: declaration.filename, source_filename: declaration.source_filename, primitive, content_type: content, sha256: declaration.sha256, bytes: declaration.bytes,
       ...(primitive === "video" ? { duration_ms: 9000 } : {}), revision: 1, state: "ready",
     });
-    const operation = { id: upload.operationId, kind: "media.upload", state: "succeeded", created_at: "2026-10-28T10:00:00.000Z", updated_at: "2026-10-28T10:00:01.000Z", result: { media_id: mediaId, revision: 1 } };
+    const operation = { ...operations.get(upload.operationId), state: "succeeded", stage: "ready", updated_at: project.now().toISOString(), result: { media_id: mediaId, revision: 1 } };
     operations.set(upload.operationId, operation);
     return { status: 202, headers: {}, body: operation };
   }));
@@ -254,7 +265,7 @@ export async function harness(project: FakeProject, configDir: string, cwd: stri
         settings: fsLike.settings,
         stdout,
         stderr,
-        now: () => new Date("2026-10-28T10:00:00.000Z"),
+        now: project.now,
         sleep: extra.sleep ?? (async () => undefined),
         homedir: fsLike.homedir,
         cwd: () => cwd,

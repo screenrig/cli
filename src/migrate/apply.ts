@@ -2,8 +2,9 @@ import path from "node:path";
 import type { Campaign, FleetLink, Screen } from "../adapters/protocol.js";
 import type { ApiClient } from "../client.js";
 import { ExitCode } from "../exit-codes.js";
-import { cleanupPreparedMediaFile, createMediaSubmission, prepareMediaFileForUpload, type MediaFileUploadInput } from "../media-upload.js";
-import { computeBackoffMs, isRetryableUploadError, isTerminalOperationConflict, UPLOAD_BATCH_MAX_ATTEMPTS } from "../media-upload-batch.js";
+import { cleanupPreparedMediaFile, createMediaSubmission, mediaCommitRequested, prepareMediaFileForUpload, waitForMediaOperation, type MediaFileUploadInput } from "../media-upload.js";
+import { computeBackoffMs, uploadRetryPolicy, UPLOAD_BATCH_MAX_ATTEMPTS } from "../media-upload-batch.js";
+import { acceptedFromOperation, assertReplayableUpload, checkpointMismatch, isTerminalOperationConflict, readUploadOperation, UploadRecovery, type RecoverUpload } from "../media-upload-recovery.js";
 import type { ProgressReporter } from "../media/progress.js";
 import type { TranscodeOptions } from "../media/transcode.js";
 import { CliError, makeProblem, unexpectedResponseError, usageError } from "../problems.js";
@@ -208,7 +209,15 @@ async function mapPool<T>(items: readonly T[], concurrency: number, worker: (ite
       await worker(items[index]!);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => run()));
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, () => run());
+  try {
+    await Promise.all(workers);
+  } catch (error) {
+    // Keep the migration lock until all in-flight transfers and saves settle.
+    next = items.length;
+    await Promise.allSettled(workers);
+    throw error;
+  }
 }
 
 async function listItems<T>(client: ApiClient, route: string): Promise<T[]> {
@@ -226,9 +235,56 @@ interface Snapshot {
   folders: Set<string>;
 }
 
-async function readProject(client: ApiClient): Promise<Snapshot> {
+/** Only mapped items need existence and duration checks. The ids filter takes
+ * up to 200 IDs and 4096 characters. For a dense import a normal 1000-row
+ * page can be cheaper than many filtered reads. */
+async function mappedMedia(client: ApiClient, ids: Set<string>): Promise<Snapshot["media"]> {
+  const media: Snapshot["media"] = new Map();
+  if (!ids.size) return media;
+  const collect = (body: unknown) => {
+    const page = body as { items?: Record<string, unknown>[]; next_cursor?: string; total?: number };
+    if (!Array.isArray(page?.items)) throw unexpectedResponseError("The project did not return its media list.", client.requestId);
+    if (page.next_cursor != null && (typeof page.next_cursor !== "string" || !page.next_cursor)) {
+      throw unexpectedResponseError("The project returned an invalid media list cursor.", client.requestId);
+    }
+    for (const row of page.items) {
+      if (typeof row?.id !== "string" || !row.id || row.library === true) {
+        throw unexpectedResponseError("The project returned an invalid media list item.", client.requestId);
+      }
+      if (ids.delete(row.id)) media.set(row.id, row);
+    }
+    return page;
+  };
+  const groups: string[][] = [];
+  let group: string[] = [], length = 0;
+  for (const id of ids) {
+    if (group.length >= 200 || length + id.length > 4096) {
+      groups.push(group);
+      group = [];
+      length = 0;
+    }
+    group.push(id);
+    length += id.length + 1;
+  }
+  groups.push(group);
+  if (groups.length > 1) {
+    const first = collect((await client.call({ method: "GET", path: "/api/media" })).body);
+    if (!ids.size || !first.next_cursor) return media;
+    if (typeof first.total === "number" && first.total <= groups.length * 1000) {
+      collect((await client.listAll("/api/media", { after: first.next_cursor }, { uncapped: true })).body);
+      return media;
+    }
+  }
+  for (const batch of groups) {
+    const missing = batch.filter(id => ids.has(id));
+    if (missing.length) collect((await client.listAll("/api/media", { ids: missing.join(",") }, { uncapped: true })).body);
+  }
+  return media;
+}
+
+async function readProject(client: ApiClient, ids: Set<string>): Promise<Snapshot> {
   const [media, playlists, links, campaigns, screens, folders] = await Promise.all([
-    listItems<Record<string, unknown>>(client, "/api/media"),
+    mappedMedia(client, ids),
     listItems<{ id: string }>(client, "/api/playlists"),
     listItems<FleetLink>(client, "/api/fleet-links"),
     listItems<Campaign>(client, "/api/campaigns"),
@@ -236,7 +292,7 @@ async function readProject(client: ApiClient): Promise<Snapshot> {
     listItems<{ id: string }>(client, "/api/media-folders"),
   ]);
   return {
-    media: new Map(media.map((item) => [String(item.id), item])),
+    media,
     playlists: new Set(playlists.map((item) => item.id)),
     links: new Map(links.map((item) => [item.id, item])),
     campaigns: new Map(campaigns.map((item) => [item.id, item])),
@@ -290,7 +346,12 @@ export async function runApply(deps: ApplyDeps, options: ApplyOptions): Promise<
     const save = (): Promise<void> => (dry ? Promise.resolve() : saves.run(() => dir.writeMap(state)));
     if (fresh) await save();
 
-    const snapshot = await readProject(client);
+    const mapped = new Set(catalog.media.flatMap(({ id }) => state.items[`media:${id}`]?.id ?? []));
+    const snapshot = await readProject(client, mapped);
+    // A row in a shared recovery page can belong to another entry, including
+    // one outside this scan. Reserve new successes before yielding to a peer.
+    const claimed = new Set(Object.entries(state.items).flatMap(([key, item]) => key.startsWith("media:") && item.id ? [item.id] : []));
+    const recovery = new UploadRecovery(client, deps.projectId);
     const classified = classify(catalog, options.canvas);
     const planned = new Set<string>();
     const known = new Map<string, string>();
@@ -418,57 +479,144 @@ export async function runApply(deps: ApplyDeps, options: ApplyOptions): Promise<
         }
         const input: MediaFileUploadInput = {
           runtime, client, sourcePath: file, transcodeOptions: options.transcodeOptions, noTranscode: options.noTranscode,
-          reporter: deps.reporter, resumable: true, timeoutMs: options.timeoutMs ?? 120_000, pollMs: options.pollMs ?? 1000,
+          reporter: deps.reporter, resumable: true, deferRateLimit: true, timeoutMs: options.timeoutMs ?? 120_000, pollMs: options.pollMs ?? 1000,
         };
         const prepared = await prepareMediaFileForUpload(input);
+        const { declaration } = prepared.prepared;
+        const previous = state.items[key]?.id ?? "";
+        // A changed file can use its own upload without losing the owner if
+        // the original bytes come back. Keep completed map entries separate.
+        const pendingKey = fingerprintOf([key, previous, declaration.sha256]);
         let mediaId: string | undefined;
+        let alreadyMoved = false;
+        let durationMs: number | undefined;
         try {
-          let attempt = 0;
+          const saved = state.pending_uploads?.[pendingKey];
+          let attempt = saved?.attempt ?? 0;
+          let owner = saved?.operation_id;
+          const uploadKey = () => migrationKey(state.seed, key, "upload", `${declaration.sha256}\0${attempt}\0${previous}`);
+          const binding = (id: string) => fingerprintOf([
+            state.api_url, state.project_id, state.vendor, state.account, uploadKey(), id, declaration, folderId,
+          ]);
+          if (saved !== undefined && (!saved || !Number.isSafeInteger(saved.attempt) || attempt < 0 ||
+              typeof owner !== "string" || !owner || saved.request_hash !== binding(owner))) throw checkpointMismatch();
+          const rememberOwner = async (id: string) => {
+            if (owner === id) return;
+            if (owner) throw checkpointMismatch();
+            // A lost commit or move response must leave the original owner
+            // available to the next process. Never persist a signed session.
+            (state.pending_uploads ??= {})[pendingKey] = { operation_id: id, attempt, request_hash: binding(id) };
+            await save();
+            owner = id;
+          };
+          let resume = owner;
+          const shouldRetry = uploadRetryPolicy();
           let submission: ReturnType<typeof createMediaSubmission> | undefined;
-          let conflict: CliError | undefined;
+          let pending: { conflict?: CliError; lookup: RecoverUpload; fromOperation?: boolean } | undefined;
           for (let loop = 0; mediaId === undefined; loop += 1) {
             try {
-              if (!conflict) {
+              if (resume) {
+                const expected = { declaration, operationId: resume, destination: folderId };
+                let operation = await readUploadOperation(client, resume, deps.projectId);
+                if (operation && mediaCommitRequested(operation)) {
+                  // A commit worker can outlive the declaration key. Wait for
+                  // that worker without creating a second reservation.
+                  operation = await waitForMediaOperation(input, resume);
+                  if (operation.project_id !== undefined && operation.project_id !== deps.projectId) throw checkpointMismatch();
+                }
+                if (!operation || operation.state === "failed" || operation.state === "cancelled") {
+                  pending = { lookup: recovery.resumeMissing(expected, { requireAbsence: !!operation }) };
+                } else if (operation.state === "succeeded") {
+                  const accepted = acceptedFromOperation(operation);
+                  if (!accepted) throw checkpointMismatch();
+                  pending = { lookup: () => recovery.verify(accepted.mediaId, expected), fromOperation: true };
+                } else {
+                  assertReplayableUpload(operation, runtime.now());
+                }
+                resume = undefined;
+              }
+              if (!pending) {
                 submission ??= createMediaSubmission({
-                  ...input,
-                  idempotencyKey: migrationKey(state.seed, key, "upload", `${prepared.prepared.declaration.sha256}\0${attempt}\0${state.items[key]?.id ?? ""}`),
+                  ...input, idempotencyKey: uploadKey(),
+                  onDeclared: session => rememberOwner(session.operationId),
                 }, prepared);
                 try {
-                  mediaId = (await submission.submit()).mediaId;
-                  if (mediaId === undefined) throw usageError("The upload finished without a media id.");
+                  const { operation } = await submission.submit();
+                  if (operation.id !== submission.operationId) throw checkpointMismatch();
+                  const accepted = acceptedFromOperation(operation);
+                  if (!accepted) throw usageError("The upload finished without a media id.");
+                  // A replay already processing its commit bypasses the PUT hook.
+                  await rememberOwner(operation.id);
+                  mediaId = accepted.mediaId;
                   break;
                 } catch (error) {
                   if (!isTerminalOperationConflict(error)) throw error;
-                  conflict = error;
+                  if (owner && submission.operationId && owner !== submission.operationId) throw checkpointMismatch();
+                  pending = { conflict: error, lookup: recovery.start(error, {
+                    declaration, operationId: owner ?? submission.operationId, destination: folderId,
+                  }) };
                 }
               }
-              // Stay in recovery until a complete read proves another upload is needed.
-              mediaId = await findBySha(client, prepared.prepared.declaration.sha256);
-              if (mediaId) break;
-              if (loop + 1 >= UPLOAD_BATCH_MAX_ATTEMPTS) throw conflict;
+              // Keep successful reads across retries. Only a fresh, complete
+              // search proving absence permits changing the key.
+              const recovered = await pending.lookup();
+              if (recovered) {
+                alreadyMoved = recovered.folderId === folderId;
+                if (!alreadyMoved && !owner) {
+                  const known = submission?.operationId ?? pending.conflict?.problem.operation_id;
+                  if (!known || recovered.operationId !== known) throw checkpointMismatch();
+                  await rememberOwner(known);
+                }
+                mediaId = recovered.mediaId;
+                durationMs = recovered.durationMs;
+                break;
+              }
+              if (loop + 1 >= UPLOAD_BATCH_MAX_ATTEMPTS) {
+                throw pending.conflict ?? usageError("The previous upload is gone. Run the same migration again to retry it.");
+              }
               attempt += 1;
+              owner = undefined;
               submission = undefined;
-              conflict = undefined;
+              pending = undefined;
             } catch (error) {
-              if (!isRetryableUploadError(error) || loop + 1 >= UPLOAD_BATCH_MAX_ATTEMPTS) throw error;
+              if (pending?.fromOperation && owner && error instanceof CliError && error.problem.status === 404 &&
+                  loop + 1 < UPLOAD_BATCH_MAX_ATTEMPTS) {
+                // The operation can outlive its media. A stale declaration
+                // may reserve a new upload, so confirm deletion first.
+                pending = { lookup: recovery.resumeMissing({
+                  declaration, operationId: owner, destination: folderId,
+                }, { requireAbsence: true }) };
+                continue;
+              }
+              if (!shouldRetry(error) || loop + 1 >= UPLOAD_BATCH_MAX_ATTEMPTS) throw error;
               await runtime.sleep(computeBackoffMs({ attemptIndex: loop, ...(error.problem.retry_after_seconds !== undefined ? { retryAfterSeconds: error.problem.retry_after_seconds } : {}) }));
+              // A rate-limit wait can cross the key's expiry. Recheck the
+              // owner only when retrying a declaration, never a commit or read.
+              if (!pending && submission && !submission.operationId) resume = owner;
             }
           }
+          if (claimed.has(mediaId) && state.items[key]?.id !== mediaId) throw checkpointMismatch();
+          claimed.add(mediaId);
         } finally {
           await cleanupPreparedMediaFile(prepared);
         }
-        if (folderId !== undefined) {
+        if (folderId !== undefined && !alreadyMoved) {
           await request({
             method: "POST", path: "/api/media/move", idempotent: true,
             idempotencyKey: migrationKey(state.seed, key, "move", `${mediaId}\0${folderId}`), body: { folder_id: folderId, media_ids: [mediaId] },
           });
         }
         state.items[key] = { id: mediaId, at: stamp() };
+        if (state.pending_uploads) {
+          delete state.pending_uploads[pendingKey];
+          if (!Object.keys(state.pending_uploads).length) delete state.pending_uploads;
+        }
         succeeded(key);
         await save();
         known.set(key, mediaId);
         const ref: MediaRef = { id: mediaId, kind: media.kind };
-        if (media.kind === "video") {
+        if (media.kind === "video" && durationMs !== undefined) ref.duration_ms = durationMs;
+        else if (media.kind === "video") {
           const read = await client.call({ method: "GET", path: `/api/media/${mediaId}` });
           const duration = (read.body as { duration_ms?: unknown } | undefined)?.duration_ms;
           if (typeof duration === "number") ref.duration_ms = duration;
@@ -769,13 +917,6 @@ export async function runApply(deps: ApplyDeps, options: ApplyOptions): Promise<
   } finally {
     await release?.();
   }
-}
-
-async function findBySha(client: ApiClient, sha256: string): Promise<string | undefined> {
-  const response = await client.listAll("/api/media", undefined, { uncapped: true });
-  const rows = (response.body as { items?: Array<Record<string, unknown>> } | undefined)?.items;
-  if (!Array.isArray(rows)) throw unexpectedResponseError("Media recovery did not receive a list of items.", client.requestId);
-  return rows.find((row) => row.state === "ready" && row.sha256 === sha256 && typeof row.id === "string" && row.id)?.id as string | undefined;
 }
 
 /** Gives a screen its old name and time zone, records it, and deletes the link it came through. Once. */

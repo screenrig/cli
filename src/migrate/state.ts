@@ -60,6 +60,8 @@ export interface MigrationMap extends Binding {
   seed: string;
   tags: Record<string, string>;
   items: Record<string, MapItem>;
+  /** The upload that owns a request until its media and move are recorded together. */
+  pending_uploads?: Record<string, { operation_id: string; attempt: number; request_hash: string }>;
   failed: Record<string, MapFailure>;
 }
 
@@ -197,12 +199,15 @@ export class MigrationDir {
     let text: string;
     try {
       text = await readFile(this.mapFile, "utf8");
-    } catch {
-      return undefined;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
     }
     try {
       const parsed = JSON.parse(text) as MigrationMap;
-      if (parsed.schema === MAP_SCHEMA) return parsed;
+      const pending = parsed.pending_uploads;
+      if (parsed.schema === MAP_SCHEMA && (pending === undefined ||
+          (pending && typeof pending === "object" && !Array.isArray(pending)))) return parsed;
     } catch {
       // Falls through to the same refusal as a different schema.
     }

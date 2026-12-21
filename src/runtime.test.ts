@@ -166,6 +166,13 @@ test("a storage refusal reports its error code and message, and nothing else fro
   assert.deepEqual(await answer(502, "<html><body>Bad gateway</body></html>")({ ...signedRequest, body: Buffer.from([1]) }), { status: 502 });
 });
 
+test("storage retry delays are read from Retry-After without retaining response headers", async () => {
+  const put = fetchSignedRawPut(async () => new Response(null, {
+    status: 429, headers: { "retry-after": "17", "x-extra": "discard" },
+  }));
+  assert.deepEqual(await put({ ...signedRequest, body: Buffer.from([1]) }), { status: 429, retryAfterSeconds: 17 });
+});
+
 test("a refusal whose body never ends is read only as far as its first 8 KiB", async () => {
   let cancelled = false;
   const endless = new ReadableStream<Uint8Array>({

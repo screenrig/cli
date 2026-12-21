@@ -75,11 +75,21 @@ function storageAnswer(response: SignedRawPutResponse): string {
  * network guidance (screenrig doctor) does not apply. The operation id names
  * the declared upload.
  */
-function putFailed(detail: string, operationId: string): CliError {
-  return new CliError(makeProblem("transport_error", "Upload to storage failed", 503, detail, {
-    operation_id: operationId,
-    hint: "Run the same command again to upload it again.",
-  }), ExitCode.Network);
+export class StoragePutError extends CliError {
+  readonly renewable: boolean;
+
+  constructor(detail: string, operationId: string, response?: SignedRawPutResponse) {
+    const status = response?.status ?? 503;
+    super(makeProblem("transport_error", "Upload to storage failed", status, detail, {
+      operation_id: operationId,
+      retry_after_seconds: response?.retryAfterSeconds,
+      hint: "Run the same command again to upload it again.",
+    }), ExitCode.Network);
+    // Some stores return only 403 when the signature expires. A specific
+    // denial or a refused checksum/size cannot be fixed with another URL.
+    this.renewable = retryablePutStatus(status) || (status === 403 && !response?.errorCode) ||
+      ((status === 400 || status === 403) && ["ExpiredRequest", "RequestExpired", "ExpiredToken"].includes(response?.errorCode ?? ""));
+  }
 }
 
 export const SUPPORTED_MEDIA_CONTENT_TYPES = [
@@ -202,7 +212,9 @@ export async function prepareMediaUpload(
   return { bytes, commit, declaration: { filename: mediaUploadNames(filename, contentType).filename, ...commit } };
 }
 
-async function readMediaSnapshot(filePath: string, ceiling: UploadCeiling = TRANSPORT_CEILING): Promise<Buffer> {
+function readMediaSnapshot(filePath: string, ceiling: UploadCeiling): Promise<Buffer>;
+function readMediaSnapshot(filePath: string, ceiling: UploadCeiling, hashOnly: true): Promise<string>;
+async function readMediaSnapshot(filePath: string, ceiling: UploadCeiling, hashOnly = false): Promise<Buffer | string> {
   // Open first so admission and reads address the same file. NONBLOCK lets us
   // reject FIFOs without waiting for a writer; regular file reads are unaffected.
   let handle;
@@ -216,18 +228,23 @@ async function readMediaSnapshot(filePath: string, ceiling: UploadCeiling = TRAN
     if (!before.isFile()) throw usageError("Media input must be a regular file.");
     if (before.size < 1) throw usageError("Media file must not be empty.");
     if (before.size > ceiling.bytes) throw usageError(ceiling.message);
-    const bytes = Buffer.allocUnsafe(before.size);
+    // Checking a receipt needs only the source digest. Keep a single read
+    // buffer even for a large video, with the same change checks as a PUT.
+    const chunk = 256 * 1024;
+    const hash = hashOnly ? createHash("sha256") : undefined;
+    const bytes = Buffer.allocUnsafe(hash ? Math.min(before.size, chunk) : before.size);
     let offset = 0;
-    while (offset < bytes.length) {
-      const { bytesRead } = await handle.read(bytes, offset, Math.min(256 * 1024, bytes.length - offset), offset);
+    while (offset < before.size) {
+      const { bytesRead } = await handle.read(bytes, hash ? 0 : offset, Math.min(chunk, before.size - offset), offset);
       if (bytesRead === 0) throw usageError("Media file changed while reading; retry the upload.");
+      hash?.update(bytes.subarray(0, bytesRead));
       offset += bytesRead;
     }
     const after = await handle.stat();
     if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) {
       throw usageError("Media file changed while reading; retry the upload.");
     }
-    return bytes;
+    return hash ? hash.digest("hex") : bytes;
   } catch (error) {
     if (error instanceof CliError) throw error;
     throw usageError("Cannot read media file.");
@@ -288,6 +305,8 @@ export interface SignedPutOptions {
   label?: string;
   /** Waits between attempts; the runtime's sleep in commands. */
   sleep?: (ms: number) => Promise<void>;
+  /** Let a resumable submission account for throttling and renew the URL after the wait. */
+  deferRateLimit?: boolean;
 }
 
 /**
@@ -312,7 +331,7 @@ export async function performSignedBodyPut(
   let reason: string | undefined;
   for (let attempt = 1; ; attempt += 1) {
     if (Date.now() >= session.expiresAt) {
-      throw putFailed(reason === undefined
+      throw new StoragePutError(reason === undefined
         ? `${label} could not start: its upload URL had expired.`
         : `${failed(reason, attempt - 1)} Its upload URL expired before it could be sent again.`, session.operationId);
     }
@@ -332,16 +351,17 @@ export async function performSignedBodyPut(
     }
     if (response) {
       if (response.status >= 200 && response.status < 300) return;
-      if (!retryablePutStatus(response.status)) {
-        throw putFailed(`${label} was refused by storage: ${storageAnswer(response)}.`, session.operationId);
+      if (!retryablePutStatus(response.status) || (options.deferRateLimit && response.status === 429)) {
+        throw new StoragePutError(`${label} was refused by storage: ${storageAnswer(response)}.`, session.operationId, response);
       }
       reason = `storage answered ${storageAnswer(response)}`;
     }
     const why = reason ?? "the connection failed";
-    if (attempt >= maxAttempts) throw putFailed(failed(why, attempt), session.operationId);
-    const waitMs = Math.ceil(1000 * 2 ** (attempt - 1) * (0.5 + Math.random() * 0.5));
+    if (attempt >= maxAttempts) throw new StoragePutError(failed(why, attempt), session.operationId, response);
+    const waitMs = response?.retryAfterSeconds !== undefined ? response.retryAfterSeconds * 1000
+      : Math.ceil(1000 * 2 ** (attempt - 1) * (0.5 + Math.random() * 0.5));
     if (Date.now() + waitMs >= session.expiresAt) {
-      throw putFailed(`${failed(why, attempt)} Its upload URL expired before it could be sent again.`, session.operationId);
+      throw new StoragePutError(`${failed(why, attempt)} Its upload URL expired before it could be sent again.`, session.operationId, response);
     }
     await sleep(waitMs);
   }
@@ -412,8 +432,7 @@ export function mediaPrimitiveOfFile(filePath: string, explicitContentType?: str
 
 /** SHA-256 of the local source bytes. Batch resume keys this, not the transcoded digest. */
 export async function hashLocalMediaFile(filePath: string): Promise<string> {
-  const bytes = await readMediaSnapshot(filePath);
-  return createHash("sha256").update(bytes).digest("hex");
+  return readMediaSnapshot(filePath, TRANSPORT_CEILING, true);
 }
 
 export function readyMediaId(operation: Operation): string | undefined {
@@ -447,10 +466,12 @@ export interface MediaFileUploadInput {
    * upload. A failed transfer then keeps that upload instead of cancelling it.
    */
   resumable?: boolean;
+  /** Batch and migration own their storage backoff and session renewal. */
+  deferRateLimit?: boolean;
   /** The context of the new media, sent on its declaration. A replacement keeps the media it replaces and sends none. */
   context?: string;
   /** Checkpoint the declaration before PUT. A replay can confirm a previous transfer. */
-  onDeclared?: (session: ValidatedMediaUploadSession) => Promise<"uploaded" | void>;
+  onDeclared?: (session: ValidatedMediaUploadSession, operation: Operation) => Promise<"uploaded" | void>;
   /**
    * Replace this media's file with the upload instead of committing it as new
    * media: the same declare and signed PUT, then POST /api/media/{id}/replace.
@@ -658,11 +679,13 @@ async function transferPreparedMedia(input: MediaFileUploadInput, prepared: Prep
   // A replacement uses this same stage. Skip storage, but confirm our own
   // action by replaying the commit key before accepting the operation.
   const committing = input.resumable && mediaCommitRequested(body.operation);
-  const previous = committing ? undefined : await input.onDeclared?.(session);
+  const previous = committing ? undefined : await input.onDeclared?.(session, body.operation);
   lap();
   if (!committing && previous !== "uploaded") {
     try {
-      await performSignedMediaPut(prepared, session, runtime.signedRawPut ?? fetchSignedRawPut(), { sleep: runtime.sleep });
+      await performSignedMediaPut(prepared, session, runtime.signedRawPut ?? fetchSignedRawPut(), {
+        sleep: runtime.sleep, deferRateLimit: input.deferRateLimit,
+      });
     } catch (error) {
       if (input.resumable || !(error instanceof CliError)) throw error;
       throw await cancelInterruptedUpload(client, error);
@@ -696,7 +719,9 @@ export function createMediaSubmission(input: MediaFileUploadInput, preparedFile:
   let committed: Operation | undefined;
   const timing: Omit<MediaUploadTiming, "prepare_ms"> = {};
   return {
+    get operationId() { return uploaded?.operationId; },
     get uploadedId() { return uploaded?.transferred ? uploaded.id : undefined; },
+    get commitAccepted() { return committed !== undefined; },
     async submit() {
       uploaded ??= await transferPreparedMedia(input, preparedFile.prepared, declareKey);
       timing.declare_ms = uploaded.declare_ms;

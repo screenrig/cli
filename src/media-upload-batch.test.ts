@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
@@ -17,6 +17,7 @@ import {
   computeBackoffMs,
   deriveBatchIdempotencyKey,
   parseUploadBatchManifest,
+  parseUploadBatchState,
   runMediaUploadBatch,
   UPLOAD_BATCH_BACKOFF_CAP_MS,
   UPLOAD_BATCH_BACKOFF_START_MS,
@@ -261,7 +262,7 @@ async function retryBatch(t: TestContext, count = 1) {
     json: true, noProgress: true, random: () => 1,
   };
   return {
-    input, control, puts, sleeps, calls: transport.calls, backend: backend.transport,
+    input, control, puts, sleeps, transport, calls: transport.calls, backend: backend.transport,
     run: () => runMediaUploadBatch(input),
     state: async (): Promise<UploadBatchState> => JSON.parse(await readFile(input.statePath, "utf8")),
   };
@@ -340,6 +341,19 @@ test("declare, commit and poll share one eight-attempt budget", async (t) => {
   assert.equal(f.sleeps.length, 7);
 });
 
+test("a storage wait crossing the declaration deadline checks the live owner before another reservation", async (t) => {
+  const f = await retryBatch(t);
+  let puts = 0;
+  f.input.runtime.signedRawPut = async () => ++puts === 1
+    ? { status: 429, retryAfterSeconds: 86_400 } : { status: 200 };
+  const { data } = await f.run();
+  assert.deepEqual(f.sleeps, [86_400_000]);
+  assert.deepEqual(f.calls.map(req => req.path), ["/api/media/uploads", "/api/operations/op_1"]);
+  assert.equal(data.failed[0]?.problem.code, "usage_error");
+  assert.equal(puts, 1);
+  assert.equal((await f.state()).items[savedMedia().sha256]?.operation_id, "op_1");
+});
+
 test("unconfirmed storage bytes still retry the PUT and renew the session under the original key", async (t) => {
   const f = await retryBatch(t);
   let puts = 0;
@@ -353,6 +367,60 @@ test("unconfirmed storage bytes still retry the PUT and renew the session under 
   assert.equal(keys[0], keys[1]);
   assert.equal(f.calls.some((req) => req.path.endsWith("/cancel")), false);
   assert.deepEqual(f.calls.filter((req) => req.path.endsWith("/commit")).map((req) => req.path), ["/api/media/uploads/upload_2/commit"]);
+});
+
+for (const [status, errorCode, attempts, puts] of [
+  [400, "BadDigest", 1, 1], [413, undefined, 1, 1], [403, "AccessDenied", 1, 1],
+  [403, undefined, 2, 2], [403, "ExpiredRequest", 2, 2], [400, "ExpiredToken", 2, 2],
+  [429, undefined, 2, 2], [503, undefined, 2, 8], [408, undefined, 2, 8],
+] as const) {
+  test(`storage retry budget for ${status} ${errorCode ?? "without a code"}`, async (t) => {
+    const f = await retryBatch(t);
+    let offered = 0;
+    f.input.runtime.signedRawPut = async () => {
+      offered++;
+      return { status, errorCode, ...(status === 429 ? { retryAfterSeconds: 13 } : {}) };
+    };
+    const { data } = await f.run();
+    assert.deepEqual([data.accepted, data.attempts, offered], [0, attempts, puts]);
+    assert.equal(data.failed[0]?.problem.status, status);
+    assert.equal(f.calls.length, attempts);
+    assert.equal(new Set(f.calls.map((call) => call.headers?.["idempotency-key"])).size, 1);
+    assert.equal(f.sleeps.length, puts - 1);
+    if (status === 429) {
+      assert.deepEqual(f.sleeps, [13_000]);
+      assert.deepEqual([data.rate_limited, data.wait_ms, data.failed[0]?.problem.retry_after_seconds], [2, 13_000, 13]);
+    }
+  });
+}
+
+test("storage renewal gets a new session after a single refusal and still commits once", async (t) => {
+  const f = await retryBatch(t);
+  let attempts = 0;
+  f.input.runtime.signedRawPut = async () => ({ status: ++attempts === 1 ? 403 : 200 });
+  const { data } = await f.run();
+  assert.deepEqual([attempts, data.accepted, data.failed.length], [2, 1, 0]);
+  assert.deepEqual(f.calls.map((r) => r.path), [
+    "/api/media/uploads", "/api/media/uploads", "/api/media/uploads/upload_2/commit", "/api/operations/op_2",
+  ]);
+});
+
+test("storage retry on an explicit single upload key keeps the same URL and honors the wait", async (t) => {
+  const f = await retryBatch(t);
+  let attempts = 0;
+  const sessions = new Set<string>();
+  f.input.runtime.signedRawPut = async input => {
+    sessions.add(input.url);
+    return ++attempts === 1 ? { status: 429, retryAfterSeconds: 9 } : { status: 200 };
+  };
+  await uploadMediaFile({
+    runtime: f.input.runtime, client: f.input.client, sourcePath: path.join(path.dirname(f.input.manifestPath), "poster-0.png"),
+    reporter: f.input.reporter, noTranscode: true, transcodeOptions: DEFAULT_TRANSCODE,
+    noWait: true, resumable: true, idempotencyKey: "explicit-key",
+  });
+  assert.deepEqual([attempts, sessions.size], [2, 1]);
+  assert.deepEqual(f.sleeps, [9000]);
+  assert.equal(f.calls.filter(req => req.path === "/api/media/uploads").length, 1);
 });
 
 test("an already processing declaration confirms the commit action without another PUT", async (t) => {
@@ -398,6 +466,28 @@ test("an explicit key reused after a replacement cannot turn it into a new uploa
   await assert.rejects(uploadMediaFile(input), /commit was already requested/);
   assert.equal(f.puts.length, 1);
   assert.equal(f.calls.at(-1)?.headers?.["idempotency-key"], deriveCommitIdempotencyKey(input.idempotencyKey));
+});
+
+test("terminal commit refusal stops immediately but keeps the confirmed PUT for authorized replay", async (t) => {
+  const f = await retryBatch(t);
+  let session: TransportResponse | undefined;
+  f.control.intercept = (req) => {
+    if (req.path === "/api/media/uploads") return f.backend.request(req).then(answer => session = answer);
+    if (req.path.endsWith("/commit")) return {
+      status: 500, headers: { "content-type": "application/problem+json" },
+      body: { status: 500, code: "internal_error", title: "Commit failed", retryable: false },
+    };
+  };
+  const first = await f.run();
+  assert.equal(first.exitCode, ExitCode.Server);
+  assert.equal(first.data.attempts, 1);
+  assert.deepEqual(f.sleeps, []);
+  assert.ok(session);
+  assert.match(Object.values((await f.state()).items)[0]?.transferred ?? "", /^[a-f0-9]{64}$/);
+  f.control.intercept = req => req.path === "/api/media/uploads" ? session : undefined;
+  assert.equal((await f.run()).data.accepted, 1);
+  assert.equal(f.puts.length, 1);
+  assert.equal(f.calls.filter(r => r.path === "/api/media/uploads").length, 2);
 });
 
 for (const replay of ["same", "different session", "different context", "denied"]) {
@@ -491,6 +581,67 @@ for (const change of ["none", "folder", "context", "tag", "filename", "completed
   });
 }
 
+for (const mode of ["succeeded", "processing", "denied", "accepted", "missing", "legacy", "edited", "changed input"] as const) {
+  test(`pending video recovery consults the bound operation before preparation (${mode})`, async (t) => {
+    const f = await retryBatch(t);
+    const dir = path.dirname(f.input.manifestPath);
+    const file = path.join(dir, "clip.mp4");
+    const source = Buffer.alloc(512 * 1024 + 19, 7);
+    source.write("ftypisom", 4);
+    source.fill(5, 256 * 1024);
+    await writeFile(file, source);
+    await writeManifest(dir, [file]);
+    f.control.intercept = (req) => {
+      if (req.path === "/api/project/capabilities") return { status: 200, headers: {}, body: { media_video_bytes: source.length } };
+      if (req.path.startsWith("/api/operations/")) return refused(403, "insufficient_access");
+    };
+    assert.equal((await f.run()).exitCode, ExitCode.Client);
+    const state = await f.state();
+    const [record] = Object.values(state.items);
+    assert.ok(record?.declaration_sha256);
+    assert.equal(state.items[createHash("sha256").update(source).digest("hex")], record);
+    assert.doesNotMatch(JSON.stringify(state), /clip\.mp4|Lobby slides|storage\.example/);
+    if (mode === "legacy" || mode === "edited") {
+      if (mode === "legacy") delete record.pending_hash;
+      else record.operation_id = "op_other";
+      await writeUploadBatchStateAtomic(f.input.statePath, state, f.input.runtime.fs, 1);
+    }
+    if (mode === "changed input") {
+      source[1000] = 0;
+      await writeFile(file, source);
+    }
+    const start = f.calls.length;
+    f.input.client = new ApiClient({ transport: f.transport });
+    let reads = 0;
+    f.control.intercept = (req) => {
+      if (req.path === "/api/project/capabilities") return { status: 200, headers: {}, body: { media_video_bytes: source.length - 1 } };
+      if (req.path.startsWith("/api/operations/")) {
+        reads++;
+        if (mode === "denied") return refused(403, "insufficient_access");
+        if (mode === "missing") return refused(404, "not_found");
+        if (mode === "accepted" || (mode === "processing" && reads === 1)) return {
+          status: 200, headers: {}, body: {
+            id: "op_1", kind: "media.upload", state: "queued", created_at: f.input.runtime.now().toISOString(),
+            stage: mode === "accepted" ? "accepted" : "commit_requested",
+          },
+        };
+      }
+    };
+    const { data } = await f.run();
+    const paths = f.calls.slice(start).map(({ path }) => path);
+    const op = "/api/operations/op_1", caps = "/api/project/capabilities";
+    assert.equal(f.puts.length, 1);
+    if (mode === "succeeded" || mode === "processing") {
+      assert.equal(data.accepted, 1);
+      assert.deepEqual(paths, mode === "succeeded" ? [op] : [op, op]);
+    } else {
+      assert.deepEqual(await f.state(), state);
+      assert.equal(data.failed[0]?.problem.code, mode === "denied" ? "insufficient_access" : mode === "edited" ? "idempotency_mismatch" : "usage_error");
+      assert.deepEqual(paths, mode === "denied" ? [op] : mode === "edited" ? [] : mode === "legacy" || mode === "changed input" ? [caps] : [op, caps]);
+    }
+  });
+}
+
 test("restart after commit refuses a video prepared with a different codec", {
   skip: process.env.SCREENRIG_TEST_FFMPEG !== "1" && "set SCREENRIG_TEST_FFMPEG=1 with libx264 and libx265 installed",
   timeout: 60_000,
@@ -526,6 +677,15 @@ test("restart after commit refuses a video prepared with a different codec", {
   assert.equal(declarations.length, 1);
   assert.equal(reads, 0);
   assert.equal(f.puts.length, 1);
+  f.input.transcodeOptions = DEFAULT_TRANSCODE;
+  f.input.client = new ApiClient({ transport: f.transport });
+  let preparations = 0;
+  f.input.runtime.runProcess = async () => { preparations++; throw new Error("unexpected preparation"); };
+  f.control.intercept = undefined;
+  const start = f.calls.length;
+  assert.equal((await f.run()).data.accepted, 1);
+  assert.deepEqual(f.calls.slice(start).map(req => req.path), ["/api/operations/op_1"]);
+  assert.deepEqual([preparations, f.puts.length], [0, 1]);
 });
 
 for (const denied of [false, true]) {
@@ -594,6 +754,90 @@ function savedMedia() {
     sha256: createHash("sha256").update("bytes-0").digest("hex"), bytes: 7,
     source_filename: "poster-0.png", content_type: "image/png", context: { text: "Lobby slides." },
   };
+}
+
+for (const mode of ["held", "failed", "committing", "legacy commit", "legacy wrong file"] as const) {
+  test(`expired declaration never reserves twice while its upload is active (${mode})`, async (t) => {
+    const f = await retryBatch(t);
+    f.control.intercept = req => req.path.endsWith("/commit") ? refused(403, "insufficient_access") : undefined;
+    assert.equal((await f.run()).exitCode, ExitCode.Client);
+    const media = savedMedia();
+    const old = await f.state();
+    if (mode.startsWith("legacy")) {
+      old.items[media.sha256] = { operation_id: media.operation_id, idempotency_key: deriveBatchIdempotencyKey(media.sha256) };
+      await writeUploadBatchStateAtomic(f.input.statePath, old, f.input.runtime.fs, 1);
+    }
+    const start = f.calls.length;
+    const created = new Date(f.input.runtime.now().getTime() - 86_400_000).toISOString();
+    let reads = 0;
+    f.control.intercept = req => {
+      if (req.path === "/api/operations/op_1") {
+        const owner = { id: "op_1", kind: "media.upload", created_at: created };
+        const body = ++reads === 1
+          ? { ...owner, state: mode === "failed" ? "failed" : "queued", stage: mode === "held" ? "accepted" : "commit_requested" }
+          : { ...owner, state: "succeeded", result: { media_id: media.id } };
+        return { status: 200, headers: {}, body };
+      }
+      if (req.path === `/api/media/${media.id}`) return {
+        status: 200, headers: {}, body: mode === "legacy wrong file" ? { ...media, operation_id: "op_other" } : media,
+      };
+    };
+    const { data } = await f.run();
+    assert.equal(f.calls.slice(start).filter(req => req.path === "/api/media/uploads").length, mode === "failed" ? 1 : 0);
+    assert.equal(f.puts.length, mode === "failed" ? 2 : 1);
+    if (mode === "held" || mode === "legacy wrong file") {
+      assert.equal(data.failed[0]?.problem.code, mode === "held" ? "usage_error" : "idempotency_mismatch");
+      assert.deepEqual(await f.state(), old);
+    } else {
+      assert.equal(data.accepted, 1);
+      assert.equal((await f.state()).items[media.sha256]?.operation_id, mode === "failed" ? "op_2" : media.operation_id);
+    }
+  });
+}
+
+for (const mode of ["present", "other owner", "moved", "gone", "denied", "retry"] as const) {
+  test(`reaped upload operation checks the saved owner before declaring again (${mode})`, async (t) => {
+    const f = await retryBatch(t);
+    // Lose the final poll. On restart the declaration key and operation
+    // have both expired, but a successful transfer may still be in media.
+    f.control.intercept = req => req.path === "/api/operations/op_1" ? refused(403, "insufficient_access") : undefined;
+    assert.equal((await f.run()).data.failed.length, 1);
+    const before = await f.state();
+    const media = savedMedia();
+    assert.equal(before.items[media.sha256]?.operation_id, media.operation_id);
+    const start = f.calls.length;
+    f.input.client = new ApiClient({ transport: f.transport, token: TOKEN });
+    let pages = 0;
+    f.control.intercept = req => {
+      if (req.path === "/api/operations/op_1") return refused(404, "not_found");
+      if (req.path === "/api/media") {
+        pages++;
+        if (mode === "denied") return refused(403, "insufficient_access");
+        if (mode === "retry" && pages === 2) return refused(503, "unavailable");
+        const row = mode === "other owner" ? { ...media, operation_id: "op_other" } : media;
+        return listPage(req, mode === "gone" ? [] : [recoveryRows(2)[1], row], 1);
+      }
+      if (req.path === `/api/media/${media.id}`) return {
+        status: 200, headers: {}, body: mode === "moved" ? { ...media, folder_id: "fld_moved" } : media,
+      };
+    };
+    const { data } = await f.run();
+    const calls = f.calls.slice(start);
+    assert.equal(calls.filter(req => req.path === "/api/operations/op_1").length, 1);
+    assert.equal(pages, mode === "gone" || mode === "denied" ? 1 : mode === "retry" ? 3 : 2);
+    assert.equal(calls.filter(req => req.path === "/api/media/uploads").length, mode === "gone" ? 1 : 0);
+    assert.equal(f.puts.length, mode === "gone" ? 2 : 1);
+    if (mode === "gone") {
+      assert.equal(data.accepted, 1);
+      assert.equal((await f.state()).items[media.sha256]?.operation_id, "op_2");
+    } else if (mode === "present" || mode === "retry") {
+      assert.equal(data.items[0]?.media_id, media.id);
+      assert.equal((await f.state()).items[media.sha256]?.operation_id, media.operation_id);
+    } else {
+      assert.equal(data.failed[0]?.problem.code, mode === "denied" ? "insufficient_access" : "idempotency_mismatch");
+      assert.deepEqual(await f.state(), before);
+    }
+  });
 }
 
 for (const shape of ["completed", "pending", "list"]) {
@@ -680,6 +924,213 @@ test("digest-only list matches in other folders neither complete nor rekey the u
   assert.deepEqual((await f.state()).items, {});
 });
 
+const finishedUpload = (operation_id?: string): TransportResponse => {
+  const response = refused(409, "resource_conflict", "This upload already finished.");
+  return { ...response, body: { ...response.body as object, operation_id } };
+};
+
+for (const mode of ["success", "denied", "wrong source", "wrong operation", "replacement", "other project"] as const) {
+  test(`terminal recovery checks a supplied operation and the current media (${mode})`, async (t) => {
+    const f = await retryBatch(t);
+    const media = savedMedia();
+    let reads = 0;
+    f.control.intercept = (req) => {
+      if (req.path === "/api/media/uploads") return finishedUpload(media.operation_id);
+      if (req.path === "/api/operations/op_1") {
+        if (mode === "denied") return refused(403, "insufficient_access");
+        return { status: 200, headers: {}, body: {
+          id: media.operation_id, kind: "media.upload", state: "succeeded",
+          result: { media_id: media.id, ...(mode === "replacement" ? { version: 2 } : {}) },
+        } };
+      }
+      if (req.path === `/api/media/${media.id}`) {
+        if (++reads === 1) return refused(429, "rate_limited");
+        return { status: 200, headers: {}, body: {
+          ...media, ...(mode === "wrong source" ? { bytes: 6 } : {}),
+          ...(mode === "wrong operation" ? { operation_id: "op_another" } : {}),
+          ...(mode === "other project" ? { project_id: "prj_another" } : {}),
+        } };
+      }
+    };
+    const { data } = await f.run();
+    assert.equal(f.puts.length, 0);
+    assert.equal(f.calls.filter(r => r.path === "/api/operations/op_1").length, 1);
+    assert.equal(f.calls.filter(r => r.path === "/api/media").length, 0);
+    assert.equal(reads, mode === "denied" || mode === "replacement" ? 0 : 2);
+    if (mode === "success") {
+      assert.equal(data.items[0]?.media_id, media.id);
+      assert.equal((await f.state()).items[media.sha256]?.operation_id, media.operation_id);
+    } else assert.equal(data.failed[0]?.problem.code, mode === "denied" ? "insufficient_access" : "idempotency_mismatch");
+  });
+}
+
+test("terminal recovery ignores names in prose and refuses unrelated conflicts", async (t) => {
+  const f = await retryBatch(t);
+  f.control.intercept = () => refused(409, "resource_conflict", "A terminal setting is locked by op_other.");
+  const { data } = await f.run();
+  assert.equal(data.failed[0]?.problem.code, "resource_conflict");
+  assert.deepEqual(f.calls.map(r => r.path), ["/api/media/uploads"]);
+});
+
+for (const mode of ["original", "another upload", "wrong digest", "failed", "conflicting owner"] as const) {
+  test(`terminal recovery keeps its owner constraint when the operation is unavailable (${mode})`, async (t) => {
+    const f = await retryBatch(t);
+    const media = savedMedia();
+    f.control.intercept = req => {
+      if (req.path === "/api/media/uploads" && mode !== "conflicting owner") return finishedUpload(media.operation_id);
+      if (req.path.endsWith("/commit")) return finishedUpload("op_different");
+      if (req.path === "/api/operations/op_1") return mode === "failed"
+        ? { status: 200, headers: {}, body: { id: "op_1", kind: "media.upload", state: "failed" } }
+        : refused(404, "not_found");
+      if (req.path === "/api/media") return listPage(req, [{
+        ...media, ...(mode === "another upload" ? { operation_id: "op_other" } : {}),
+        ...(mode === "wrong digest" ? { sha256: "d".repeat(64) } : {}),
+      }], 1);
+      if (req.path === `/api/media/${media.id}`) return { status: 200, headers: {}, body: media };
+    };
+    const { data } = await f.run();
+    assert.equal(f.calls.filter(req => req.path === "/api/media/uploads").length, 1);
+    assert.equal(f.calls.filter(req => req.path === "/api/media").length, mode === "conflicting owner" ? 0 : 1);
+    assert.equal(f.puts.length, mode === "conflicting owner" ? 1 : 0);
+    if (mode === "original") assert.equal(data.items[0]?.media_id, media.id);
+    else assert.equal(data.failed[0]?.problem.code, "idempotency_mismatch");
+  });
+}
+
+function recoveryRows(count: number) {
+  return Array.from({ length: count }, (_, i) => ({
+    ...savedMedia(), id: `med_ready_${i}`, operation_id: `op_ready_${i}`,
+    source_filename: `poster-${i}.png`, sha256: createHash("sha256").update(`bytes-${i}`).digest("hex"),
+  }));
+}
+
+test("terminal recovery never publishes a partial malformed page to the next worker", async (t) => {
+  const f = await retryBatch(t, 2);
+  f.input.concurrency = 1;
+  const rows = recoveryRows(2);
+  f.control.intercept = req => {
+    if (req.path === "/api/media/uploads") return finishedUpload();
+    if (req.path === "/api/media") return listPage(req, [...rows, {}], 3);
+    return { status: 200, headers: {}, body: rows[1] };
+  };
+  const { data } = await f.run();
+  assert.deepEqual(data.failed.map(item => item.problem.code), ["unexpected_response", "unexpected_response"]);
+  assert.deepEqual(f.calls.map(req => req.path), ["/api/media/uploads", "/api/media", "/api/media/uploads"]);
+  assert.equal(f.puts.length, 0);
+});
+
+for (const concurrency of [1, 4]) {
+  test(`terminal recovery shares verified candidates and retries only the refused page at concurrency ${concurrency}`, async (t) => {
+    const f = await retryBatch(t, 8);
+    f.input.concurrency = concurrency;
+    const rows = recoveryRows(8);
+    let refusedOnce = false;
+    f.control.intercept = (req) => {
+      if (req.path === "/api/media/uploads") return finishedUpload();
+      if (req.path === "/api/media") {
+        if (req.query?.after === "pg_4" && !refusedOnce) {
+          refusedOnce = true;
+          return refused(429, "rate_limited");
+        }
+        return listPage(req, rows, 4);
+      }
+      return { status: 200, headers: {}, body: rows.find(row => req.path === `/api/media/${row.id}`) };
+    };
+    const { data } = await f.run();
+    assert.deepEqual(data.items.map(i => i.media_id), rows.map(row => row.id));
+    assert.deepEqual(f.calls.filter(r => r.path === "/api/media").map(r => r.query?.after), [undefined, "pg_4", "pg_4"]);
+    assert.equal(f.calls.filter(r => r.path.startsWith("/api/media/med_")).length, 8);
+    assert.ok(f.sleeps.length && f.sleeps.every(ms => ms === 7000));
+    assert.equal(f.puts.length, 0);
+  });
+}
+
+for (const mode of ["first page", "cap", "repeated", "invalid", "ambiguous", "truncated"] as const) {
+  test(`terminal recovery stops at a verified match or an incomplete or ambiguous list (${mode})`, async (t) => {
+    const f = await retryBatch(t);
+    const media = savedMedia();
+    let pages = 0;
+    f.control.intercept = req => {
+      if (req.path === "/api/media/uploads") return finishedUpload();
+      if (req.path === "/api/media") {
+        pages++;
+        if (mode === "truncated") return { status: 200, headers: {}, body: { items: [], total: 1, next_cursor: null } };
+        const items = mode === "first page" ? [media] : mode === "ambiguous" ? [media, { ...media, id: "med_other" }] : [];
+        const next_cursor = mode === "repeated" ? "same" : mode === "invalid" ? 5 : mode === "ambiguous" ? null : `next${pages}`;
+        return { status: 200, headers: {}, body: { items, next_cursor } };
+      }
+      if (req.path === `/api/media/${media.id}`) return { status: 200, headers: {}, body: media };
+    };
+    const { data } = await f.run();
+    assert.equal(pages, mode === "cap" ? 50 : mode === "repeated" ? 2 : 1);
+    assert.equal(f.calls.filter(r => r.path === "/api/media/uploads").length, 1);
+    assert.equal(f.puts.length, 0);
+    assert.deepEqual(f.sleeps, []);
+    if (mode === "first page") assert.equal(data.items[0]?.media_id, media.id);
+    else assert.equal(data.failed[0]?.problem.code, mode === "ambiguous" ? "idempotency_mismatch" : "unexpected_response");
+  });
+}
+
+for (const mode of ["deleted", "still listed", "denied"] as const) {
+  test(`terminal recovery confirms absence after a successful operation outlives the file (${mode})`, async (t) => {
+    const f = await retryBatch(t);
+    const media = savedMedia();
+    let declarations = 0, details = 0, lists = 0;
+    f.control.intercept = req => {
+      if (req.path === "/api/media/uploads" && ++declarations === 1) return finishedUpload("op_original");
+      if (req.path === "/api/operations/op_original") return {
+        status: 200, headers: {}, body: { id: "op_original", kind: "media.upload", state: "succeeded", result: { media_id: media.id } },
+      };
+      if (req.path === `/api/media/${media.id}`) {
+        details++;
+        return refused(404, "not_found");
+      }
+      if (req.path === "/api/media") {
+        if (++lists === 1) return refused(429, "rate_limited");
+        if (mode === "denied") return refused(403, "insufficient_access");
+        return listPage(req, mode === "still listed" ? [{ ...media, operation_id: "op_original" }] : [], 1);
+      }
+    };
+    const { data } = await f.run();
+    assert.deepEqual([details, lists, declarations, f.puts.length], mode === "deleted" ? [1, 2, 2, 1] : [1, 2, 1, 0]);
+    assert.deepEqual(f.sleeps, [7000]);
+    if (mode === "deleted") assert.equal(data.accepted, 1);
+    else assert.equal(data.failed[0]?.problem.code, mode === "denied" ? "insufficient_access" : "idempotency_mismatch");
+  });
+}
+
+test("terminal recovery never rotates a key on a miss cached before the conflict", async (t) => {
+  const f = await retryBatch(t, 2);
+  f.input.concurrency = 1;
+  const rows = recoveryRows(2);
+  let pages = 0;
+  f.control.intercept = req => {
+    if (req.path === "/api/media/uploads") return finishedUpload();
+    if (req.path === "/api/media") return listPage(req, rows.slice(0, ++pages), 2);
+    return { status: 200, headers: {}, body: rows.find(row => req.path === `/api/media/${row.id}`) };
+  };
+  const { data } = await f.run();
+  assert.deepEqual(data.items.map(i => i.media_id), rows.map(row => row.id));
+  assert.equal(pages, 2);
+  assert.equal(f.puts.length, 0);
+  assert.equal(f.calls.filter(r => r.path === "/api/media/uploads").length, 2);
+});
+
+test("a batch cannot transfer a source changed after batch hashing", async (t) => {
+  const f = await retryBatch(t, 2);
+  f.input.concurrency = 1;
+  let declarations = 0;
+  f.control.intercept = req => {
+    if (req.path === "/api/media/uploads" && ++declarations === 1) {
+      return writePng(path.dirname(f.input.manifestPath), "poster-1.png", "changed").then(() => f.backend.request(req));
+    }
+  };
+  const { data } = await f.run();
+  assert.deepEqual([data.accepted, data.failed.length, declarations, f.puts.length], [1, 1, 1, 1]);
+  assert.match(data.failed[0]!.problem.detail, /changed after hashing/);
+  assert.equal(Object.keys((await f.state()).items).length, 1);
+});
+
 test("a duplicate with a conflicting tag cannot inherit the first upload", async (t) => {
   const f = await retryBatch(t);
   const items = ["Kitchen", "Patio"].map((tag) => ({ path: "poster-0.png", tag }));
@@ -703,6 +1154,9 @@ test("an interrupted legacy replay cannot turn an unchecked context into a confi
   }, f.input.runtime.fs, 1);
   let session: TransportResponse | undefined;
   f.control.intercept = (req) => {
+    if (req.path === "/api/operations/op_1" && !session) return {
+      status: 200, headers: {}, body: { id: media.operation_id, kind: "media.upload", state: "queued", created_at: f.input.runtime.now().toISOString() },
+    };
     if (req.path === "/api/media/uploads") {
       assert.equal(req.headers?.["idempotency-key"], key);
       return session ?? f.backend.request(req).then((answer) => session = answer);
@@ -732,7 +1186,7 @@ test("an interrupted legacy replay cannot turn an unchecked context into a confi
   assert.deepEqual((await f.state()).items[media.sha256], record);
 });
 
-test("a legacy checkpoint re-declares a queued commit and honors refused operation reads first", async (t) => {
+test("a legacy checkpoint waits for a queued commit and verifies the media without another declaration", async (t) => {
   const f = await retryBatch(t);
   const digest = createHash("sha256").update("bytes-0").digest("hex");
   await writeUploadBatchStateAtomic(f.input.statePath, {
@@ -747,19 +1201,15 @@ test("a legacy checkpoint re-declares a queued commit and honors refused operati
     { status: 200, headers: {}, body: { ...op, state: "succeeded", result: { media_id: savedMedia().id, revision: 5 } } },
   ];
   f.control.intercept = (req) => {
-    if (req.path === "/api/media/uploads") return f.backend.request(req).then((answer) => ({
-      ...answer, body: { ...answer.body as object, operation: op },
-    }));
     if (req.path.startsWith("/api/operations/")) return replies.shift();
     if (req.path === `/api/media/${savedMedia().id}`) return { status: 200, headers: {}, body: savedMedia() };
   };
   const { data, exitCode } = await f.run();
   assert.equal(exitCode, ExitCode.Success);
   const read = "/api/operations/op_1";
-  assert.deepEqual(f.calls.map((req) => req.path), [read, read, "/api/media/uploads", "/api/media/uploads/upload_1/commit", read, read, `/api/media/${savedMedia().id}`]);
-  assert.equal(f.calls[2]?.headers?.["idempotency-key"], deriveBatchIdempotencyKey(digest));
+  assert.deepEqual(f.calls.map((req) => req.path), [read, read, read, read, `/api/media/${savedMedia().id}`]);
   assert.deepEqual(f.sleeps, [7000, 7000]);
-  assert.deepEqual([data.accepted, data.attempts, data.rate_limited, data.transfer_ms, f.puts.length], [1, 3, 1, 7, 0]);
+  assert.deepEqual([data.accepted, data.attempts, data.rate_limited, data.transfer_ms, f.puts.length], [1, 3, 1, 5, 0]);
   assert.equal((await f.state()).items[digest]?.media_id, savedMedia().id);
 });
 
@@ -1174,6 +1624,160 @@ test("state file is 0600 and replaced atomically", async () => {
     await rm(configDir, { recursive: true, force: true });
     await rm(cwdDir, { recursive: true, force: true });
   }
+});
+
+async function seedHistory(input: RunMediaUploadBatchInput, prior?: UploadBatchState): Promise<UploadBatchState> {
+  const state: UploadBatchState = prior ?? { api_url: API_URL, project_id: PROJECT_ID, items: {} };
+  for (let index = 0; index < 512; index++) {
+    state.items[createHash("sha256").update(`old-${index}`).digest("hex")] = {
+      media_id: `med_old_${index}`, revision: 3, completed_at: "2026-08-01T00:00:00.000Z",
+      ...(index ? { request_hash: "R".repeat(43) } : {}),
+    };
+  }
+  state.items["a".repeat(64)] = { operation_id: "op_pending", idempotency_key: "saved" };
+  await writeUploadBatchStateAtomic(input.statePath, state, input.runtime.fs, 1);
+  return state;
+}
+
+test("overlapping reruns cannot consolidate another writer's receipt history", async (t) => {
+  const f = await retryBatch(t);
+  const prior = await seedHistory(f.input);
+  const dir = path.dirname(f.input.statePath);
+  await chmod(dir, 0o750);
+  const mode = (await stat(dir)).mode;
+  const put = f.input.runtime.signedRawPut!;
+  const active = barrier();
+  const finish = barrier();
+  f.input.runtime.signedRawPut = async input => {
+    active.resolve();
+    await finish.promise;
+    return put(input);
+  };
+  const first = f.run();
+  try {
+    await active.promise;
+    const before = await readFile(f.input.statePath, "utf8");
+    const calls = f.calls.length;
+    f.control.intercept = () => refused(403, "insufficient_access");
+    await assert.rejects(f.run(), /already using this upload-batch state file/);
+    assert.equal(f.calls.length, calls);
+    assert.equal(await readFile(f.input.statePath, "utf8"), before);
+    // An older reader must reject an incomplete checkpoint, not treat the
+    // active items as the entire state and forget archived receipts.
+    assert.throws(() => parseUploadBatchState(JSON.parse(before)));
+    assert.equal((await stat(dir)).mode, mode);
+  } finally {
+    delete f.control.intercept;
+    finish.resolve();
+    await first;
+  }
+  assert.equal((await f.run()).data.resumed, 1);
+  assert.equal(Object.keys((await f.state()).items).length, Object.keys(prior.items).length + 1);
+  assert.equal(f.puts.length, 1);
+});
+
+test("receipt history stays private and changing the manifest back resumes the original IDs without rewriting it", async (t) => {
+  const f = await retryBatch(t, 12);
+  f.input.concurrency = 1;
+  const dir = path.dirname(f.input.statePath);
+  const original = (await f.run()).data.items;
+  const prior = await seedHistory(f.input, await f.state());
+  const priorBytes = (await stat(f.input.statePath)).size;
+  let bytes = 0;
+  const fs = f.input.runtime.fs;
+  fs.rename = async (from, to) => {
+    const info = await stat(from);
+    assert.equal(info.mode & 0o777, 0o600);
+    bytes += info.size;
+    await rename(from, to);
+  };
+  const replace = async (prefix: string) => {
+    for (let i = 0; i < 12; i++) await writePng(dir, `poster-${i}.png`, `${prefix}-${i}`);
+  };
+  await replace("replacement");
+  const replacement = (await f.run()).data.items;
+  assert.equal(replacement.length, 12);
+  assert.notEqual(original[0]!.media_id, replacement[0]!.media_id);
+  assert.ok(bytes < priorBytes * 3, `wrote ${bytes} bytes for ${priorBytes} prior bytes`);
+  const stored = await f.state();
+  assert.equal(Object.keys(stored.items).length, Object.keys(prior.items).length + 12);
+  for (const [key, record] of Object.entries(prior.items)) assert.deepEqual(stored.items[key], record);
+  assert.deepEqual((await readdir(dir)).filter(name => name.startsWith(".screenrig-upload-")), []);
+  const calls = f.calls.length;
+  bytes = 0;
+  for (const [prefix, expected] of [["bytes", original], ["replacement", replacement]] as const) {
+    await replace(prefix);
+    const { data } = await f.run();
+    assert.deepEqual(data.items, expected.map(item => ({ ...item, outcome: "resumed" })));
+    assert.deepEqual([data.resumed, data.attempts, f.calls.length, bytes], [12, 0, calls, 0]);
+  }
+  await chmod(f.input.statePath, 0o644);
+  assert.equal((await f.run()).data.resumed, 12);
+  assert.equal((await stat(f.input.statePath)).mode & 0o777, 0o600);
+  assert.equal(f.calls.length, calls);
+});
+
+for (const interruption of ["completion", "consolidation", "altered history", "missing history"] as const) {
+  test(`receipt history survives an interrupted checkpoint and fails closed on damage (${interruption})`, async (t) => {
+    const f = await retryBatch(t);
+    const prior = await seedHistory(f.input);
+    const dir = path.dirname(f.input.statePath);
+    const fs = f.input.runtime.fs;
+    const digest = createHash("sha256").update("bytes-0").digest("hex");
+    const put = f.input.runtime.signedRawPut!;
+    f.input.runtime.signedRawPut = async input => {
+      const snapshot = JSON.parse(await readFile(f.input.statePath, "utf8")).checkpoint;
+      assert.equal(snapshot.items[digest]?.operation_id, "op_1");
+      assert.ok(snapshot.items[digest]?.pending_hash);
+      return put(input);
+    };
+    fs.rename = async (from, to) => {
+      if (to === f.input.statePath) {
+        const next = JSON.parse(await readFile(from, "utf8"));
+        if ((next.checkpoint ?? next).items[digest]?.media_id && (interruption === "completion" || !next.history)) throw new Error("interrupted");
+      }
+      await rename(from, to);
+    };
+    await assert.rejects(f.run(), /Cannot write media upload-batch state file/);
+    fs.rename = rename;
+    assert.equal(f.puts.length, 1);
+    const list = (await readdir(dir)).filter(name => name.startsWith(".screenrig-upload-"));
+    assert.equal(list.length, 1);
+    const file = path.join(dir, list[0]!);
+    assert.equal((await stat(file)).mode & 0o777, 0o600);
+    const body = await readFile(file, "utf8");
+    assert.deepEqual(JSON.parse(body).items, prior.items);
+    const calls = f.calls.length;
+    if (interruption === "missing history" || interruption === "altered history") {
+      if (interruption === "missing history") await rm(file);
+      else await writeFile(file, body.replace("med_old_1", "med_wrong"));
+      await assert.rejects(f.run(), /receipt history/);
+      assert.equal(f.calls.length, calls);
+      await writeFile(file, body, { mode: 0o600 });
+    }
+    const { data } = await f.run();
+    assert.equal(data.items[0]?.outcome, interruption === "completion" ? "accepted" : "resumed");
+    assert.deepEqual(f.calls.slice(calls).map(r => r.path), interruption === "completion" ? ["/api/operations/op_1"] : []);
+    assert.equal(f.puts.length, 1);
+    assert.equal(Object.keys((await f.state()).items).length, Object.keys(prior.items).length + 1);
+    assert.deepEqual((await readdir(dir)).filter(name => name.startsWith(".screenrig-upload-")), []);
+  });
+}
+
+test("receipt history rolls completed groups without losing concurrent declarations", async (t) => {
+  const f = await retryBatch(t, 270);
+  f.input.concurrency = 8;
+  let groups = 0;
+  f.input.runtime.fs.rename = async (from, to) => {
+    if (to !== f.input.statePath) groups++;
+    await rename(from, to);
+  };
+  const { data } = await f.run();
+  assert.deepEqual([data.accepted, f.puts.length, groups], [270, 270, 2]);
+  const calls = f.calls.length;
+  const again = await f.run();
+  assert.deepEqual(again.data.items, data.items.map(item => ({ ...item, outcome: "resumed" })));
+  assert.equal(f.calls.length, calls);
 });
 
 function barrier() {
