@@ -458,15 +458,17 @@ test("screen screenshot --folder captures the active screens of the folder and e
   const configDir = await enrolled("screen-shot-folder-");
   const image = Uint8Array.from(Buffer.from("PIXELS_MUST_NOT_PRINT", "utf8"));
   const imageSha256 = createHash("sha256").update(image).digest("hex");
-  const members = new Map<string, Array<Record<string, unknown>>>([
-    [NORTH, [screen(A, { folder_id: NORTH })]],
-    [CAFES, [screen(B, { folder_id: CAFES }), screen(C, { folder_id: CAFES, state: "pairing_pending" })]],
-    [PATIO, []],
-  ]);
+  const members = [
+    { ...screen(B), folder_id: PATIO },
+    { ...screen(C, { state: "pairing_pending" }), folder_id: CAFES },
+    { ...screen(A), folder_id: NORTH },
+  ];
   const transport = new FakeTransport()
     .on("GET", `/api/screen-folders/${NORTH}`, () => json(200, folder(NORTH, "North", null)))
     .on("GET", "/api/screen-folders", () => json(200, { items: TREE }))
-    .on("GET", "/api/screens", (req) => json(200, { items: members.get(req.query?.folder ?? "") ?? [], next_cursor: null }))
+    .on("GET", "/api/screens", req => json(200, {
+      items: req.query?.folder ? members.filter(row => row.folder_id === req.query!.folder) : members, next_cursor: null,
+    }))
     .on("POST", /^\/api\/screens\/[^/]+\/screenshot$/, () => ({ status: 202, headers: {}, body: { capture_id: "shot_AAAAAAAAAAAAAAAA", expires_at: "2026-10-29T17:00:30.000Z" } }))
     .on("GET", /^\/api\/screens\/[^/]+\/screenshot\/status$/, () => ({ status: 200, headers: {}, body: { state: "ready", capture_id: "shot_AAAAAAAAAAAAAAAA", bytes: image.byteLength, sha256: imageSha256, width: 480, height: 270 } }))
     .on("GET", /^\/api\/screens\/[^/]+\/screenshot$/, () => ({ status: 200, headers: { "content-type": "image/webp", "content-length": String(image.byteLength) }, body: image }));
@@ -477,16 +479,109 @@ test("screen screenshot --folder captures the active screens of the folder and e
     assert.equal(data.action, "screenshot");
     assert.deepEqual(data.results.map((item: { screen_id: string }) => item.screen_id), [A, B], "pairing_pending screens are skipped like the fleet selector");
     const reads = transport.calls.filter((call) => call.method === "GET" && (call.path === "/api/screens" || call.path.startsWith("/api/screen-folders")));
-    assert.deepEqual(reads.map((call) => call.query?.folder ?? call.path), [`/api/screen-folders/${NORTH}`, "/api/screen-folders", NORTH, CAFES, PATIO]);
+    assert.deepEqual(reads.map(call => call.path), [`/api/screen-folders/${NORTH}`, "/api/screen-folders", "/api/screens"]);
+    assert.deepEqual(reads[2]!.query, { audience: JSON.stringify({ folder: NORTH }) });
     assert.deepEqual(data.results.map((item: { status: string }) => item.status), ["ok", "ok"]);
     assert.equal(new Set(data.results.map((item: { path: string }) => item.path)).size, 2);
     assert.ok(!result.stdout.includes("PIXELS_MUST_NOT_PRINT"));
     assert.equal(transport.calls.some((call) => call.path === "/api/screens/actions"), false);
     assert.deepEqual((await readdir(path.join(configDir, "shots"))).sort(), [`${A}.webp`, `${B}.webp`]);
+
+    members[1] = { ...screen(C, { online: false }), folder_id: CAFES };
+    const partial = await cli(["--json", "screen", "screenshot", "--folder", NORTH, "--output", "partial"], transport, configDir);
+    assert.equal(partial.code, ExitCode.Conflict, partial.stdout);
+    assert.deepEqual(partial.envelope.data.results.map((item: { screen_id: string; status: string }) => [item.screen_id, item.status]),
+      [[A, "ok"], [C, "failed"], [B, "ok"]]);
+    assert.equal(partial.envelope.warnings?.[0]?.code, "fleet_partial_failure");
+    assert.deepEqual((await readdir(path.join(configDir, "partial"))).sort(), [`${A}.webp`, `${B}.webp`]);
   } finally {
     await rm(configDir, { recursive: true, force: true });
   }
 });
+
+for (const count of [0, 500, 501]) {
+  test(`screen screenshot --folder reads a 1000-folder subtree by screen page (${count} active)`, async t => {
+    const dir = await enrolled("screen-shot-tree-");
+    t.after(async () => { await rm(dir, { recursive: true, force: true }); });
+    const folders = [folder(NORTH, "North", null), ...Array.from({ length: 999 }, (_, i) => folder(`sfd_C${i}`, String(i), NORTH))];
+    const members = Array.from({ length: count }, (_, i) => {
+      const folder_id = i % 3 === 0 ? "sfd_C998" : i % 3 === 1 ? NORTH : "sfd_C0";
+      return { ...screen(`scr_${String(i).padStart(24, "A")}`, { online: false }), folder_id };
+    });
+    const transport = new FakeTransport()
+      .on("GET", `/api/screen-folders/${NORTH}`, () => json(200, folders[0]))
+      .on("GET", "/api/screen-folders", () => json(200, { items: folders }))
+      .on("GET", "/api/screens", req => {
+        const offset = req.query?.after ? 500 : 0;
+        const rows = req.query?.folder ? members.filter(row => row.folder_id === req.query!.folder) : members;
+        return json(200, { items: rows.slice(offset, offset + 500), next_cursor: !offset && rows.length > 500 ? "next" : null });
+      });
+    const result = await cli(["--json", "screen", "screenshot", "--folder", NORTH, "--output", "shots"], transport, dir);
+    const audience = JSON.stringify({ folder: NORTH });
+    assert.equal(transport.calls.length, count > 500 ? 4 : 3);
+    assert.deepEqual(transport.calls.slice(2).map(call => call.query),
+      count > 500 ? [{ audience }, { audience, after: "next" }] : [{ audience }]);
+    assert.equal(result.code, count ? ExitCode.Conflict : ExitCode.Success);
+    const expected = [NORTH, "sfd_C0", "sfd_C998"].flatMap(id => members.filter(row => row.folder_id === id).map(row => row.id));
+    assert.deepEqual(result.envelope.data.results.map((item: { screen_id: string }) => item.screen_id), expected);
+    assert.equal(result.envelope.data.failed, count);
+  });
+}
+
+test("screen screenshot --folder keeps scoped ancestry, offline screens and individual capture errors", async t => {
+  const dir = await enrolled("screen-shot-scoped-");
+  t.after(async () => { await rm(dir, { recursive: true, force: true }); });
+  const transport = new FakeTransport()
+    .on("GET", `/api/screen-folders/${NORTH}`, () => json(200, folder(NORTH, "North", null)))
+    .on("GET", "/api/screen-folders", () => json(200, { items: TREE.filter(item => item.id !== SOUTH) }))
+    .on("GET", "/api/screens", () => json(200, { items: [
+      // A separately authorized screen can belong to a hidden sibling folder.
+      screen(C, { folder_id: "sfd_HIDDEN" }),
+      screen(B, { folder_id: PATIO }),
+      screen(A, { folder_id: CAFES, online: false, last_online_at: when }),
+    ] }))
+    .on("POST", `/api/screens/${B}/screenshot`, () => problem(403, "outside_screen_scope", "Screen moved."));
+  const result = await cli(["--json", "screen", "screenshot", "--folder", NORTH, "--output", "shots"], transport, dir);
+  assert.equal(result.code, ExitCode.Conflict, result.stdout);
+  assert.deepEqual(result.envelope.data.results.map((row: { screen_id: string; problem: { code: string } }) => [row.screen_id, row.problem.code]),
+    [[A, "screenshot_unavailable"], [B, "outside_screen_scope"]]);
+  assert.match(result.envelope.data.results[0].problem.detail, /last online/);
+  assert.deepEqual(transport.calls.filter(req => req.method === "POST").map(req => req.path), [`/api/screens/${B}/screenshot`]);
+});
+
+for (const mode of ["hidden root", "missing", "list refused", "page refused", "repeated cursor", "missing folder", "leaf", "empty tree"] as const) {
+  test(`screen screenshot --folder finishes selection before capture (${mode})`, async t => {
+    const dir = await enrolled("screen-shot-lookup-");
+    t.after(async () => { await rm(dir, { recursive: true, force: true }); });
+    const denied = problem(403, "outside_screen_scope", "Not in scope.");
+    const leaf = mode === "leaf" || mode === "empty tree";
+    const transport = new FakeTransport()
+      .on("GET", `/api/screen-folders/${NORTH}`, () => mode === "hidden root" ? denied :
+        mode === "missing" ? problem(404, "not_found", "No such folder.") : json(200, folder(NORTH, "North", null)))
+      .on("GET", "/api/screen-folders", () => mode === "list refused" ? denied :
+        json(200, { items: mode === "leaf" ? [folder(NORTH, "North", null)] : mode === "empty tree" ? [] : TREE }))
+      .on("GET", "/api/screens", req => {
+        if (leaf) return json(200, { items: [] });
+        if (mode === "missing folder") return json(200, { items: [screen(A)] });
+        if (req.query?.after && mode === "page refused") return denied;
+        return json(200, { items: [screen(A, { folder_id: NORTH })], next_cursor: "again" });
+      });
+    const result = await cli(["--json", "screen", "screenshot", "--folder", NORTH, "--output", "shots"], transport, dir);
+    if (leaf) {
+      assert.equal(result.code, ExitCode.Success);
+      assert.deepEqual(transport.calls[2]!.query, { folder: NORTH });
+      assert.equal(result.envelope.data.matched, 0);
+    } else {
+      const code = mode === "missing" ? "not_found" : mode === "repeated cursor" ? "unexpected_response" :
+        mode === "missing folder" ? "usage_error" : "outside_screen_scope";
+      assert.equal(result.envelope.error?.code, code, result.stdout);
+    }
+    assert.equal(transport.calls.length, mode === "hidden root" || mode === "missing" ? 1 :
+      mode === "list refused" ? 2 : mode === "missing folder" || leaf ? 3 : 4);
+    assert.ok(transport.calls.every(req => req.method === "GET"));
+    assert.ok(!(await readdir(dir)).includes("shots"));
+  });
+}
 
 test("screen show names the folder, and the folder default reads as an effective playlist source", async () => {
   const configDir = await enrolled("screen-show-folder-");

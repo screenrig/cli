@@ -61,7 +61,13 @@ export interface MigrationMap extends Binding {
   tags: Record<string, string>;
   items: Record<string, MapItem>;
   /** The upload that owns a request until its media and move are recorded together. */
-  pending_uploads?: Record<string, { operation_id: string; attempt: number; request_hash: string }>;
+  pending_uploads?: Record<string, {
+    operation_id: string;
+    attempt: number;
+    request_hash: string;
+    /** Confirmed PUT, bound to this request and the upload returned by a fresh declaration. */
+    transferred?: string;
+  }>;
   failed: Record<string, MapFailure>;
 }
 
@@ -91,17 +97,6 @@ export function dirMismatch(dir: string, differs: string): CliError {
     `${dir} was made for another ${differs}. A migration directory is bound to one screenRIG project, API URL, vendor and source account, so reruns and resumes stay safe.`,
     { hint: "Use another --dir for this import, or the same --dir with the project and vendor account it was made for." },
   ), ExitCode.Usage);
-}
-
-/** Serial async work: the map is rewritten whole after every created object, so writes never overlap. */
-export class Serial {
-  private tail: Promise<unknown> = Promise.resolve();
-
-  run<T>(work: () => Promise<T>): Promise<T> {
-    const next = this.tail.then(work, work);
-    this.tail = next.then(() => undefined, () => undefined);
-    return next;
-  }
 }
 
 async function fsyncDirectory(directory: string): Promise<void> {
@@ -217,6 +212,22 @@ export class MigrationDir {
   async writeMap(map: MigrationMap): Promise<void> {
     await this.ensure();
     await writeFileAtomic(this.mapFile, `${JSON.stringify(map, null, 2)}\n`);
+  }
+
+  /** Workers can share the next whole-map write, never one already in flight. */
+  mapWriter(map: MigrationMap): () => Promise<void> {
+    let tail = Promise.resolve();
+    let queued: Promise<void> | undefined;
+    return () => {
+      if (queued) return queued;
+      queued = tail.then(() => {
+        queued = undefined;
+        return this.writeMap(map);
+      });
+      // Every caller sees its own write failure. Later saves can still run.
+      tail = queued.catch(() => {});
+      return queued;
+    };
   }
 
   /** Throws migration_dir_mismatch when the map was made for another project, API URL, vendor or account. */

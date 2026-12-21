@@ -21,10 +21,11 @@ import {
 } from "./media-upload.js";
 import {
   acceptedFromOperation, assertReplayableUpload, checkpointMismatch, isTerminalOperationConflict, readUploadOperation,
-  uploadReplayDeadline, UploadRecovery, type RecoverUpload,
+  unsafeUploadReplay, UPLOAD_REPLAY_WINDOW_MS, uploadReplayDeadline, UploadRecovery, type RecoverUpload,
 } from "./media-upload-recovery.js";
 import { silentProgressReporter, type ProgressReporter } from "./media/progress.js";
 import type { TranscodeOptions } from "./media/transcode.js";
+import { projectVideoBytes } from "./media/video-limit.js";
 import { CliError, usageError, withDefaultHint } from "./problems.js";
 import type { ProblemNext } from "./envelope.js";
 import type { CliRuntime } from "./runtime.js";
@@ -193,8 +194,34 @@ export function uploadRetryPolicy() {
     // A failed or cancelled operation can itself report a 5xx. Repeating
     // its successful status read cannot change that terminal result.
     if (!(error instanceof CliError) || error.exitCode === ExitCode.OperationFailed) return false;
-    return error.problem.status === 429 || (error.problem.status >= 500 && error.problem.retryable !== false);
+    return error.problem.retryable !== false && (error.problem.status === 429 || error.problem.status >= 500);
   };
+}
+
+async function backoff(input: RunMediaUploadBatchInput, data: UploadBatchEnvelopeData, attemptIndex: number, error: CliError) {
+  const waitMs = computeBackoffMs({ attemptIndex, retryAfterSeconds: error.problem.retry_after_seconds, random: input.random });
+  data.wait_ms += waitMs;
+  if (waitMs > 0) await input.runtime.sleep(waitMs);
+}
+
+/** Share the entire plan lookup, including waits and a final refusal, for this
+ * batch only. A later invocation may try again with the same client. */
+function batchVideoLimit(input: RunMediaUploadBatchInput, data: UploadBatchEnvelopeData) {
+  let limit: Promise<number> | undefined;
+  return () => limit ??= read();
+
+  async function read() {
+    const shouldRetry = uploadRetryPolicy();
+    for (let loop = 0; ; loop += 1) {
+      try {
+        return await projectVideoBytes(input.client);
+      } catch (error) {
+        if (error instanceof CliError && error.problem.status === 429) data.rate_limited += 1;
+        if (!shouldRetry(error) || loop + 1 >= UPLOAD_BATCH_MAX_ATTEMPTS) throw error;
+        await backoff(input, data, loop, error);
+      }
+    }
+  }
 }
 
 function compactProblem(error: CliError): UploadBatchFailedItem["problem"] {
@@ -795,11 +822,12 @@ export async function runMediaUploadBatch(input: RunMediaUploadBatchInput): Prom
     writeBatchProgress(input, data, total);
 
     const { save, finish } = batchWriter(input, state, pending);
+    const videoLimit = batchVideoLimit(boundInput, data);
     await mapPool([...pending.values()], input.concurrency, async (item) => {
       await logger.withLocal(
         { op: "media.upload.batch.item", message: path.basename(item.sourcePath), quiet: true },
         async (span) => {
-          const outcome = await uploadPendingItem(boundInput, item, data, save, recovery);
+          const outcome = await uploadPendingItem(boundInput, item, data, save, recovery, videoLimit);
           if (outcome.kind === "accepted") {
             await save(item.sha256, {
               media_id: outcome.mediaId,
@@ -871,6 +899,7 @@ async function uploadPendingItem(
   data: UploadBatchEnvelopeData,
   save: SaveItem,
   recovery: UploadRecovery,
+  videoLimit: () => Promise<number>,
 ): Promise<ItemOutcome> {
   const transcodeWarnings = (messages: string[] | undefined): { code: string; message: string }[] =>
     (messages ?? []).map((message) => ({ code: "transcode_warning", message }));
@@ -898,7 +927,8 @@ async function uploadPendingItem(
   let idempotencyKey = item.idempotencyKey ?? deriveBatchIdempotencyKey(item.sha256, attempt, item.operationId ? undefined : input.context);
   let operationId = item.operationId;
   let transferred = item.transferred;
-  let replayBefore = 0;
+  let replayBefore: number | undefined;
+  const replayExpired = () => replayBefore !== undefined && !(input.runtime.now().getTime() < replayBefore);
   // A released client may have saved a key or operation without the context
   // it sent. A successful replay of that key cannot supply the missing proof.
   let unbound = !item.declarationSha256 && !!(item.operationId || item.idempotencyKey);
@@ -926,9 +956,19 @@ async function uploadPendingItem(
   const begin = (file: PreparedMediaFile) => createMediaSubmission({
     ...uploadInput,
     idempotencyKey,
+    beforeDeclare: () => {
+      if (replayExpired()) throw unsafeUploadReplay();
+    },
     onDeclared: async (session, operation) => {
-      replayBefore = uploadReplayDeadline(operation);
       const sameOperation = operationId === session.operationId;
+      // Even a timely request can reach the server after its key expired.
+      // Do not replace the saved owner or send bytes to a new reservation.
+      if (mediaCommitRequested(operation)) {
+        if (operationId && !sameOperation) throw checkpointMismatch();
+        return;
+      }
+      if (operationId && !sameOperation && replayExpired()) throw checkpointMismatch();
+      replayBefore = uploadReplayDeadline(operation);
       operationId = session.operationId;
       if (transferred && transferred === fingerprint(file, session.id)) return "uploaded";
       if (transferred && sameOperation && unbound) throw checkpointMismatch();
@@ -944,7 +984,7 @@ async function uploadPendingItem(
     return accepted(await recovery.verify(mediaId, { declaration: prepared!.prepared.declaration, operationId, context: input.context }));
   };
   const prepare = async () => {
-    prepared = await prepareMediaFileForUpload(uploadInput);
+    prepared = await prepareMediaFileForUpload(uploadInput, videoLimit);
     if ((!prepared.transcode || prepared.transcode.passthrough) && prepared.prepared.declaration.sha256 !== item.sha256) {
       throw usageError("Media file changed after hashing. Retry the upload.");
     }
@@ -963,7 +1003,7 @@ async function uploadPendingItem(
       try { await prepare(); } catch (error) { return { kind: "failed", error: toCliError(error) }; }
     }
     for (let loop = 0; ; loop += 1) {
-      const started = input.runtime.now().getTime();
+      let started = input.runtime.now().getTime();
       let countAttempt = true;
       let failure: CliError;
       try {
@@ -977,21 +1017,31 @@ async function uploadPendingItem(
             countAttempt = loop !== 0;
             return accepted(media);
           }
-          if (!saved) {
-            // The operation and declaration key can both expire while the
-            // media is still present. Check its owner before another PUT.
-            prepared ??= await prepare();
-            step = { kind: "recover", lookup: recovery.resumeMissing({
-              declaration: prepared.prepared.declaration, operationId: step.operationId, context: input.context,
-            }) };
-          } else if (mediaCommitRequested(saved)) {
+          if (saved && mediaCommitRequested(saved)) {
             step = { kind: "wait", operationId: saved.id };
           } else {
-            if (saved.state !== "failed" && saved.state !== "cancelled") {
+            const active = saved && saved.state !== "failed" && saved.state !== "cancelled";
+            if (active) {
               assertReplayableUpload(saved, input.runtime.now());
               replayBefore = uploadReplayDeadline(saved);
             }
-            step = { kind: "submit" };
+            if (!prepared) {
+              // Exclude preparation from transfer time even on failure. A
+              // shared plan refusal has already used its own retry budget.
+              const preparing = input.runtime.now().getTime();
+              try {
+                prepared = await prepare();
+              } catch (error) {
+                return { kind: "failed", error: toCliError(error) };
+              } finally {
+                started += Math.max(0, input.runtime.now().getTime() - preparing);
+              }
+            }
+            // A missing or terminal owner must never replay the old key.
+            // Verify absence before checkpointing a fresh attempt.
+            step = active ? { kind: "submit" } : { kind: "recover", lookup: recovery.resumeMissing({
+              declaration: prepared.prepared.declaration, operationId: step.operationId, context: input.context,
+            }, { requireAbsence: !!saved }) };
           }
         }
         if (step.kind === "wait") {
@@ -1003,12 +1053,22 @@ async function uploadPendingItem(
           return accepted(media);
         }
         if (step.kind === "submit") {
-          if (!prepared) {
-            try { prepared = await prepare(); } catch (error) { return { kind: "failed", error: toCliError(error) }; }
+          if (!prepared) throw checkpointMismatch();
+          if (!step.submission?.operationId) {
+            // Preparation can outlive a queued owner. Read it again to catch
+            // a completed commit or a sweep before considering another PUT.
+            if (replayExpired()) {
+              if (!operationId || loop + 1 >= UPLOAD_BATCH_MAX_ATTEMPTS) throw unsafeUploadReplay();
+              step = { kind: "resume", operationId };
+              continue;
+            }
+            // A lost declaration response can leave us without an owner ID.
+            replayBefore ??= input.runtime.now().getTime() + UPLOAD_REPLAY_WINDOW_MS;
           }
           const submission: ReturnType<typeof createMediaSubmission> = step.submission ??= begin(prepared);
           try {
             const submitted = await submission.submit();
+            if (submitted.operation.id !== submission.operationId) throw checkpointMismatch();
             const media = acceptedFromOperation(submitted.operation);
             if (!media) throw usageError("Media upload-batch item completed without a media id.");
             operationId = submitted.operation.id;
@@ -1034,6 +1094,7 @@ async function uploadPendingItem(
         attempt += 1;
         idempotencyKey = deriveBatchIdempotencyKey(item.sha256, attempt, input.context);
         operationId = undefined;
+        replayBefore = undefined;
         transferred = undefined;
         unbound = false;
         await checkpoint(prepared!);
@@ -1057,17 +1118,11 @@ async function uploadPendingItem(
         await checkpoint(prepared!);
       }
       if (!retry || loop + 1 >= UPLOAD_BATCH_MAX_ATTEMPTS) return { kind: "failed", error: failure };
-      const waitMs = computeBackoffMs({
-        attemptIndex: loop,
-        retryAfterSeconds: failure.problem.retry_after_seconds,
-        random: input.random,
-      });
-      data.wait_ms += waitMs;
-      if (waitMs > 0) await input.runtime.sleep(waitMs);
-      // A long storage backoff can outlive the key. Only a new declaration
-      // needs a fresh owner check. A commit or poll uses the same session.
-      if (step.kind === "submit" && !step.submission?.operationId && operationId &&
-          input.runtime.now().getTime() >= replayBefore) {
+      await backoff(input, data, loop, failure);
+      // Only a declaration needs another owner check after a long backoff.
+      // A commit or poll uses the same session.
+      if (step.kind === "submit" && !step.submission?.operationId && replayExpired()) {
+        if (!operationId) return { kind: "failed", error: failure };
         step = { kind: "resume", operationId };
       }
     }

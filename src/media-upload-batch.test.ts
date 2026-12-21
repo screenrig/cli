@@ -28,6 +28,7 @@ import {
 } from "./media-upload-batch.js";
 import { silentProgressReporter } from "./media/progress.js";
 import { DEFAULT_CODEC, DEFAULT_WEBP_QUALITY } from "./media/transcode.js";
+import { networkError } from "./problems.js";
 import { testTemp } from "./test-temp.js";
 import { FakeTransport, listPage } from "./transport/fake.js";
 import type { TransportRequest, TransportResponse } from "./transport/types.js";
@@ -263,6 +264,7 @@ async function retryBatch(t: TestContext, count = 1) {
   };
   return {
     input, control, puts, sleeps, transport, calls: transport.calls, backend: backend.transport,
+    advance: (ms: number) => { now += ms; },
     run: () => runMediaUploadBatch(input),
     state: async (): Promise<UploadBatchState> => JSON.parse(await readFile(input.statePath, "utf8")),
   };
@@ -273,6 +275,91 @@ function refused(status: number, code: string, detail = "Try later."): Transport
     status, headers: { "content-type": "application/problem+json", "retry-after": "7" },
     body: { status, code, title: "Request refused", detail },
   };
+}
+
+const capsPath = "/api/project/capabilities";
+const videoPlan = { status: 200, headers: {}, body: { media_video_bytes: 500_000_000 } };
+
+async function videoBatch(t: TestContext, count = 1) {
+  const f = await retryBatch(t);
+  const dir = path.dirname(f.input.manifestPath);
+  const files = Array.from({ length: count }, (_, index) => path.join(dir, `clip-${index}.mp4`));
+  for (const [index, file] of files.entries()) {
+    const bytes = Buffer.alloc(96, index);
+    bytes.write("ftypisom", 4);
+    await writeFile(file, bytes);
+  }
+  await writeManifest(dir, files);
+  return { ...f, files };
+}
+
+for (const concurrency of [1, 4, 8]) {
+  test(`one video plan read waits out a throttled batch at concurrency ${concurrency}`, async (t) => {
+    const f = await videoBatch(t, 12);
+    f.input.concurrency = concurrency;
+    const reads: number[] = [];
+    f.control.intercept = req => {
+      if (req.path !== capsPath) return;
+      reads.push(f.input.runtime.now().getTime());
+      if (reads.length > 1) return videoPlan;
+      const answer = refused(429, "rate_limited");
+      answer.headers["retry-after"] = "57";
+      return answer;
+    };
+    const { data, exitCode } = await f.run();
+    assert.equal(exitCode, ExitCode.Success);
+    assert.deepEqual(f.sleeps, [57_000]);
+    assert.equal(reads.length, 2);
+    assert.ok(reads[1]! - reads[0]! >= 57_000);
+    assert.deepEqual([data.attempts, data.rate_limited, data.wait_ms, data.accepted, data.failed.length, f.puts.length],
+      [12, 1, 57_000, 12, 0, 12]);
+    assert.deepEqual(data.items.map(item => item.source_filename), f.files.map(file => path.basename(file)));
+    if (concurrency === 1) assert.equal(data.transfer_ms, 48);
+    const calls = f.calls.length;
+    f.input.client = new ApiClient({ transport: f.transport });
+    const warm = (await f.run()).data;
+    assert.deepEqual([warm.resumed, warm.attempts, warm.rate_limited, warm.wait_ms, f.calls.length], [12, 0, 0, 0, calls]);
+    assert.deepEqual(warm.items.map(item => item.media_id), data.items.map(item => item.media_id));
+  });
+}
+
+for (const mode of ["429", "503", "network", "nonretryable", "denied", "nonretryable 429"] as const) {
+  test(`a video plan refusal is bounded once per batch and cleared on restart (${mode})`, async (t) => {
+    const f = await videoBatch(t, 12);
+    f.input.concurrency = 4;
+    const dir = path.dirname(f.input.manifestPath);
+    await writeManifest(dir, [...f.files, f.files[0]!, "poster-0.png"]);
+    f.control.intercept = req => {
+      if (req.path !== capsPath) return;
+      if (mode === "network") throw networkError("Connection closed.");
+      if (mode === "denied") return refused(403, "insufficient_access");
+      if (mode === "nonretryable 429") return {
+        status: 429, headers: { "retry-after": "7" }, body: { status: 429, code: "rate_limited", retryable: false },
+      };
+      if (mode === "nonretryable") return {
+        status: 500, headers: {}, body: { status: 500, code: "internal_error", retryable: false },
+      };
+      return mode === "429" ? refused(429, "rate_limited") : refused(503, "dependency_unavailable");
+    };
+    const { data, exitCode } = await f.run();
+    const terminal = mode.startsWith("nonretryable") || mode === "denied";
+    const waits = terminal ? [] : mode === "network" ? [1000, 2000, 4000, 8000, 16_000, 30_000, 30_000] : Array(7).fill(7000);
+    assert.equal(exitCode, mode === "denied" ? ExitCode.Client : mode.endsWith("429") ? ExitCode.RateLimited : ExitCode.Server);
+    assert.equal(f.calls.filter(req => req.path === capsPath).length, terminal ? 1 : 8);
+    assert.deepEqual(f.sleeps, waits);
+    assert.deepEqual([data.attempts, data.accepted, data.failed.length, f.puts.length], [1, 1, 13, 1]);
+    assert.equal(data.rate_limited, mode === "429" ? 8 : mode === "nonretryable 429" ? 1 : 0);
+    assert.equal(data.wait_ms, waits.reduce((total, ms) => total + ms, 0));
+    assert.equal(data.items[0]?.source_filename, "poster-0.png");
+    assert.equal(new Set(data.failed.map(item => item.problem.request_id)).size, 1);
+    if (mode.endsWith("429") || mode === "503") assert.ok(data.failed.every(item => item.problem.retry_after_seconds === 7));
+    // Same client and state file. Only an exhausted read belongs to the previous invocation.
+    const start = f.calls.length;
+    f.control.intercept = req => req.path === capsPath ? videoPlan : undefined;
+    const next = (await f.run()).data;
+    assert.deepEqual([next.accepted, next.resumed, next.failed.length, next.rate_limited, next.wait_ms], [12, 2, 0, 0, 0]);
+    assert.equal(f.calls.slice(start).filter(req => req.path === capsPath).length, 1);
+  });
 }
 
 for (const phase of ["commit", "poll"]) {
@@ -352,6 +439,167 @@ test("a storage wait crossing the declaration deadline checks the live owner bef
   assert.equal(data.failed[0]?.problem.code, "usage_error");
   assert.equal(puts, 1);
   assert.equal((await f.state()).items[savedMedia().sha256]?.operation_id, "op_1");
+});
+
+/** A confirmed PUT with a queued owner, still valid for one second at its first read. */
+async function nearExpiryVideo(t: TestContext) {
+  const f = await videoBatch(t);
+  let session: TransportResponse | undefined;
+  f.control.intercept = req => {
+    if (req.path === capsPath) return videoPlan;
+    if (req.path === "/api/media/uploads") return f.backend.request(req).then(answer => session = answer);
+    if (req.path.endsWith("/commit")) return refused(403, "insufficient_access");
+  };
+  assert.equal((await f.run()).exitCode, ExitCode.Client);
+  const state = await f.state();
+  const [record] = Object.values(state.items);
+  assert.ok(record?.transferred);
+  assert.ok(session);
+  const owner = (session.body as { operation: Operation }).operation;
+  const expiry = Date.parse(owner.created_at) + 86_400_000;
+  f.advance(expiry - f.input.runtime.now().getTime() - 1001);
+  f.input.client = new ApiClient({ transport: f.transport, token: TOKEN });
+  const start = f.calls.length;
+  return { ...f, session, owner, record, stateBefore: state, restartCalls: () => f.calls.slice(start) };
+}
+
+for (const mode of ["before", "boundary", "held", "committed", "swept", "rate limit", "network"] as const) {
+  test(`a pending video rechecks declaration expiry after preparation (${mode})`, async (t) => {
+    const f = await nearExpiryVideo(t);
+    let caps = 0;
+    let reads = 0;
+    f.control.intercept = req => {
+      if (req.path === capsPath) {
+        if (++caps === 1) {
+          if (mode === "rate limit") return refused(429, "rate_limited");
+          if (mode === "network") throw networkError("Connection closed.");
+          f.advance(mode === "before" ? 998 : mode === "boundary" ? 999 : 1999);
+        }
+        return videoPlan;
+      }
+      if (req.path === "/api/operations/op_1" && ++reads === 2) {
+        if (mode === "committed") return {
+          status: 200, headers: {}, body: { ...f.owner, state: "succeeded", result: { media_id: savedMedia().id, revision: 2 } },
+        };
+        if (mode === "swept") return { status: 200, headers: {}, body: { ...f.owner, state: "failed" } };
+      }
+      if (req.path === "/api/media") return listPage(req, [], 1);
+      if (req.path === "/api/media/uploads" && mode === "before") return f.session;
+    };
+    const { data } = await f.run();
+    const declarations = f.restartCalls().filter(req => req.path === "/api/media/uploads");
+    assert.deepEqual(f.sleeps, mode === "rate limit" ? [7000] : mode === "network" ? [1000] : []);
+    assert.equal(data.rate_limited, mode === "rate limit" ? 1 : 0);
+    assert.equal(data.wait_ms, f.sleeps[0] ?? 0);
+    assert.equal(f.puts.length, mode === "swept" ? 2 : 1);
+    if (mode === "swept" || mode === "before") {
+      assert.equal(data.accepted, 1);
+      assert.equal(declarations.length, 1);
+      assert.equal(declarations[0]?.headers?.["idempotency-key"] === f.record.idempotency_key, mode === "before");
+      assert.equal(Object.values((await f.state()).items)[0]?.operation_id, mode === "before" ? "op_1" : "op_2");
+    } else {
+      assert.equal(declarations.length, 0);
+      assert.equal(reads, 2);
+      assert.equal(data.transfer_ms, 2, "preparation and its shared backoff are outside transfer time");
+      if (mode === "committed") {
+        assert.equal(data.items[0]?.media_id, savedMedia().id);
+        assert.equal(data.items[0]?.revision, 2);
+      } else {
+        assert.equal(data.failed[0]?.problem.code, "usage_error");
+        assert.deepEqual(await f.state(), f.stateBefore);
+      }
+    }
+  });
+}
+
+for (const mode of ["renewal", "network", "throttle", "late reply", "another commit"] as const) {
+  test(`a declaration crossing expiry cannot replace the pending owner during ${mode}`, async (t) => {
+    const f = await nearExpiryVideo(t);
+    if (mode === "renewal") f.input.client = new ApiClient({
+      transport: f.transport, token: TOKEN, auth: {
+        renewRejected: async () => { f.advance(2000); return "renewed"; },
+      },
+    });
+    let declares = 0;
+    f.control.intercept = req => {
+      if (req.path === capsPath) return videoPlan;
+      if (req.path !== "/api/media/uploads" || ++declares !== 1) return;
+      assert.equal("beforeSend" in req, false);
+      if (mode === "renewal") return { ...refused(401, "unauthorized"), headers: { "www-authenticate": 'Bearer error="invalid_token"' } };
+      if (mode === "network") throw networkError("Connection closed.");
+      if (mode === "throttle") return refused(429, "rate_limited");
+      f.advance(2000);
+      if (mode === "another commit") return f.backend.request(req).then(answer => ({
+        ...answer, body: { ...answer.body as object, operation: { ...f.owner, id: "op_2", stage: "commit_requested" } },
+      }));
+    };
+    const { data } = await f.run();
+    assert.deepEqual([declares, f.puts.length, data.accepted, data.failed.length], [1, 1, 0, 1]);
+    assert.ok(!f.restartCalls().some(req => req.path.endsWith("/commit")));
+    assert.equal(data.failed[0]?.problem.code, mode === "late reply" || mode === "another commit" ? "idempotency_mismatch" : "usage_error");
+    assert.deepEqual(f.sleeps, mode === "network" ? [1000] : mode === "throttle" ? [7000] : []);
+    assert.deepEqual(await f.state(), f.stateBefore);
+  });
+}
+
+test("a credential renewed one millisecond before expiry still replays the confirmed transfer", async (t) => {
+  const f = await nearExpiryVideo(t);
+  f.input.client = new ApiClient({
+    transport: f.transport, token: TOKEN, auth: { renewRejected: async () => { f.advance(997); return "renewed"; } },
+  });
+  const keys: (string | undefined)[] = [];
+  f.control.intercept = req => {
+    if (req.path === capsPath) return videoPlan;
+    if (req.path !== "/api/media/uploads") return;
+    keys.push(req.headers?.["idempotency-key"]);
+    return keys.length === 1 ? refused(401, "unauthorized") : f.session;
+  };
+  const { data } = await f.run();
+  assert.deepEqual(keys, [f.record.idempotency_key, f.record.idempotency_key]);
+  assert.deepEqual([data.accepted, f.puts.length, f.sleeps.length], [1, 1, 0]);
+});
+
+for (const phase of ["commit", "poll"]) {
+  test(`a ${phase} wait beyond declaration expiry keeps the same session`, async (t) => {
+    const f = await retryBatch(t);
+    let calls = 0;
+    f.control.intercept = req => {
+      if (!(phase === "commit" ? req.path.endsWith("/commit") : req.path.startsWith("/api/operations/"))) return;
+      if (++calls > 1) return;
+      const answer = refused(429, "rate_limited");
+      answer.headers["retry-after"] = "86400";
+      return answer;
+    };
+    const { data } = await f.run();
+    assert.deepEqual(f.sleeps, [86_400_000]);
+    assert.deepEqual([data.accepted, data.attempts, data.rate_limited, calls, f.puts.length], [1, 2, 1, 2, 1]);
+    assert.equal(f.calls.filter(req => req.path === "/api/media/uploads").length, 1);
+  });
+}
+
+test("missing owner recovery cannot restart an exhausted video plan read", async (t) => {
+  const f = await nearExpiryVideo(t);
+  f.control.intercept = req => req.path === capsPath ? refused(429, "rate_limited") : refused(404, "not_found");
+  const { data } = await f.run();
+  assert.deepEqual(f.restartCalls().map(r => r.path), ["/api/operations/op_1", ...Array(8).fill(capsPath)]);
+  assert.deepEqual([data.attempts, data.rate_limited, data.wait_ms, data.transfer_ms, data.failed.length], [1, 8, 49_000, 1, 1]);
+  assert.deepEqual(await f.state(), f.stateBefore);
+});
+
+test("a lost declaration reply cannot replay its key after 24 hours", async (t) => {
+  const f = await retryBatch(t);
+  f.control.intercept = req => {
+    if (req.path !== "/api/media/uploads") return undefined;
+    // No owner ID reached the caller before the network outage.
+    f.advance(86_399_000);
+    throw networkError("Connection closed.");
+  };
+  const { data } = await f.run();
+  assert.deepEqual(f.sleeps, [1000]);
+  assert.deepEqual(f.calls.map(req => req.path), ["/api/media/uploads"]);
+  assert.equal(data.failed[0]?.problem.code, "transport_error");
+  assert.equal(data.attempts, 1);
+  assert.equal(f.puts.length, 0);
 });
 
 test("unconfirmed storage bytes still retry the PUT and renew the session under the original key", async (t) => {
@@ -756,7 +1004,7 @@ function savedMedia() {
   };
 }
 
-for (const mode of ["held", "failed", "committing", "legacy commit", "legacy wrong file"] as const) {
+for (const mode of ["held", "failed", "failed denied", "committing", "legacy commit", "legacy wrong file"] as const) {
   test(`expired declaration never reserves twice while its upload is active (${mode})`, async (t) => {
     const f = await retryBatch(t);
     f.control.intercept = req => req.path.endsWith("/commit") ? refused(403, "insufficient_access") : undefined;
@@ -774,19 +1022,21 @@ for (const mode of ["held", "failed", "committing", "legacy commit", "legacy wro
       if (req.path === "/api/operations/op_1") {
         const owner = { id: "op_1", kind: "media.upload", created_at: created };
         const body = ++reads === 1
-          ? { ...owner, state: mode === "failed" ? "failed" : "queued", stage: mode === "held" ? "accepted" : "commit_requested" }
+          ? { ...owner, state: mode.startsWith("failed") ? "failed" : "queued", stage: mode === "held" ? "accepted" : "commit_requested" }
           : { ...owner, state: "succeeded", result: { media_id: media.id } };
         return { status: 200, headers: {}, body };
       }
       if (req.path === `/api/media/${media.id}`) return {
         status: 200, headers: {}, body: mode === "legacy wrong file" ? { ...media, operation_id: "op_other" } : media,
       };
+      if (req.path === "/api/media") return mode === "failed denied" ? refused(403, "insufficient_access") : listPage(req, [], 1);
     };
     const { data } = await f.run();
     assert.equal(f.calls.slice(start).filter(req => req.path === "/api/media/uploads").length, mode === "failed" ? 1 : 0);
+    assert.equal(f.calls.slice(start).filter(req => req.path === "/api/media").length, mode.startsWith("failed") ? 1 : 0);
     assert.equal(f.puts.length, mode === "failed" ? 2 : 1);
-    if (mode === "held" || mode === "legacy wrong file") {
-      assert.equal(data.failed[0]?.problem.code, mode === "held" ? "usage_error" : "idempotency_mismatch");
+    if (mode === "held" || mode === "legacy wrong file" || mode === "failed denied") {
+      assert.equal(data.failed[0]?.problem.code, mode === "held" ? "usage_error" : mode === "failed denied" ? "insufficient_access" : "idempotency_mismatch");
       assert.deepEqual(await f.state(), old);
     } else {
       assert.equal(data.accepted, 1);

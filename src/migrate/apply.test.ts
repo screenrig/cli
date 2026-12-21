@@ -4,6 +4,8 @@ import { readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { OAuthSession } from "../oauth-session.js";
+import { networkError } from "../problems.js";
 import { testTemp } from "../test-temp.js";
 import { listPage } from "../transport/fake.js";
 import type { TransportRequest, TransportResponse } from "../transport/types.js";
@@ -361,6 +363,114 @@ async function scanMenu(w: World, copies = 1): Promise<void> {
   await writeFile(file, JSON.stringify(scan));
 }
 
+function barrier() {
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  return { ready, release };
+}
+
+for (const [copies, fail] of [[1, false], [4, false], [4, true]] as const) {
+  test(`migration shares map writes for ${copies} simultaneous owners (${fail ? "write failed" : "saved"})`, async t => {
+    const w = await world();
+    t.after(async () => { await w.cleanup(); });
+    await scanMenu(w, copies);
+    const request = w.project.transport.request.bind(w.project.transport);
+    const declarations = barrier(), moves = barrier();
+    let declared = 0, moved = 0;
+    w.project.transport.request = async req => {
+      const response = await request(req);
+      if (req.path === "/api/media/uploads") {
+        if (++declared === copies) declarations.release();
+        await declarations.ready;
+      } else if (!fail && req.path === "/api/media/move") {
+        if (++moved === copies) moves.release();
+        await moves.ready;
+      }
+      return response;
+    };
+    const write = MigrationDir.prototype.writeMap;
+    let rejected = false;
+    const writes = t.mock.method(MigrationDir.prototype, "writeMap", async function (this: MigrationDir, map: MigrationMap) {
+      if (fail && map.pending_uploads && !rejected) {
+        rejected = true;
+        throw new Error("Could not write upload checkpoint.");
+      }
+      await write.call(this, map);
+    });
+    const ownersAtPut: number[] = [];
+    const result = await w.h.invoke([...APPLY, "--only", "media", "--concurrency", String(copies)], {
+      signedRawPut: async () => {
+        ownersAtPut.push(Object.keys((await readMap(w)).pending_uploads).length);
+        return { status: 200 };
+      },
+    });
+    if (fail) {
+      assert.equal(rejected, true);
+      assert.notEqual(result.code, 0);
+      assert.equal(result.json.data.failed.length, copies);
+      assert.deepEqual(ownersAtPut, []);
+      assert.equal(w.project.writes().some(route => route.endsWith("/commit") || route.endsWith("/move")), false);
+      return;
+    }
+    assert.equal(result.code, 0, result.stdout);
+    assert.deepEqual(ownersAtPut, Array(copies).fill(copies));
+    // Seed, tags, folder, one shared owner save, one shared move save, finish.
+    assert.equal(writes.mock.callCount(), 6);
+    const final = await readMap(w);
+    assert.equal(final.pending_uploads, undefined);
+    assert.equal(Object.keys(final.items).filter(key => key.startsWith("media:")).length, copies);
+    assert.equal(w.project.media.size, copies);
+    assert.equal(moved, copies);
+  });
+}
+
+test("migration joins only queued saves and propagates a failed snapshot to all its writers", async t => {
+  const w = await world();
+  t.after(async () => { await w.cleanup(); });
+  await scanMenu(w);
+  assert.equal((await applyFiles(w, ["--only", "media"])).code, 0);
+  const dir = new MigrationDir(w.dir);
+  const map = (await dir.readMap())!;
+  const save = dir.mapWriter(map);
+  const write = dir.writeMap.bind(dir);
+  const started = [barrier(), barrier(), barrier()];
+  const finish = [barrier(), barrier(), barrier()];
+  const error = new Error("Map storage unavailable.");
+  const snapshots: string[][] = [];
+  t.mock.method(dir, "writeMap", async (current: MigrationMap) => {
+    const snapshot = structuredClone(current);
+    const i = snapshots.length;
+    snapshots.push(Object.keys(snapshot.tags));
+    started[i]!.release();
+    await finish[i]!.ready;
+    if (i === 1) throw error;
+    await write(snapshot);
+  });
+  map.tags = { a: "A" };
+  const first = save();
+  await started[0]!.ready;
+  map.tags.b = "B";
+  const second = save();
+  map.tags.c = "C";
+  const third = save();
+  const failed = Promise.allSettled([second, third]);
+  assert.deepEqual(snapshots, [["a"]]);
+  finish[0]!.release();
+  await first;
+  await started[1]!.ready;
+  assert.deepEqual((await dir.readMap())!.tags, { a: "A" });
+  map.tags.d = "D";
+  const last = save();
+  finish[1]!.release();
+  assert.deepEqual(await failed, Array(2).fill({ status: "rejected", reason: error }));
+  await started[2]!.ready;
+  assert.deepEqual((await dir.readMap())!.tags, { a: "A" });
+  finish[2]!.release();
+  await last;
+  assert.deepEqual(snapshots, [["a"], ["a", "b", "c"], ["a", "b", "c", "d"]]);
+  assert.deepEqual((await dir.readMap())!.tags, map.tags);
+});
+
 test("migration owner must be durable before the PUT", async (t) => {
   const w = await world();
   t.after(async () => { await w.cleanup(); });
@@ -391,6 +501,13 @@ test("migration owner lock stays held until peers finish after a checkpoint and 
   const started = new Promise<void>(resolve => { startPut = resolve; });
   const failed = new Promise<void>(resolve => { finishPut = resolve; });
   const settled = new Promise<void>(resolve => { saved = resolve; });
+  // Keep the second declaration out of the first shared write.
+  let declarations = 0;
+  const request = w.project.transport.request.bind(w.project.transport);
+  w.project.transport.request = async req => {
+    if (req.path === "/api/media/uploads" && ++declarations === 2) await started;
+    return request(req);
+  };
   const events: string[] = [];
   const { lock, writeMap } = MigrationDir.prototype;
   t.mock.method(MigrationDir.prototype, "lock", async function (this: MigrationDir) {
@@ -427,6 +544,208 @@ test("migration owner lock stays held until peers finish after a checkpoint and 
 });
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+for (const mode of ["refused", "throttled", "denied replay", "legacy", "new upload", "expired owner"] as const) {
+  test(`migration confirmed transfer survives a refused commit (${mode})`, async t => {
+    const w = await world();
+    t.after(async () => { await w.cleanup(); });
+    await scanMenu(w);
+    const args = [...APPLY, "--only", "media"];
+    const pending = async () => Object.values((await new MigrationDir(w.dir).readMap())!.pending_uploads!)[0]!;
+    const refused = { status: 500, headers: {}, body: {
+      status: 500, code: "internal_error", detail: "Commit refused.", retryable: false,
+    } };
+    const throttled = mode === "throttled";
+    w.project.intercept = req => {
+      if (req.path.endsWith("/commit")) return throttled
+        ? { status: 429, headers: { "retry-after": "9" }, body: { status: 429, code: "rate_limited", detail: "Try later." } }
+        : refused;
+    };
+    let puts = 0;
+    const signedRawPut = async () => { puts++; return { status: 200 }; };
+    const waits: number[] = [];
+    const proofs: Array<string | undefined> = [];
+    const first = await w.h.invoke(args, { signedRawPut, sleep: async ms => {
+      waits.push(ms);
+      proofs.push((await pending()).transferred);
+    } });
+    assert.equal(first.code, throttled ? 7 : 9, first.stdout);
+    assert.equal(first.json.data.stopped.code, throttled ? "rate_limited" : "internal_error");
+    assert.equal(first.json.data.stopped.detail, throttled ? "Try later. Retry-After is 9 seconds." : "Commit refused.");
+    assert.equal(w.project.writes().filter(route => route.endsWith("/commit")).length, throttled ? 8 : 1);
+    assert.deepEqual(waits, throttled ? Array(7).fill(9000) : []);
+    assert.equal(puts, 1);
+    assert.equal(w.project.media.size, 0);
+    const saved = await pending();
+    assert.match(saved.transferred ?? "", /^[a-f0-9]{64}$/);
+    assert.deepEqual(proofs, waits.map(() => saved.transferred));
+    assert.doesNotMatch(JSON.stringify(saved), /storage\.example|content-type|upload_url|upl_/);
+    if (mode === "legacy") {
+      const map: MigrationMap = await readMap(w);
+      delete Object.values(map.pending_uploads!)[0]!.transferred;
+      await writeFile(path.join(w.dir, "map.json"), JSON.stringify(map));
+    }
+    if (mode === "expired owner") w.project.advance(DAY_MS);
+    w.project.intercept = (req): TransportResponse | undefined => {
+      if (mode === "expired owner" && req.path === `/api/operations/${saved.operation_id}`) return {
+        status: 200, headers: {}, body: { id: saved.operation_id, state: "failed", kind: "media.upload" },
+      };
+      if (mode === "denied replay" && req.path === "/api/media/uploads") return {
+        status: 403, headers: {}, body: { status: 403, code: "insufficient_access", detail: "Access denied." },
+      };
+      if (mode === "new upload" && req.path === "/api/media/uploads") return {
+        status: 201, headers: { "cache-control": "private, no-store" }, body: {
+          id: "upl_new", operation: { id: saved.operation_id, kind: "media.upload", state: "queued" },
+          upload_url: "https://storage.example.invalid/changed", method: "PUT", headers: {}, expires_at: "2099-01-01T00:00:00.000Z",
+        },
+      };
+      if (req.path === "/api/media/uploads/upl_new/commit") return refused;
+    };
+    const start = w.project.transport.calls.length;
+    const replay = await w.h.invoke(args, { signedRawPut });
+    const calls = w.project.transport.calls.slice(start);
+    const declarations = w.project.transport.calls.filter(req => req.path === "/api/media/uploads");
+    const commits = w.project.transport.calls.filter(req => req.path.endsWith("/commit"));
+    const renewed = mode === "expired owner" || mode === "new upload";
+    assert.equal(puts, renewed || mode === "legacy" ? 2 : 1);
+    assert.equal(declarations.length, 2);
+    assert.equal(declarations[0]!.headers?.["idempotency-key"] === declarations[1]!.headers?.["idempotency-key"], mode !== "expired owner");
+    const ownerRead = calls.findIndex(req => req.path === `/api/operations/${saved.operation_id}`);
+    assert.ok(ownerRead >= 0 && ownerRead < calls.indexOf(declarations[1]!));
+    if (mode === "denied replay" || mode === "new upload") {
+      assert.equal(replay.code, mode === "denied replay" ? 3 : 9);
+      assert.equal(w.project.media.size, 0);
+      if (mode === "denied replay") {
+        assert.deepEqual(await pending(), saved);
+        assert.equal(commits.length, 1);
+      } else {
+        assert.equal(commits.at(-1)!.path, "/api/media/uploads/upl_new/commit");
+        assert.notEqual((await pending()).transferred, saved.transferred);
+      }
+      return;
+    }
+    assert.equal(replay.code, 0, replay.stdout);
+    assert.equal(w.project.media.size, 1);
+    assert.equal(writesTo(w.project, "POST /api/media/move"), 1);
+    assert.equal(commits[0]!.headers?.["idempotency-key"] === commits.at(-1)!.headers?.["idempotency-key"], !renewed);
+    const after = await readMap(w);
+    assert.equal(after.pending_uploads, undefined);
+    const row = w.project.media.get(after.items["media:images/menu.png"].id)!;
+    assert.equal(row.operation_id === saved.operation_id, !renewed);
+    assert.equal(row.folder_id, after.items["folder:root"].id);
+  });
+}
+
+for (const mode of ["confirmed", "refused", "replacement", "different owner"] as const) {
+  test(`migration verifies an already committing declaration before binding it (${mode})`, async t => {
+    const w = await world();
+    t.after(async () => { await w.cleanup(); });
+    await scanMenu(w);
+    const args = [...APPLY, "--only", "media"];
+    if (mode === "different owner") {
+      const first = await w.h.invoke(args, { signedRawPut: async () => ({ status: 413 }) });
+      assert.notEqual(first.code, 0);
+    }
+    const before = await new MigrationDir(w.dir).readMap();
+    const request = w.project.transport.request.bind(w.project.transport);
+    let puts = 0, commits = 0;
+    let atCommit: MigrationMap | undefined, atMove: MigrationMap | undefined;
+    w.project.transport.request = async req => {
+      if (req.path.endsWith("/commit")) {
+        commits++;
+        atCommit = await readMap(w);
+        if (mode === "refused") return { status: 409, headers: {}, body: {
+          status: 409, code: "resource_conflict", detail: "This upload's commit was already requested.",
+        } };
+      }
+      if (req.path === "/api/media/move") atMove = await readMap(w);
+      const response = await request(req);
+      if (req.path === "/api/media/uploads") {
+        const body = response.body as { operation: { id: string } };
+        const id = mode === "different owner" ? "op_another" : body.operation.id;
+        return { ...response, body: { ...body, operation: { id, kind: "media.upload", stage: "commit_requested", state: "running" } } };
+      }
+      if (mode === "replacement" && req.path.startsWith("/api/operations/")) {
+        const body = response.body as { result: object };
+        return { ...response, body: { ...body, result: { ...body.result, version: 2 } } };
+      }
+      return response;
+    };
+    const replay = await w.h.invoke(args, { signedRawPut: async () => { puts++; return { status: 200 }; } });
+    assert.equal(puts, 0);
+    assert.equal(commits, mode === "different owner" ? 0 : 1);
+    assert.equal(atCommit?.pending_uploads, undefined);
+    assert.equal(replay.code === 0, mode === "confirmed", replay.stdout);
+    const after = await readMap(w);
+    assert.deepEqual(after.pending_uploads, before?.pending_uploads);
+    if (mode === "confirmed") {
+      const row = w.project.media.get(after.items["media:images/menu.png"].id)!;
+      assert.equal(Object.values(atMove!.pending_uploads!)[0]!.operation_id, row.operation_id);
+    } else {
+      assert.equal(atMove, undefined);
+      assert.equal(after.items["media:images/menu.png"], undefined);
+      assert.equal(replay.json.data.failed[0].code, mode === "refused" ? "resource_conflict" : "idempotency_mismatch");
+    }
+  });
+}
+
+for (const elapsed of [DAY_MS - 1, DAY_MS]) {
+  test(`migration retries a lost declaration reply only within its key lifetime (${elapsed}ms)`, async t => {
+    const w = await world();
+    t.after(async () => { await w.cleanup(); });
+    await scanMenu(w);
+    const request = w.project.transport.request.bind(w.project.transport);
+    let declares = 0, puts = 0, waits = 0;
+    w.project.transport.request = async req => {
+      const response = await request(req);
+      if (req.path === "/api/media/uploads" && ++declares === 1) throw networkError("Connection closed.");
+      return response;
+    };
+    const result = await w.h.invoke([...APPLY, "--only", "media"], {
+      signedRawPut: async () => { puts++; return { status: 200 }; },
+      sleep: async () => { waits++; w.project.advance(elapsed); },
+    });
+    const valid = elapsed < DAY_MS;
+    assert.equal(waits, 1);
+    assert.equal(declares, valid ? 2 : 1);
+    assert.equal(puts, valid ? 1 : 0);
+    assert.equal(result.code === 0, valid, result.stdout);
+    if (!valid) assert.equal(result.json.data.stopped.code, "transport_error");
+  });
+}
+
+for (const remaining of [1, 0, -1]) {
+  test(`migration checks declaration expiry after credential renewal (${remaining}ms left)`, async t => {
+    const w = await world();
+    t.after(async () => { await w.cleanup(); });
+    await scanMenu(w);
+    const args = [...APPLY, "--only", "media"];
+    const first = await w.h.invoke(args, { signedRawPut: async () => ({ status: 403 }) });
+    assert.notEqual(first.code, 0);
+    const before = await readMap(w);
+    assert.equal(Object.keys(before.pending_uploads).length, 1);
+    w.project.advance(DAY_MS - 1000);
+    const renew = t.mock.method(OAuthSession.prototype, "renewRejected", async () => {
+      w.project.advance(1000 - remaining);
+      return "renewed";
+    });
+    let sends = 0, puts = 0;
+    w.project.intercept = req => {
+      if (req.path === "/api/media/uploads" && ++sends === 1) {
+        return { status: 401, headers: {}, body: { status: 401, code: "unauthenticated", detail: "Renew session." } };
+      }
+    };
+    const replay = await w.h.invoke(args, { signedRawPut: async () => { puts++; return { status: 200 }; } });
+    assert.equal(renew.mock.callCount(), 1);
+    const valid = remaining > 0;
+    assert.equal(sends, valid ? 2 : 1);
+    assert.equal(replay.code === 0, valid, replay.stdout);
+    assert.equal(puts, valid ? 1 : 0);
+    assert.equal(w.project.media.size, puts);
+    assert.deepEqual((await readMap(w)).pending_uploads, valid ? undefined : before.pending_uploads);
+    if (!valid) assert.match(replay.stdout, /cannot be replayed safely/);
+  });
+}
 
 test("migration owner is rechecked if storage backoff crosses declaration expiry", async t => {
   const w = await world();

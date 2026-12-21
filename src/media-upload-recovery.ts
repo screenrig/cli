@@ -54,16 +54,22 @@ export async function readUploadOperation(client: ApiClient, id: string, project
 
 /** Key expiry and abandonment are independent. While the old reservation
  * is still live, replaying an expired key could reserve storage twice. */
+export const UPLOAD_REPLAY_WINDOW_MS = 24 * 60 * 60 * 1000;
+
 export function uploadReplayDeadline(operation: Operation): number {
   const created = Date.parse(operation.created_at);
-  return Number.isFinite(created) ? created + 24 * 60 * 60 * 1000 : 0;
+  return Number.isFinite(created) ? created + UPLOAD_REPLAY_WINDOW_MS : 0;
+}
+
+export function unsafeUploadReplay(): CliError {
+  return usageError("The previous upload is still active and cannot be replayed safely. Run the same command again after it finishes or expires.");
 }
 
 export function assertReplayableUpload(operation: Operation, now: Date): void {
   if (operation.kind !== "media.upload" || operation.state !== "queued" ||
       (operation.stage !== undefined && operation.stage !== "accepted") ||
       !(now.getTime() < uploadReplayDeadline(operation))) {
-    throw usageError("The previous upload is still active and cannot be replayed safely. Run the same command again after it finishes or expires.");
+    throw unsafeUploadReplay();
   }
 }
 

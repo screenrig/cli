@@ -257,10 +257,15 @@ export class ApiClient {
     return headers;
   }
 
-  async call(req: Omit<TransportRequest, "headers"> & { headers?: Record<string, string>; idempotent?: boolean; idempotencyKey?: string; recoverySupersede?: string; recoveryQuery?: Record<string, string>; retainRecoveryOnRefusal?: boolean; omitResponseBody?: boolean }): Promise<TransportResponse> {
+  async call(req: Omit<TransportRequest, "headers"> & {
+    headers?: Record<string, string>; idempotent?: boolean; idempotencyKey?: string; recoverySupersede?: string;
+    recoveryQuery?: Record<string, string>; retainRecoveryOnRefusal?: boolean; omitResponseBody?: boolean;
+    /** Recheck a time-sensitive write immediately before each send, including after credential renewal. */
+    beforeSend?: () => void;
+  }): Promise<TransportResponse> {
     // Legacy single-project credentials retain their flat defaults during compatibility.
     req = projectRequest(req, accessClaims(this.token)?.projects ? this.projectId : undefined);
-    const { idempotent, idempotencyKey, recoverySupersede, recoveryQuery, retainRecoveryOnRefusal, omitResponseBody, ...transportRequest } = req;
+    const { idempotent, idempotencyKey, recoverySupersede, recoveryQuery, retainRecoveryOnRefusal, omitResponseBody, beforeSend, ...transportRequest } = req;
     if (idempotencyKey !== undefined && !isValidIdempotencyKey(idempotencyKey)) {
       throw usageError("Invalid per-request idempotency key.");
     }
@@ -294,6 +299,7 @@ export class ApiClient {
     const send = async (sent: Record<string, string>) => {
       sentHeaders = sent;
       try {
+        beforeSend?.();
         return await this.transport.request({
           ...transportRequest,
           timeout_ms: req.timeout_ms ?? this.timeoutMs,

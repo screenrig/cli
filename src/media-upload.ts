@@ -470,7 +470,9 @@ export interface MediaFileUploadInput {
   deferRateLimit?: boolean;
   /** The context of the new media, sent on its declaration. A replacement keeps the media it replaces and sends none. */
   context?: string;
-  /** Checkpoint the declaration before PUT. A replay can confirm a previous transfer. */
+  /** Check that a saved key can still be replayed before each declaration request. */
+  beforeDeclare?: () => void;
+  /** Validate the owner before PUT or commit. A replay can confirm a previous transfer. */
   onDeclared?: (session: ValidatedMediaUploadSession, operation: Operation) => Promise<"uploaded" | void>;
   /**
    * Replace this media's file with the upload instead of committing it as new
@@ -555,7 +557,7 @@ export interface PreparedMediaFile {
  * Transcode (unless `--no-transcode`) and snapshot the bytes that will be
  * declared. The caller must `cleanupPreparedMediaFile` after submit/failure.
  */
-export async function prepareMediaFileForUpload(input: MediaFileUploadInput): Promise<PreparedMediaFile> {
+export async function prepareMediaFileForUpload(input: MediaFileUploadInput, videoLimit = projectVideoBytes): Promise<PreparedMediaFile> {
   // The declared type is a claim; the bytes are the fact. Refuse a contradiction
   // before ffmpeg or the server sees the file.
   await assertDeclaredTypeMatchesBytes(input.sourcePath, input.explicitContentType);
@@ -566,7 +568,7 @@ export async function prepareMediaFileForUpload(input: MediaFileUploadInput): Pr
   // Only a video is held to the plan's size limit, so only a video asks for it.
   const sourceType = input.explicitContentType ?? EXTENSIONS[path.extname(sourceFilename).toLowerCase()];
   const isVideo = input.noTranscode ? sourceType?.startsWith("video/") === true : classifySource(input.sourcePath, input.explicitContentType) === "video";
-  const videoBytes = isVideo ? await projectVideoBytes(input.client) : undefined;
+  const videoBytes = isVideo ? await videoLimit(input.client) : undefined;
   let transcode: TranscodeResult | undefined;
   if (!input.noTranscode) {
     transcode = await transcodeForUpload({
@@ -667,6 +669,7 @@ async function transferPreparedMedia(input: MediaFileUploadInput, prepared: Prep
     path: "/api/media/uploads",
     idempotent: true,
     idempotencyKey: declareKey,
+    ...(input.beforeDeclare ? { beforeSend: input.beforeDeclare } : {}),
     body: input.replace ? prepared.declaration : { ...prepared.declaration, ...contextBody(input.context) },
   });
   if (declarationResponse.headers["cache-control"] !== "private, no-store") {
@@ -679,7 +682,7 @@ async function transferPreparedMedia(input: MediaFileUploadInput, prepared: Prep
   // A replacement uses this same stage. Skip storage, but confirm our own
   // action by replaying the commit key before accepting the operation.
   const committing = input.resumable && mediaCommitRequested(body.operation);
-  const previous = committing ? undefined : await input.onDeclared?.(session, body.operation);
+  const previous = await input.onDeclared?.(session, body.operation);
   lap();
   if (!committing && previous !== "uploaded") {
     try {

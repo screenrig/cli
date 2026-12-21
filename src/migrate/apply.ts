@@ -4,7 +4,10 @@ import type { ApiClient } from "../client.js";
 import { ExitCode } from "../exit-codes.js";
 import { cleanupPreparedMediaFile, createMediaSubmission, mediaCommitRequested, prepareMediaFileForUpload, waitForMediaOperation, type MediaFileUploadInput } from "../media-upload.js";
 import { computeBackoffMs, uploadRetryPolicy, UPLOAD_BATCH_MAX_ATTEMPTS } from "../media-upload-batch.js";
-import { acceptedFromOperation, assertReplayableUpload, checkpointMismatch, isTerminalOperationConflict, readUploadOperation, UploadRecovery, type RecoverUpload } from "../media-upload-recovery.js";
+import {
+  acceptedFromOperation, assertReplayableUpload, checkpointMismatch, isTerminalOperationConflict, readUploadOperation,
+  unsafeUploadReplay, UPLOAD_REPLAY_WINDOW_MS, uploadReplayDeadline, UploadRecovery, type RecoverUpload,
+} from "../media-upload-recovery.js";
 import type { ProgressReporter } from "../media/progress.js";
 import type { TranscodeOptions } from "../media/transcode.js";
 import { CliError, makeProblem, unexpectedResponseError, usageError } from "../problems.js";
@@ -15,7 +18,7 @@ import { scrubSecrets } from "./credentials.js";
 import type { LocalFiles } from "./local-files.js";
 import { allocateTags, cleanName, tagAudience, truncate, uploadName, type BuildContext, type Built, type MediaRef, buildLayout, buildPlaylist } from "./map.js";
 import { classify, placeholderFor, screenContent, type ContentKey } from "./report.js";
-import { emptyMap, fingerprintOf, migrationKey, Serial, type MigrationDir, type MigrationMap, type ScanFile, type ScannedMedia } from "./state.js";
+import { emptyMap, fingerprintOf, migrationKey, type MigrationDir, type MigrationMap, type ScanFile, type ScannedMedia } from "./state.js";
 import type { SourceItem, SourceLayout, SourcePlaylist, SourceScreen, VendorSession } from "./types.js";
 
 export const FLEET_LINK_CAP = 50;
@@ -342,8 +345,7 @@ export async function runApply(deps: ApplyDeps, options: ApplyOptions): Promise<
     const fresh = map === undefined;
     map ??= emptyMap({ api_url: deps.apiUrl, project_id: deps.projectId, vendor, account: scan.account });
     const state = map;
-    const saves = new Serial();
-    const save = (): Promise<void> => (dry ? Promise.resolve() : saves.run(() => dir.writeMap(state)));
+    const save = dry ? () => Promise.resolve() : dir.mapWriter(state);
     if (fresh) await save();
 
     const mapped = new Set(catalog.media.flatMap(({ id }) => state.items[`media:${id}`]?.id ?? []));
@@ -491,25 +493,32 @@ export async function runApply(deps: ApplyDeps, options: ApplyOptions): Promise<
         let alreadyMoved = false;
         let durationMs: number | undefined;
         try {
-          const saved = state.pending_uploads?.[pendingKey];
-          let attempt = saved?.attempt ?? 0;
-          let owner = saved?.operation_id;
+          let owner = state.pending_uploads?.[pendingKey];
+          let attempt = owner?.attempt ?? 0;
           const uploadKey = () => migrationKey(state.seed, key, "upload", `${declaration.sha256}\0${attempt}\0${previous}`);
           const binding = (id: string) => fingerprintOf([
             state.api_url, state.project_id, state.vendor, state.account, uploadKey(), id, declaration, folderId,
           ]);
-          if (saved !== undefined && (!saved || !Number.isSafeInteger(saved.attempt) || attempt < 0 ||
-              typeof owner !== "string" || !owner || saved.request_hash !== binding(owner))) throw checkpointMismatch();
+          if (owner !== undefined && (!owner || !Number.isSafeInteger(owner.attempt) || attempt < 0 ||
+              typeof owner.operation_id !== "string" || !owner.operation_id || owner.request_hash !== binding(owner.operation_id) ||
+              (owner.transferred !== undefined && (typeof owner.transferred !== "string" || !/^[a-f0-9]{64}$/.test(owner.transferred))))) {
+            throw checkpointMismatch();
+          }
+          const transferProof = (requestHash: string, uploadId: string) => fingerprintOf([requestHash, uploadId]);
           const rememberOwner = async (id: string) => {
-            if (owner === id) return;
+            if (owner?.operation_id === id) return owner;
             if (owner) throw checkpointMismatch();
             // A lost commit or move response must leave the original owner
             // available to the next process. Never persist a signed session.
-            (state.pending_uploads ??= {})[pendingKey] = { operation_id: id, attempt, request_hash: binding(id) };
+            const record = { operation_id: id, attempt, request_hash: binding(id) };
+            (state.pending_uploads ??= {})[pendingKey] = record;
             await save();
-            owner = id;
+            owner = record;
+            return owner;
           };
-          let resume = owner;
+          let resume = owner?.operation_id;
+          let replayBefore: number | undefined;
+          const replayExpired = () => replayBefore !== undefined && !(runtime.now().getTime() < replayBefore);
           const shouldRetry = uploadRetryPolicy();
           let submission: ReturnType<typeof createMediaSubmission> | undefined;
           let pending: { conflict?: CliError; lookup: RecoverUpload; fromOperation?: boolean } | undefined;
@@ -532,28 +541,53 @@ export async function runApply(deps: ApplyDeps, options: ApplyOptions): Promise<
                   pending = { lookup: () => recovery.verify(accepted.mediaId, expected), fromOperation: true };
                 } else {
                   assertReplayableUpload(operation, runtime.now());
+                  replayBefore = uploadReplayDeadline(operation);
                 }
                 resume = undefined;
               }
               if (!pending) {
+                // A lost first response leaves no operation ID to look up.
+                replayBefore ??= runtime.now().getTime() + UPLOAD_REPLAY_WINDOW_MS;
                 submission ??= createMediaSubmission({
                   ...input, idempotencyKey: uploadKey(),
-                  onDeclared: session => rememberOwner(session.operationId),
+                  // Credential renewal can cross the deadline between sends.
+                  beforeDeclare: () => { if (replayExpired()) throw unsafeUploadReplay(); },
+                  onDeclared: async (session, operation) => {
+                    if (mediaCommitRequested(operation)) {
+                      // Replacements share this stage. Check a known owner
+                      // now, but bind a first replay only after confirmation.
+                      if (owner && owner.operation_id !== session.operationId) throw checkpointMismatch();
+                      return;
+                    }
+                    const record = await rememberOwner(session.operationId);
+                    if (record.transferred && record.transferred === transferProof(record.request_hash, session.id)) return "uploaded";
+                  },
                 }, prepared);
                 try {
                   const { operation } = await submission.submit();
                   if (operation.id !== submission.operationId) throw checkpointMismatch();
                   const accepted = acceptedFromOperation(operation);
                   if (!accepted) throw usageError("The upload finished without a media id.");
-                  // A replay already processing its commit bypasses the PUT hook.
+                  // A first replay already committing has no saved owner yet.
                   await rememberOwner(operation.id);
                   mediaId = accepted.mediaId;
                   break;
                 } catch (error) {
-                  if (!isTerminalOperationConflict(error)) throw error;
-                  if (owner && submission.operationId && owner !== submission.operationId) throw checkpointMismatch();
+                  if (!isTerminalOperationConflict(error)) {
+                    // A refused commit can leave the owner queued. Save the
+                    // confirmed transfer before returning or sleeping.
+                    if (owner && submission.uploadedId && !submission.commitAccepted) {
+                      const proof = transferProof(owner.request_hash, submission.uploadedId);
+                      if (owner.transferred !== proof) {
+                        owner.transferred = proof;
+                        await save();
+                      }
+                    }
+                    throw error;
+                  }
+                  if (owner && submission.operationId && owner.operation_id !== submission.operationId) throw checkpointMismatch();
                   pending = { conflict: error, lookup: recovery.start(error, {
-                    declaration, operationId: owner ?? submission.operationId, destination: folderId,
+                    declaration, operationId: owner?.operation_id ?? submission.operationId, destination: folderId,
                   }) };
                 }
               }
@@ -576,6 +610,7 @@ export async function runApply(deps: ApplyDeps, options: ApplyOptions): Promise<
               }
               attempt += 1;
               owner = undefined;
+              replayBefore = undefined;
               submission = undefined;
               pending = undefined;
             } catch (error) {
@@ -584,7 +619,7 @@ export async function runApply(deps: ApplyDeps, options: ApplyOptions): Promise<
                 // The operation can outlive its media. A stale declaration
                 // may reserve a new upload, so confirm deletion first.
                 pending = { lookup: recovery.resumeMissing({
-                  declaration, operationId: owner, destination: folderId,
+                  declaration, operationId: owner.operation_id, destination: folderId,
                 }, { requireAbsence: true }) };
                 continue;
               }
@@ -592,7 +627,10 @@ export async function runApply(deps: ApplyDeps, options: ApplyOptions): Promise<
               await runtime.sleep(computeBackoffMs({ attemptIndex: loop, ...(error.problem.retry_after_seconds !== undefined ? { retryAfterSeconds: error.problem.retry_after_seconds } : {}) }));
               // A rate-limit wait can cross the key's expiry. Recheck the
               // owner only when retrying a declaration, never a commit or read.
-              if (!pending && submission && !submission.operationId) resume = owner;
+              if (!pending && submission && !submission.operationId) {
+                resume = owner?.operation_id;
+                if (!resume && replayExpired()) throw error;
+              }
             }
           }
           if (claimed.has(mediaId) && state.items[key]?.id !== mediaId) throw checkpointMismatch();

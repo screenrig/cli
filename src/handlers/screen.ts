@@ -1686,41 +1686,45 @@ export async function screenScreenshotFleet(args: ParsedArgs, runtime: CliRuntim
 
   let ids: string[];
   const offline = new Map<string, string | undefined>();
-  if (selector.by === "tag") {
-    const listed = await client.listAll("/api/screens", { tag: selector.tag }, { uncapped: true });
-    const items = (listed.body as { items?: Screen[] } | undefined)?.items;
-    if (!Array.isArray(items)) throw usageError("Screen list response does not match the generated ScreenList contract.");
-    const active = items.filter((screen) => screen?.state === "active" && typeof screen.id === "string");
-    ids = active.map((screen) => screen.id);
-    // The list already says which screens are offline; do not wait out their captures.
-    for (const screen of active) if (screen.online === false) offline.set(screen.id, screen.last_online_at);
-    if (ids.some((id) => !isScreenId(id))) throw usageError("Screen list response does not match the generated ScreenList contract.");
-  } else if (selector.by === "folder") {
-    // The folder and every folder inside it; GET /api/screens?folder lists only the screens directly in one folder.
-    await client.call({ method: "GET", path: `/api/screen-folders/${selector.folder_id}` });
-    const folders = ((await client.call({ method: "GET", path: "/api/screen-folders" })).body as { items?: ScreenFolder[] } | undefined)?.items;
-    if (!Array.isArray(folders)) throw usageError("Screen folder list response does not match the generated ScreenFolderList contract.");
-    const active: Screen[] = [];
-    for (const folderId of folderSubtree(folders, selector.folder_id)) {
-      const listed = await client.listAll("/api/screens", { folder: folderId }, { uncapped: true });
-      const items = (listed.body as { items?: Screen[] } | undefined)?.items;
-      if (!Array.isArray(items)) throw usageError("Screen list response does not match the generated ScreenList contract.");
-      active.push(...items.filter((screen) => screen?.state === "active" && typeof screen.id === "string"));
-    }
-    ids = active.map((screen) => screen.id);
-    for (const screen of active) if (screen.online === false) offline.set(screen.id, screen.last_online_at);
-    if (ids.some((id) => !isScreenId(id))) throw usageError("Screen list response does not match the generated ScreenList contract.");
-  } else if (selector.by === "audience") {
-    // The screen list answers the rule as a fleet action selects it: the active screens it matches now.
-    const listed = await client.listAll("/api/screens", { audience: JSON.stringify(selector.audience) }, { uncapped: true });
-    const items = (listed.body as { items?: Screen[] } | undefined)?.items;
-    if (!Array.isArray(items)) throw usageError("Screen list response does not match the generated ScreenList contract.");
-    const active = items.filter((screen) => screen?.state === "active" && typeof screen.id === "string");
-    ids = active.map((screen) => screen.id);
-    for (const screen of active) if (screen.online === false) offline.set(screen.id, screen.last_online_at);
-    if (ids.some((id) => !isScreenId(id))) throw usageError("Screen list response does not match the generated ScreenList contract.");
-  } else {
+  if (selector.by === "ids") {
     ids = selector.screen_ids;
+  } else {
+    let query: Record<string, string>;
+    let byFolder: Map<string, Screen[]> | undefined;
+    if (selector.by === "folder") {
+      // Keep the folder permission check and the visible tree. An ancestor
+      // can be readable even when only some of its descendants are in scope.
+      const root = selector.folder_id;
+      await client.call({ method: "GET", path: `/api/screen-folders/${root}` });
+      const folders = ((await client.call({ method: "GET", path: "/api/screen-folders" })).body as { items?: ScreenFolder[] } | undefined)?.items;
+      if (!Array.isArray(folders)) throw usageError("Screen folder list response does not match the generated ScreenFolderList contract.");
+      const subtree = folderSubtree(folders, root);
+      if (subtree.length === 1) {
+        query = { folder: root };
+      } else {
+        // A folder audience selects the whole subtree in one paged list.
+        query = { audience: JSON.stringify({ folder: root }) };
+        byFolder = new Map(subtree.map(id => [id, []]));
+      }
+    } else {
+      query = selector.by === "tag" ? { tag: selector.tag } : { audience: JSON.stringify(selector.audience) };
+    }
+    const listed = await client.listAll("/api/screens", query, { uncapped: true });
+    const items = (listed.body as { items?: Screen[] } | undefined)?.items;
+    if (!Array.isArray(items)) throw usageError("Screen list response does not match the generated ScreenList contract.");
+    let active = items.filter(screen => screen?.state === "active" && typeof screen.id === "string");
+    if (byFolder) {
+      // Preserve parent-first folder order and the list order within each.
+      // A separately visible screen can belong to a hidden folder.
+      for (const screen of active) {
+        if (typeof screen.folder_id !== "string" || !screen.folder_id) throw usageError("Screen list response is missing a screen folder ID.");
+        byFolder.get(screen.folder_id)?.push(screen);
+      }
+      active = [...byFolder.values()].flat();
+    }
+    ids = active.map(screen => screen.id);
+    if (ids.some(id => !isScreenId(id))) throw usageError("Screen list response does not match the generated ScreenList contract.");
+    for (const screen of active) if (screen.online === false) offline.set(screen.id, screen.last_online_at);
   }
   if (ids.length) {
     try {
