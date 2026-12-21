@@ -755,7 +755,7 @@ test("real video transcodes keep faststart, constant 30 fps and zero-based track
           assert.ok(body + 8 + count * entrySize <= offset + size, "complete edit list");
           for (let i = 0; i < count; i++) {
             const entry = body + 8 + i * entrySize;
-            const mediaTime = version === 1 ? bytes.readBigInt64BE(entry + 8) : BigInt(bytes.readInt32BE(entry + 4));
+            const mediaTime: bigint = version === 1 ? bytes.readBigInt64BE(entry + 8) : BigInt(bytes.readInt32BE(entry + 4));
             assert.ok(mediaTime >= 0n, "no empty edit may delay a track's first media");
           }
         }
