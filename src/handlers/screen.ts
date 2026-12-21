@@ -30,6 +30,7 @@ import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { type PairScreen, type PairingClaim, type HostContext, type ProvisionScreen, type Screen, type ScreenAction, type ScreenActionRequest, type ScreenActionSelector, type ScreenFolder, type ScreenCommandWrite, type ScreenIdentifyAccepted, type ScreenIdentifyWrite, type ScreenPatch, type ScreenProvisioning, type ScreenReloadAccepted, type ScreenReplaceWrite, type ScreenSuspendWrite, type ScreenScreenshotAccepted, type ScreenScreenshotFrame, type ScreenScreenshotStatus, type ScreenStorageForecastDryRun, type ScreenStorageForecastRequest, type ScreenToastAccepted, type ScreenToastLevel, type ScreenToastWrite, type ScreenPlaylistScheduleView, type ScreenPlaylistScheduleWrite, type ScreenTakeoverWrite, type ScreenDisplayScheduleView, type ScreenMaintenanceAccepted, type ScreenRebootAccepted, type ScreenPlayPageAccepted, type ScreenPlayPageWrite } from "../adapters/protocol.js";
 import { flagBool, flagNumber, flagString, type ParsedArgs } from "../command-input.js";
+import { RateLimitError } from "../rate-limits.js";
 import { ApiClient, requireToken } from "../client.js";
 import { HEALTH_DEFAULT_WINDOW_MS, HEALTH_HOURLY_MAX_DAYS, HEALTH_RAW_MAX_DAYS, PRESENCE_DEFAULT_WINDOW_MS, PRESENCE_MAX_DAYS, SERIES_PAGE_SIZE, seriesWindow } from "../series.js";
 import { loggerOf } from "../log/index.js";
@@ -1423,6 +1424,7 @@ export function transientScreenshotFailure(error: unknown): error is CliError {
  */
 export class ScreenshotRetry {
   private attempts = 0;
+  private waitedUntil = 0;
   deadline: number;
   constructor(private readonly runtime: CliRuntime, private readonly id: string, readonly options: ScreenshotOptions) {
     this.deadline = options.timeoutMs === 0 ? Number.POSITIVE_INFINITY : Date.now() + options.timeoutMs;
@@ -1431,21 +1433,24 @@ export class ScreenshotRetry {
   async wait(error: CliError): Promise<void> {
     const after = error.problem.retry_after_seconds;
     const delay = typeof after === "number" ? after * 1000 : Math.min(SCREENSHOT_BACKOFF_MS * 2 ** this.attempts, SCREENSHOT_BACKOFF_CAP_MS);
-    if (typeof after === "number" && error.problem.status === 429) {
-      // A rate limit holds for every capture of this invocation, not just this one.
-      this.options.pace.until = Math.max(this.options.pace.until, Date.now() + delay);
+    const until = Date.now() + delay;
+    if (typeof after === "number" && error.problem.status === 429
+      && !(error instanceof RateLimitError && error.scope === "screenshot-screen")) {
+      this.options.pace.until = Math.max(this.options.pace.until, until);
     }
     if (this.attempts >= SCREENSHOT_RETRY_MAX) throw this.exhausted(error);
-    if (Date.now() + delay > this.deadline) {
+    if (until >= this.deadline) {
       // The default wait honours one server-named wait, then allows a normal capture after it.
       if (this.options.explicitTimeout || typeof after !== "number" || delay > SCREENSHOT_RETRY_AFTER_CAP_MS) throw this.exhausted(error);
-      this.deadline = Date.now() + delay + SCREENSHOT_DEFAULT_WAIT_MS;
+      this.deadline = until + SCREENSHOT_DEFAULT_WAIT_MS;
     }
     this.attempts += 1;
     const reason = error.problem.code === "transport_error" || error.problem.code === "timeout"
       ? error.problem.code : `${error.problem.code} (HTTP ${error.problem.status})`;
     this.options.notify?.(`screen screenshot ${this.id}: ${reason}; retrying in ${Math.ceil(delay / 1000)} s${typeof after === "number" ? " as Retry-After asks" : ""} (retry ${this.attempts} of ${SCREENSHOT_RETRY_MAX}).`);
     await this.runtime.sleep(delay);
+    if (this.options.explicitTimeout && Date.now() >= this.deadline) throw this.exhausted(error);
+    this.waitedUntil = until;
   }
 
   /** Sleep before the next poll, never past the deadline. */
@@ -1453,14 +1458,29 @@ export class ScreenshotRetry {
     await this.runtime.sleep(Math.max(1, Math.min(this.options.pollMs, this.deadline - Date.now())));
   }
 
-  /** Hold a new capture request until a shared Retry-After has passed. */
-  async paced(): Promise<void> {
-    const wait = this.options.pace.until - Date.now();
-    if (wait <= 0) return;
-    this.options.notify?.(`screen screenshot ${this.id}: waiting ${Math.ceil(wait / 1000)} s for the screenshot rate limit.`);
-    if (Date.now() + wait > this.deadline && this.options.explicitTimeout) return;
-    if (Date.now() + wait > this.deadline) this.deadline = Date.now() + wait + SCREENSHOT_DEFAULT_WAIT_MS;
-    await this.runtime.sleep(wait);
+  /** Recheck after sleeping: another worker can extend the hold while we wait. */
+  async paced(lastFailure?: CliError): Promise<void> {
+    for (let waits = 0; ; waits++) {
+      const until = this.options.pace.until;
+      const now = Date.now();
+      if ((waits || lastFailure) && this.options.explicitTimeout && now >= this.deadline) {
+        if (lastFailure) throw this.exhausted(lastFailure);
+        throw new CliError(makeProblem("not_attempted", "Not attempted", 0,
+          "The capture wait expired while queued for the screenshot limit."), ExitCode.Timeout);
+      }
+      const wait = until - Math.max(now, this.waitedUntil);
+      if (wait <= 0) return;
+      if (waits >= SCREENSHOT_RETRY_MAX || (until >= this.deadline && (this.options.explicitTimeout || wait > SCREENSHOT_RETRY_AFTER_CAP_MS))) {
+        if (lastFailure) throw this.exhausted(lastFailure);
+        throw new CliError(makeProblem("not_attempted", "Not attempted", 0,
+          "A shared screenshot limit outlasts this capture's wait. Try this screen again after the limit resets.",
+          { retry_after_seconds: Math.ceil(wait / 1000) }), ExitCode.RateLimited);
+      }
+      if (until >= this.deadline) this.deadline = until + SCREENSHOT_DEFAULT_WAIT_MS;
+      this.options.notify?.(`screen screenshot ${this.id}: waiting ${Math.ceil(wait / 1000)} s for the screenshot rate limit.`);
+      await this.runtime.sleep(wait);
+      this.waitedUntil = until;
+    }
   }
 
   private exhausted(error: CliError): CliError {
@@ -1491,9 +1511,9 @@ export async function requestScreenshotCapture(client: ApiClient, id: string, ke
         continue;
       }
     }
+    await retry.paced(lastFailure);
     let acceptedResponse;
     try {
-      await retry.paced();
       acceptedResponse = await client.call({ method: "POST", path: `/api/screens/${id}/screenshot`, idempotent: true, idempotencyKey: key });
     } catch (error) {
       if (!transientScreenshotFailure(error)) throw error;
@@ -1681,7 +1701,7 @@ export async function screenScreenshotFleet(args: ParsedArgs, runtime: CliRuntim
     if (error instanceof CliError) throw error;
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw usageError("--output must be a directory with several screens or --tag.");
   }
-  // One pace for the whole fleet: a 429's Retry-After holds every worker.
+  // Organization and address limits hold every worker in this invocation.
   const options = screenshotOptions(args, runtime);
 
   let ids: string[];
@@ -1751,8 +1771,8 @@ export async function screenScreenshotFleet(args: ParsedArgs, runtime: CliRuntim
       } catch (error) {
         if (error instanceof CliError) {
           exitCodes.set(index, error.exitCode);
-          // A dropped connection or timeout has no HTTP status; do not report one.
-          const local = error.problem.code === "transport_error" || error.problem.code === "timeout";
+          // No HTTP status exists for a dropped connection, timeout or unsent request.
+          const local = ["transport_error", "timeout", "not_attempted"].includes(error.problem.code);
           results[index] = failure(id, {
             code: error.problem.code,
             ...(local ? {} : { status: error.problem.status }),
@@ -1813,6 +1833,7 @@ export const handleScreenPublish = commandHandler(async (args, runtime, resolved
   const shortApplication = shortApplicationPageWarning(document);
   const result = await publishScreen({ client, runtime, configPath: resolved.configPath, apiUrl: resolved.apiUrl, screenId: args.positionals[2]!, revision: flagString(args.flags, "expect-rev")!, document, requestedKey: flagString(args.flags, "idempotency-key"),
     note: flagString(args.flags, "note"),
+    timeoutMs: flagNumber(args.flags, "timeout"),
     wait: flagBool(args.flags, "no-wait") ? undefined : { timeoutMs: flagNumber(args.flags, "timeout") ?? 120_000, pollMs: flagNumber(args.flags, "poll-ms") ?? 2000 },
     progress });
   if (result.stage === "pending_review") {

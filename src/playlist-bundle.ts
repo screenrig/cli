@@ -7,6 +7,8 @@ import path from "node:path";
 import type { ApiClient } from "./client.js";
 import { ExitCode } from "./exit-codes.js";
 import { isValidIdempotencyKey } from "./ids.js";
+import { mediaReader } from "./media-id-groups.js";
+import { rateLimitWindow, readWithRetryAfter, type ReadTiming } from "./rate-limits.js";
 import { quotedRevision } from "./if-match.js";
 import {
   mediaExtension,
@@ -18,7 +20,7 @@ import { validatePlaylistWrite } from "./playlist-write-validation.js";
 import { callPlaylist } from "./playlist-api.js";
 import { isAdSlotPage } from "./playlist-authoring.js";
 import { selectorHasScreenTokens } from "./selector-tokens.js";
-import { CliError, makeProblem, usageError } from "./problems.js";
+import { CliError, makeProblem, timeoutError, usageError } from "./problems.js";
 import { fetchSignedRawPut, type CliRuntime } from "./runtime.js";
 import type { MediaUploadSession, Operation, ReviewSummary } from "./adapters/protocol.js";
 import { pendingReviewOf, reviewNoteHeaders } from "./reviews.js";
@@ -29,7 +31,7 @@ export const PLAYLIST_BUNDLE_PLAYLIST = "playlist.json";
 
 const JSON_FILE_LIMIT = 8 * 1024 * 1024;
 const MAX_MEDIA_BYTES = 1_073_741_824;
-const MEDIA_UPLOAD_ADMISSION_QUOTA = 20;
+const FALLBACK_ADMISSIONS_PER_MINUTE = 20;
 const MEDIA_UPLOAD_ADMISSION_WINDOW_MS = 60_000;
 const MEDIA_UPLOAD_RATE_LIMIT_RETRIES = 1;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
@@ -601,10 +603,10 @@ async function writePrivateJson(filename: string, value: unknown): Promise<void>
   await chmod(filename, 0o600);
 }
 
-async function streamMediaToFile(client: ApiClient, media: RemoteMedia, filename: string): Promise<void> {
-  const head = await client.call({ method: "HEAD", path: `/api/media/${media.id}/content` });
+async function streamMediaToFile(client: ApiClient, media: RemoteMedia, filename: string, timing: ReadTiming): Promise<void> {
+  const head = await readWithRetryAfter(timing, () => client.call({ method: "HEAD", path: `/api/media/${media.id}/content` }));
   validateMediaHeaders(head.headers, media);
-  const response = await client.download({ method: "GET", path: `/api/media/${media.id}/content` });
+  const response = await readWithRetryAfter(timing, () => client.download({ method: "GET", path: `/api/media/${media.id}/content` }));
   try {
     validateMediaHeaders(response.headers, media);
     if (!response.body) throw usageError(`Media ${media.id} export returned no body.`);
@@ -690,7 +692,7 @@ export async function snapshotBundleSelectors(client: ApiClient, input: unknown)
   return { ...source, pages };
 }
 
-export async function exportPlaylistBundle(options: {
+export async function exportPlaylistBundle(options: ReadTiming & {
   playlistId: string;
   outputDirectory: string;
   client: ApiClient;
@@ -700,17 +702,15 @@ export async function exportPlaylistBundle(options: {
   if (!isResourceID(options.playlistId, "playlist")) throw usageError("playlist export requires a playlist identifier.");
   const destination = path.resolve(options.outputDirectory);
   await destinationAbsent(destination);
-  const playlistResponse = await callPlaylist(options.client, { method: "GET", id: options.playlistId });
+  const playlistResponse = await readWithRetryAfter(options, () => callPlaylist(options.client, { method: "GET", id: options.playlistId }));
   const snapshot = await snapshotBundleSelectors(options.client, playlistResponse.body);
   const normalized = normalizePlaylistForBundle(snapshot, { skipApplications: options.skipApplications === true });
   if (normalized.id !== options.playlistId) throw usageError("Playlist export response id did not match the requested playlist.");
 
   // Resolve and validate every metadata row before creating local output or downloading bytes.
   const media: RemoteMedia[] = [];
-  for (const mediaId of normalized.mediaIds) {
-    const response = await options.client.call({ method: "GET", path: `/api/media/${mediaId}` });
-    media.push(parseRemoteMedia(response.body, mediaId));
-  }
+  const readMedia = mediaReader(options.client, normalized.mediaIds, options);
+  for (const mediaId of normalized.mediaIds) media.push(parseRemoteMedia(await readMedia(mediaId), mediaId));
 
   const parent = path.dirname(destination);
   await mkdir(parent, { recursive: true, mode: 0o700 });
@@ -724,7 +724,7 @@ export async function exportPlaylistBundle(options: {
     const writtenPaths = new Set<string>();
     for (const item of media) {
       if (writtenPaths.has(item.path)) continue;
-      await streamMediaToFile(options.client, item, path.join(temporary, item.path));
+      await streamMediaToFile(options.client, item, path.join(temporary, item.path), options);
       writtenPaths.add(item.path);
     }
     const manifest: PlaylistBundleManifest = {
@@ -842,29 +842,56 @@ function writeImportProgress(runtime: CliRuntime, message: string): void {
   runtime.stderr.write(`${message}\n`);
 }
 
-function mediaUploadAdmissionLimiter(runtime: CliRuntime): {
-  waitForSlot(): Promise<void>;
-  recordAdmission(): void;
-} {
+/** A declaration spends an upload slot and an organization request. The
+ * commit and final playlist write each need another organization request. */
+function mediaUploadAdmissionLimiter(runtime: CliRuntime, timeoutMs?: number) {
+  const admission = "media-upload-admission";
+  const scopes = [admission, "api-request-org-minute", "api-request-org"];
+  const budgets = new Map<string, { remaining: number; until: number }>();
   const admissions: number[] = [];
+  let disclosed = false;
   return {
-    async waitForSlot(): Promise<void> {
-      while (true) {
-        const now = runtime.now().getTime();
-        while (admissions.length > 0 && now - admissions[0]! >= MEDIA_UPLOAD_ADMISSION_WINDOW_MS) {
-          admissions.shift();
+    observe(headers: Record<string, string>, declared = false): void {
+      const now = runtime.now().getTime();
+      const windows = header(headers, "ratelimit")?.split(",").map(rateLimitWindow) ?? [];
+      let complete = true;
+      for (const scope of scopes) {
+        if (scope === admission && !declared) continue;
+        const matches = windows.filter(window => window?.scope === scope);
+        const window = matches.length === 1 ? matches[0] : undefined;
+        if (window && window.seconds <= (scope === "api-request-org" ? 3600 : 60)) {
+          budgets.set(scope, { remaining: window.remaining, until: now + 1000 * window.seconds });
+        } else {
+          // A missing counter cannot replenish a previously disclosed window.
+          complete = false;
+          const previous = budgets.get(scope);
+          if (previous) previous.remaining = Math.max(0, previous.remaining - 1);
         }
-        if (admissions.length < MEDIA_UPLOAD_ADMISSION_QUOTA) return;
-        const waitMs = admissions[0]! + MEDIA_UPLOAD_ADMISSION_WINDOW_MS - now;
-        writeImportProgress(
-          runtime,
-          `Playlist import is waiting ${Math.ceil(waitMs / 1000)} seconds for media upload admission.`,
-        );
-        await runtime.sleep(waitMs);
+      }
+      if (declared) {
+        disclosed = complete;
+        admissions.push(now);
+        if (admissions.length > FALLBACK_ADMISSIONS_PER_MINUTE) admissions.shift();
       }
     },
-    recordAdmission(): void {
-      admissions.push(runtime.now().getTime());
+    async waitForSlot(phase: "declare" | "commit" | "playlist"): Promise<void> {
+      const now = runtime.now().getTime();
+      let until = now;
+      for (const [scope, budget] of budgets) {
+        if (scope === admission && phase !== "declare") continue;
+        const needed = phase === "declare" && scope !== admission ? 3 : 1;
+        if (budget.remaining < needed) until = Math.max(until, budget.until);
+      }
+      if (phase === "declare" && !disclosed && admissions.length === FALLBACK_ADMISSIONS_PER_MINUTE) {
+        until = Math.max(until, admissions[0]! + MEDIA_UPLOAD_ADMISSION_WINDOW_MS);
+      }
+      if (until <= now) return;
+      const waitMs = until - now;
+      const seconds = Math.ceil(waitMs / 1000);
+      const action = phase === "declare" ? "media upload admission" : phase === "commit" ? "media upload commit" : "the playlist write";
+      if (timeoutMs && waitMs >= timeoutMs) throw timeoutError(`Waiting ${seconds} seconds for ${action} would exceed --timeout.`);
+      writeImportProgress(runtime, `Playlist import is waiting ${seconds} seconds for ${action}.`);
+      await runtime.sleep(waitMs);
     },
   };
 }
@@ -873,12 +900,13 @@ async function declareBundleMediaUpload(options: {
   client: ApiClient;
   runtime: CliRuntime;
   limiter: ReturnType<typeof mediaUploadAdmissionLimiter>;
+  timeoutMs?: number;
   idempotencyKey: string;
   body: JsonRecord;
 }): Promise<Awaited<ReturnType<ApiClient["call"]>>> {
   let rateLimitRetries = 0;
   while (true) {
-    await options.limiter.waitForSlot();
+    await options.limiter.waitForSlot("declare");
     try {
       const response = await options.client.call({
         method: "POST",
@@ -887,13 +915,14 @@ async function declareBundleMediaUpload(options: {
         idempotencyKey: options.idempotencyKey,
         body: options.body,
       });
-      options.limiter.recordAdmission();
+      options.limiter.observe(response.headers, true);
       return response;
     } catch (error) {
       const retryAfterSeconds = error instanceof CliError && error.problem.status === 429
         ? error.problem.retry_after_seconds
         : undefined;
-      if (retryAfterSeconds === undefined || rateLimitRetries >= MEDIA_UPLOAD_RATE_LIMIT_RETRIES) throw error;
+      if (retryAfterSeconds === undefined || !Number.isSafeInteger(retryAfterSeconds) || retryAfterSeconds < 0 || retryAfterSeconds > 3600
+        || (options.timeoutMs && retryAfterSeconds * 1000 >= options.timeoutMs) || rateLimitRetries >= MEDIA_UPLOAD_RATE_LIMIT_RETRIES) throw error;
       rateLimitRetries += 1;
       writeImportProgress(
         options.runtime,
@@ -1004,7 +1033,7 @@ export async function importPlaylistBundle(options: {
   let mutationStarted = false;
   let playlistWriteStarted = false;
   const uploaded: string[] = [];
-  const admissionLimiter = mediaUploadAdmissionLimiter(options.runtime);
+  const admissionLimiter = mediaUploadAdmissionLimiter(options.runtime, options.timeoutMs);
 
   try {
     // Validate every destination name before the first write. Older bundles
@@ -1014,6 +1043,7 @@ export async function importPlaylistBundle(options: {
     }));
     if (options.updateId && options.ifMatch) {
       const target = await callPlaylist(options.client, { method: "GET", id: options.updateId });
+      admissionLimiter.observe(target.headers);
       const targetBody = record(target.body, "Playlist update target");
       if (targetBody.id !== options.updateId) throw usageError("Playlist update target response did not match --update.");
       const current = targetBody.revision;
@@ -1031,7 +1061,9 @@ export async function importPlaylistBundle(options: {
         );
       }
     }
-    const existing = uploads.length === 0 ? [] : existingMediaList((await options.client.listAll("/api/media")).body);
+    const listing = uploads.length ? await options.client.listAll("/api/media") : undefined;
+    if (listing) admissionLimiter.observe(listing.headers);
+    const existing = listing ? existingMediaList(listing.body) : [];
     for (const { source, filename, storedFilename } of uploads) {
       const reusable = existing
         .filter((candidate) => !usedDestinationIds.has(candidate.id) && exactMediaMatch(candidate, source, storedFilename))
@@ -1053,6 +1085,7 @@ export async function importPlaylistBundle(options: {
         client: options.client,
         runtime: options.runtime,
         limiter: admissionLimiter,
+        timeoutMs: options.timeoutMs,
         idempotencyKey: declareKey,
         body: {
           filename,
@@ -1075,6 +1108,7 @@ export async function importPlaylistBundle(options: {
         session,
         options.runtime.signedRawPut ?? fetchSignedRawPut(),
       );
+      await admissionLimiter.waitForSlot("commit");
       const commit = await options.client.call({
         method: "POST",
         path: `/api/media/uploads/${session.id}/commit`,
@@ -1082,6 +1116,7 @@ export async function importPlaylistBundle(options: {
         idempotencyKey: commitKey,
         body: { content_type: source.content_type, bytes: source.bytes, sha256: source.sha256 },
       });
+      admissionLimiter.observe(commit.headers);
       let operation = commit.body as Operation;
       operation = await options.client.waitForOperation(operation.id, {
         timeoutMs: options.timeoutMs ?? 120_000,
@@ -1103,6 +1138,7 @@ export async function importPlaylistBundle(options: {
       options.updateId ? "playlist-update" : "playlist-create",
       options.updateId ?? bundle.manifest.playlist.source_id,
     );
+    await admissionLimiter.waitForSlot("playlist");
     playlistWriteStarted = true;
     const response = options.updateId
       ? await callPlaylist(options.client, {

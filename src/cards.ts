@@ -83,15 +83,22 @@ export function cardDetailsHuman(card: CardDetails): string {
   ].join("\n");
 }
 
-function assertParams(schema: Schema, params: unknown, field: string): void {
+function compileParams(card: CardDetails, dynamic?: string[]) {
+  const schema = structuredClone(card.params_schema);
+  if (dynamic) {
+    for (const name of dynamic) delete schema.properties?.[name];
+    schema.required = (schema.required ?? []).filter((name: string) => !dynamic.includes(name));
+  }
   // Published schemas are self-contained; compile never fetches references or runs models.
   const ajv = schema.$schema?.includes("2020-12") ? new Ajv2020({ allErrors: true, strict: false }) : new Ajv({ allErrors: true, strict: false });
   ajv.addKeyword({ keyword: "dynamic", schemaType: "boolean", valid: true });
   const validate = ajv.compile(schema);
-  if (!validate(params)) {
-    const errors = (validate.errors ?? []).map(error => `${field}${error.instancePath}: ${error.message}`).join("; ");
-    throw usageError(`Invalid card params: ${errors}`);
-  }
+  return (params: unknown, field: string) => {
+    if (!validate(params)) {
+      const errors = (validate.errors ?? []).map(error => `${field}${error.instancePath}: ${error.message}`).join("; ");
+      throw usageError(`Invalid card params: ${errors}`);
+    }
+  };
 }
 
 /** The schema's object form: itself, or the first anyOf branch that is one. References resolve as property() does. */
@@ -139,7 +146,8 @@ function screenFactParams(card: CardDetails, params: unknown, field: string): un
 
 /** One catalogue read per card, before uploading a playlist. Older pinned majors are server-validated. */
 export async function validatePlaylistCards(client: ApiClient, playlist: { pages: any[] }): Promise<void> {
-  const cards = new Map<string, CardDetails>();
+  type Check = ReturnType<typeof compileParams>;
+  const cards = new Map<string, { card: CardDetails; inline?: Check; bound?: Check; dynamic?: string[] }>();
   for (const [pageIndex, page] of playlist.pages.entries()) {
     // A container's card items are checked as card primitives are.
     for (const { primitive, at } of flatPrimitives(page.primitives)) {
@@ -147,28 +155,31 @@ export async function validatePlaylistCards(client: ApiClient, playlist: { pages
       if (item.primitive !== "card") continue;
       if (typeof item.card === "string" && /^(?:(?:stage|qa|development)_)?crd_/.test(item.card)) continue;
       const id = cardId(item.card);
-      let card = cards.get(id);
-      if (!card) {
-        card = (await client.call({ method: "GET", path: `/api/card-types/${id}` })).body as CardDetails;
-        cards.set(id, card);
+      let entry = cards.get(id);
+      if (!entry) {
+        const card = (await client.call({ method: "GET", path: `/api/card-types/${id}` })).body as CardDetails;
+        entry = { card };
+        cards.set(id, entry);
       }
+      const { card } = entry;
       if (item.major !== undefined && item.major !== card.major) continue;
       if (typeof item.layout === "string" && Array.isArray(card.layouts) && !card.layouts.includes(item.layout)) {
         throw usageError(`pages[${pageIndex}].${at}.layout: card ${id} (${card.tier} tier) takes ${card.layouts.length ? card.layouts.join(", ") : "no layout"}, not ${item.layout}.`);
       }
-      const schema = structuredClone(card.params_schema);
       const field = `pages[${pageIndex}].${at}.params`;
       if (item.data !== undefined) {
         // {page.video} is the page video's now-playing record, which names no stored document.
         if (item.data !== PAGE_VIDEO_DATA_KEY) cardDataKeyTemplate(item.data);
-        const dynamic = Object.keys(cardProperties(card).dynamic);
+        const dynamic = entry.dynamic ??= Object.keys(cardProperties(card).dynamic);
         for (const name of dynamic) {
           if (Object.hasOwn(item.params ?? {}, name)) throw usageError(`${field}.${name} is dynamic and comes from the bound data document; leave it out of params, or use a card instance (card create, then card data put crd_ID).`);
-          delete schema.properties?.[name];
         }
-        schema.required = (schema.required ?? []).filter((name: string) => !dynamic.includes(name));
       }
-      assertParams(schema, screenFactParams(card, item.params ?? {}, field), field);
+      const params = screenFactParams(card, item.params ?? {}, field);
+      const check = item.data === undefined
+        ? entry.inline ??= compileParams(card)
+        : entry.bound ??= compileParams(card, entry.dynamic);
+      check(params, field);
     }
   }
 }

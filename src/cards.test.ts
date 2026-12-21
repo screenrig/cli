@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { Readable, Writable } from "node:stream";
 import { test, type TestContext } from "node:test";
+import { Ajv } from "ajv";
 import { ApiClient } from "./client.js";
 import { cardProperties, validatePlaylistCards, type CardDetails } from "./cards.js";
 import { commandHelp } from "./help-tree.js";
@@ -436,6 +437,28 @@ test("card checks cache one schema per card, accept inline dynamic data and defe
   await validatePlaylistCards(new ApiClient({ transport }), doc);
   assert.equal(transport.calls.length, 1);
   await validatePlaylistCards(new ApiClient({ transport }), playlist({ legacy: true }, undefined, 2));
+});
+
+test("each card compiles once per binding mode per command and still checks every placement", async t => {
+  const compile = t.mock.method(Ajv.prototype, "compile");
+  const transport = new FakeTransport().on("GET", "/api/card-types/menu", () => ok(details));
+  const client = new ApiClient({ transport });
+  const original = structuredClone(details);
+  const inline = playlist({ sections: [{ title: "Lunch" }] }).pages[0]!;
+  const bound = playlist({ title: "{screen.name}" }, "menu-{screen.field.store}").pages[0]!;
+  const pages = [inline, bound, inline, bound];
+  await validatePlaylistCards(client, { pages });
+  assert.equal(compile.mock.callCount(), 2);
+  assert.equal(transport.calls.length, 1);
+  await assert.rejects(() => validatePlaylistCards(client, { pages: [...pages, ...playlist({}).pages] }),
+    /pages\[4\]\.primitives\[0\]\.params: .*required property 'sections'/);
+  assert.equal(compile.mock.callCount(), 4);
+  await assert.rejects(() => validatePlaylistCards(client, { pages: [...pages, ...playlist({ title: 5 }, "menu").pages] }),
+    /pages\[4\]\.primitives\[0\]\.params\/title: must be string/);
+  await assert.rejects(() => validatePlaylistCards(client, { pages: [...pages, ...playlist({ sections: [] }, "menu").pages] }),
+    /pages\[4\]\.primitives\[0\]\.params\.sections is dynamic/);
+  await assert.rejects(() => validatePlaylistCards(client, { pages: [...pages, ...playlist({}, "feed:test").pages] }), /data key/);
+  assert.deepEqual(details, original);
 });
 
 test("editable card placements preserve static params, data and major while stripping server-derived fields", () => {

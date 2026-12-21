@@ -6,11 +6,12 @@ import { requireCapability } from "./project-capabilities.js";
 import { isWorldOrGroupReadable, reclaimDirectoryLock } from "./config.js";
 import { ApiClient } from "./client.js";
 import { cardUid, validatePlaylistCards } from "./cards.js";
+import { rateLimitWindow, readWithRetryAfter } from "./rate-limits.js";
 import { newIdempotencyKey } from "./ids.js";
 import { quotedRevision } from "./if-match.js";
 import { isAdSlotPage } from "./playlist-authoring.js";
 import { flatPrimitives } from "./playlist-write-validation.js";
-import { CliError, makeProblem, usageError } from "./problems.js";
+import { CliError, makeProblem, timeoutError, usageError } from "./problems.js";
 import { manifestUpgradeOf } from "./screen-manifest-upgrade.js";
 import { pendingReviewOf, reviewNoteHeaders } from "./reviews.js";
 import { playlistWarningItems, type PlaylistWarningItem } from "./playlist-warnings.js";
@@ -30,16 +31,34 @@ interface Journal {
   warnings?: PlaylistWarningItem[];
 }
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-async function savedCardRevisions(client: ApiClient, document: any): Promise<Pick<Resource, "id" | "revision">[]> {
+async function savedCardRevisions(
+  document: any, projectId: string, singleProject: boolean, read: (path: string) => Promise<unknown>,
+): Promise<Pick<Resource, "id" | "revision">[]> {
   const ids = new Set<string>();
   for (const page of document.pages ?? []) for (const { primitive: item } of flatPrimitives(page.primitives)) {
     if (item.primitive === "card" && typeof item.card === "string" && /^(?:(?:stage|qa|development)_)?crd_/.test(item.card)) ids.add(cardUid(item.card));
   }
+  // Cards have no ids filter. For a larger set, try one page of project
+  // summaries, never a walk through the project's unrelated saved cards.
+  const revisions = new Map<string, number | undefined>();
+  if (ids.size >= 8 && singleProject) {
+    const page = await read("/api/cards") as { items?: (Resource & { project_id: string })[] };
+    const items = page?.items;
+    if (Array.isArray(items)) for (const item of items) {
+      if (!ids.has(item?.id)) continue;
+      const valid = !revisions.has(item.id) && item.project_id === projectId && Number.isSafeInteger(item.revision) && item.revision >= 1;
+      revisions.set(item.id, valid ? item.revision : undefined);
+    }
+  }
   const cards: Pick<Resource, "id" | "revision">[] = [];
   for (const id of [...ids].sort()) {
-    const card = (await client.call({ method: "GET", path: `/api/cards/${id}` })).body as Resource | undefined;
-    if (card?.id !== id || !Number.isSafeInteger(card.revision) || card.revision < 1) throw usageError("Server response has invalid card identity or revision.");
-    cards.push({ id, revision: card.revision });
+    let revision = revisions.get(id);
+    if (revision === undefined) {
+      const card = await read(`/api/cards/${id}`) as Resource | undefined;
+      if (card?.id !== id || !Number.isSafeInteger(card.revision) || card.revision < 1) throw usageError("Server response has invalid card identity or revision.");
+      revision = card.revision;
+    }
+    cards.push({ id, revision });
   }
   return cards;
 }
@@ -116,7 +135,7 @@ async function awaitPlayback(options: {
 /** Multi-request publishing is resumable, not atomic. The journal holds no playlist content; its warnings name only the pages the server flagged. */
 export async function publishScreen(options: {
   client: ApiClient; runtime: CliRuntime; configPath: string; apiUrl: string;
-  screenId: string; revision?: string; document: any; requestedKey?: string;
+  screenId: string; revision?: string; document: any; requestedKey?: string; timeoutMs?: number;
   /** Screenrig-Review-Note for the person who reviews a proposed publish. */
   note?: string;
   /** Wait for the Player to show the playlist; omit to return after assignment. */
@@ -192,7 +211,24 @@ export async function publishScreen(options: {
   }
   let state: Journal | undefined;
   let currentCards: Journal["cards"];
-  const readCards = async () => currentCards ??= await savedCardRevisions(client, document);
+  const projectId = project.id;
+  let publishAfter = 0;
+  const read = async (path: string) => {
+    const { headers, body } = await readWithRetryAfter(options, () => client.call({ method: "GET", path }));
+    // A page of unrelated cards can leave many detail reads. Allow a short
+    // disclosed window to reset before starting create, assign and verify.
+    publishAfter = 0;
+    for (const member of headers.ratelimit?.split(",") ?? []) {
+      const window = rateLimitWindow(member);
+      if (window && (window.scope === "api-request-org-minute" || window.scope === "api-request-org")
+        && window.remaining < 3 && window.seconds <= 60) {
+        publishAfter = Math.max(publishAfter, options.runtime.now().getTime() + window.seconds * 1000);
+      }
+    }
+    return body;
+  };
+  const readCards = async () => currentCards ??= await savedCardRevisions(document, projectId, client.singleProjectScope, read);
+  const readScreen = async () => resource(await read(`/api/screens/${screenId}`), "screen");
   const save = async () => {
     const temporary = `${journalPath}.${randomUUID()}.tmp`;
     const file = await open(temporary, "wx", 0o600);
@@ -271,10 +307,20 @@ export async function publishScreen(options: {
       }
     }
     if (!state) {
-      const screen = resource((await client.call({ method: "GET", path: `/api/screens/${screenId}` })).body, "screen");
-      if (screen.id !== screenId) throw usageError("Screen response identity did not match.");
-      if (expected !== undefined && screen.revision !== expected) staleRevision("Screen changed before publishing. Inspect it and retry with its intended revision.", screen.revision);
-      state = { version: 1, created_at: options.runtime.now().getTime(), fingerprint, create_key: newIdempotencyKey(), assign_key: newIdempotencyKey(), cards: await readCards() };
+      const checkTarget = async () => {
+        const screen = await readScreen();
+        if (screen.id !== screenId) throw usageError("Screen response identity did not match.");
+        if (expected !== undefined && screen.revision !== expected) staleRevision("Screen changed before publishing. Inspect it and retry with its intended revision.", screen.revision);
+      };
+      await checkTarget();
+      const cards = await readCards();
+      const delay = publishAfter - options.runtime.now().getTime();
+      if (cards.length && delay > 0) {
+        if (options.timeoutMs && delay >= options.timeoutMs) throw timeoutError("Waiting for the request limit to reset before publishing would exceed --timeout.");
+        await options.runtime.sleep(delay);
+        if (expected !== undefined) await checkTarget();
+      }
+      state = { version: 1, created_at: options.runtime.now().getTime(), fingerprint, create_key: newIdempotencyKey(), assign_key: newIdempotencyKey(), cards };
       await save();
     }
     const proposal = (response: { status: number; body: unknown }) => {
@@ -310,7 +356,7 @@ export async function publishScreen(options: {
       state.assigned = true;
       await save();
     }
-    const screen = resource((await client.call({ method: "GET", path: `/api/screens/${screenId}` })).body, "screen");
+    const screen = await readScreen();
     if (screen.id !== screenId || screen.playlist_id !== state.playlist.id) conflict("The screen no longer has this playlist assigned. Inspect it before making another change.", screen.revision);
     const playback: PlaybackResult = options.wait
       ? await awaitPlayback({ client, runtime: options.runtime, screenId, playlist: state.playlist, screen, wait: options.wait, progress: options.progress })

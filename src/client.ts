@@ -1,4 +1,5 @@
 import { accessClaims } from "./oauth.js";
+import { RateLimitError } from "./rate-limits.js";
 import { projectRequest } from "./project-routing.js";
 import type { WriteRecovery } from "./write-recovery.js";
 import type { NormalizedProblem } from "./envelope.js";
@@ -132,10 +133,9 @@ function withAccessGuidance(problem: NormalizedProblem): NormalizedProblem {
   return { ...problem, next: { command: "screenrig login --access manage", argv: ["login", "--access", "manage"], reason: "This sign-in's access level cannot do this. A person approves Manage access in the dashboard." } };
 }
 
-/** A renewed token that is refused again means the session ended. */
 /** The guidance this CLI adds to a refusal whose server body leaves it out. */
-function withLocalGuidance(problem: NormalizedProblem, headers: Record<string, string>): NormalizedProblem {
-  return withPlanGuidance(
+function responseError(problem: NormalizedProblem, headers: Record<string, string>): CliError {
+  const guided = withPlanGuidance(
     withPaymentGuidance(
       withRateLimitGuidance(
         withQuotaGuidance(withOverbookingGuidance(withRetryAfter(problem, parseRetryAfter(headers["retry-after"], Date.now())))),
@@ -143,8 +143,10 @@ function withLocalGuidance(problem: NormalizedProblem, headers: Record<string, s
       ),
     ),
   );
+  return guided.status === 429 ? new RateLimitError(guided, headers.ratelimit) : new CliError(guided);
 }
 
+/** A renewed token that is refused again means the session ended. */
 function sessionEnded(problem: NormalizedProblem): NormalizedProblem {
   return { ...problem, code: "session_ended", title: "Session ended",
     next: { command: "screenrig login", reason: "The server refused a freshly renewed access token. Sign this installation in again." } };
@@ -227,6 +229,12 @@ export class ApiClient {
     }
     this.requestIds = options.requestIds ?? new RequestIds(options.requestId);
     this.idempotencyKey = options.idempotencyKey ?? newIdempotencyKey();
+  }
+
+  /** A list can replace global detail reads only when the selected project is unambiguous. */
+  get singleProjectScope(): boolean {
+    const grants = accessClaims(this.token)?.projects;
+    return !grants || (Object.keys(grants).length === 1 && !!this.projectId && Object.hasOwn(grants, this.projectId));
   }
 
   /** The id of the most recent HTTP request; success envelopes report it. */
@@ -334,7 +342,7 @@ export class ApiClient {
         bodyText: errorBodyText(response.rawText, response.body),
       });
       const problem = renewed && invalidTokenChallenge(response) ? sessionEnded(normalized) : withAccessGuidance(normalized);
-      const wrapped = new CliError(withLocalGuidance(problem, response.headers));
+      const wrapped = responseError(problem, response.headers);
       let errorResponseLeak = false;
       span.error(wrapped, {
         status: response.status,
@@ -428,7 +436,7 @@ export class ApiClient {
         bodyText: errorBodyText(response.rawText, response.problem),
       });
       const problem = renewed && invalidTokenChallenge(response) ? sessionEnded(normalized) : withAccessGuidance(normalized);
-      const wrapped = new CliError(withLocalGuidance(problem, response.headers));
+      const wrapped = responseError(problem, response.headers);
       span.error(wrapped, {
         status: response.status,
         request_id: requestId,

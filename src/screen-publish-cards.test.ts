@@ -7,21 +7,22 @@ import { ApiClient } from "./client.js";
 import { networkError } from "./problems.js";
 import { processRuntime } from "./runtime.js";
 import { publishScreen } from "./screen-publish.js";
-import { FakeTransport } from "./transport/fake.js";
+import { FakeTransport, fakeSessionJwt } from "./transport/fake.js";
 
 const response = (body: unknown) => ({ status: 200, headers: {}, body });
 const alreadyPublished = (result: Awaited<ReturnType<typeof publishScreen>>) => "already_published" in result ? result.already_published : undefined;
 type Failure = "create" | "assign" | "verify";
 
-async function fixture(t: TestContext, prefix = "", failure?: Failure) {
+async function fixture(t: TestContext, prefix = "", failure?: Failure, count = 2) {
   const dir = await mkdtemp(path.join(tmpdir(), "publish-saved-cards-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const cards = ["FIRST", "SECOND"].map(name => ({
+  const names = count === 2 ? ["FIRST", "SECOND"] : Array.from({ length: count }, (_, i) => String(i).padStart(3, "0"));
+  const cards = names.map(name => ({
     id: `${prefix}crd_${name}`, revision: 1, params: { title: "Office", showTitles: true },
   }));
   const document = {
     name: "Rooms",
-    pages: [cards[0]!, cards[1]!, cards[0]!].map((card, index) => ({
+    pages: [...cards, cards[0]!].map((card, index) => ({
       id: `page-${index}`, canvas: { width: 1920, height: 1080, background: "#000000FF" },
       transition: { type: "crossfade", duration_ms: 200 }, advance: { mode: "duration", after_ms: 8000 }, primitives: [
         { id: "board", primitive: "card", card: card.id, layout: "full", content_fit: "fill" },
@@ -137,4 +138,96 @@ test("saved-card edits still require the intended screen revision before creatin
   await assert.rejects(() => publishScreen(options), (error: any) => error.problem.code === "revision_conflict" && error.problem.status === 412);
   assert.equal(f.created.size, 1);
   assert.equal(f.transport.calls.filter(call => call.method === "PATCH").length, 1);
+});
+
+test("a large saved-card publish and each replay check one fresh page of revisions", async t => {
+  const f = await fixture(t, "", undefined, 60);
+  f.transport.on("GET", "/api/cards", req => {
+    assert.equal(req.query, undefined);
+    return response({ items: f.cards.map(card => ({ ...card, project_id: "prj_TEST" })).reverse(), next_cursor: "more" });
+  });
+  const first = await publishScreen(f.options);
+  const journal = JSON.parse(await readFile(first.journal, "utf8"));
+  assert.deepEqual(journal.cards, f.cards.map(({ id, revision }) => ({ id, revision })));
+  assert.equal(alreadyPublished(await publishScreen(f.options)), true);
+  f.cards[59]!.revision++;
+  assert.notEqual((await publishScreen(f.options)).playlist_id, first.playlist_id);
+  assert.equal(f.transport.calls.filter(req => req.path === "/api/cards").length, 3);
+  assert.equal(f.transport.calls.filter(req => req.path.startsWith("/api/cards/")).length, 0);
+  assert.equal(f.created.size, 2);
+});
+
+test("unresolved, ambiguous or invalid card rows use ordered detail reads and preserve the completed journal on failure", async t => {
+  const f = await fixture(t, "", undefined, 8);
+  const items = f.cards.map(card => ({ ...card, project_id: "prj_TEST" }));
+  items[2]!.project_id = "prj_OTHER";
+  items[3]!.revision = 0;
+  items.pop();
+  items.push({ ...items[6]!, revision: 2 });
+  f.transport.on("GET", "/api/cards", () => response({ items, next_cursor: "more" }));
+  const first = await publishScreen(f.options);
+  assert.deepEqual(f.transport.calls.filter(req => req.path.startsWith("/api/cards/")).map(req => req.path),
+    [2, 3, 6, 7].map(i => "/api/cards/" + f.cards[i]!.id));
+  const before = await readFile(first.journal, "utf8");
+  f.control.cardFailure = "missing";
+  await assert.rejects(() => publishScreen(f.options), (error: any) => error.problem.status === 404);
+  assert.equal(await readFile(first.journal, "utf8"), before);
+  assert.equal(f.created.size, 1);
+});
+
+test("small sets and ambiguous project grants only read saved cards by id", async t => {
+  for (const count of [7, 8]) {
+    const f = await fixture(t, "", undefined, count);
+    if (count === 8) f.options.client = new ApiClient({ transport: f.transport,
+      token: fakeSessionJwt({ exp: 4_000_000_000, projects: { prj_TEST: [], prj_OTHER: [] } }) });
+    await publishScreen(f.options);
+    assert.equal(f.transport.calls.filter(req => req.path.startsWith("/api/cards/")).length, count);
+  }
+});
+
+test("a refused card summary can wait once before a safe read with no journal writes on repeated refusal", async t => {
+  const f = await fixture(t, "", undefined, 8);
+  const sleeps: number[] = [];
+  let calls = 0;
+  f.options.runtime.sleep = async ms => { sleeps.push(ms); };
+  f.transport.on("GET", "/api/cards", () => ({
+    status: 429, headers: { "retry-after": String(++calls) }, body: { status: 429, code: "rate_limited", title: "Rate limited" },
+  }));
+  await assert.rejects(() => publishScreen(f.options), (error: any) => error.problem.retry_after_seconds === 2);
+  assert.deepEqual(sleeps, [1000]);
+  assert.equal(f.created.size, 0);
+  assert.equal(f.transport.calls.every(req => req.method === "GET"), true);
+});
+
+test("card reads leave room for publish without replaying writes or bypassing a revision guard", async t => {
+  for (const mode of ["wait", "stale", "timeout", "verify"]) {
+    const f = await fixture(t, "", undefined, 8);
+    f.transport.on("GET", "/api/cards", () => response({ items: [], next_cursor: "unrelated" }));
+    const request = f.transport.request.bind(f.transport);
+    const waits: number[] = [];
+    let now = Date.now(), verify = 0;
+    f.options.runtime.now = () => new Date(now);
+    f.options.runtime.sleep = async ms => { waits.push(ms); now += ms; };
+    f.transport.request = async req => {
+      if (req.path === "/api/screens/scr_TEST" && req.method === "GET") {
+        if (mode === "stale" && waits.length) return response({ id: "scr_TEST", revision: 8 });
+        if (mode === "verify" && f.created.size && ++verify === 1) {
+          return { status: 429, headers: { "retry-after": "3" }, body: { code: "rate_limited", status: 429, title: "Rate limited" } };
+        }
+      }
+      const result = await request(req);
+      if (mode !== "verify" && req.path === "/api/cards/crd_007") result.headers.ratelimit = '"api-request-org-minute";r=2;t=3';
+      return result;
+    };
+    const publish = () => publishScreen({ ...f.options, revision: "7", timeoutMs: mode === "timeout" ? 2000 : undefined });
+    if (mode === "stale" || mode === "timeout") {
+      await assert.rejects(publish, (err: any) => err.problem.code === (mode === "timeout" ? "timeout" : "revision_conflict"));
+      assert.equal(f.transport.calls.every(req => req.method === "GET"), true);
+    } else {
+      assert.equal((await publish()).assignment_verified, true);
+      assert.equal(f.transport.calls.filter(req => req.method === "POST").length, 1);
+      assert.equal(f.transport.calls.filter(req => req.method === "PATCH").length, 1);
+    }
+    assert.deepEqual(waits, mode === "timeout" ? [] : [3000]);
+  }
 });

@@ -4,6 +4,8 @@ import { chmod, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } fr
 import path from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { test } from "node:test";
+import { ScreenshotRetry } from "./handlers/screen.js";
+import { processRuntime } from "./runtime.js";
 import { formatEventLine } from "./handlers/events.js";
 import { writeConfigAtomic, type ConfigFs } from "./config.js";
 import { ExitCode } from "./exit-codes.js";
@@ -438,7 +440,7 @@ test("fleet screenshots pace to a 429 Retry-After, keep it in the screen's resul
   const env = await enrolled();
   const transport = new FakeTransport();
   const OFF = "scr_OFFLINEAAAAAAAAAAAAAAAAA";
-  transport.on("GET", "/api/screens", () => ({ status: 200, headers: {}, body: { items: [screen(A, { tags: ["Lobby"] }), screen(B, { tags: ["Lobby"] }), screen(OFF, { tags: ["Lobby"], online: false, last_online_at: "2026-08-14T16:00:00.000Z" })] } }));
+  transport.on("GET", "/api/screens", () => ({ status: 200, headers: {}, body: { items: [screen(A, { tags: ["Lobby"] }), screen(B, { tags: ["Lobby"] }), screen(C, { tags: ["Lobby"] }), screen(OFF, { tags: ["Lobby"], online: false, last_online_at: "2026-08-14T16:00:00.000Z" })] } }));
   const posts: string[] = [];
   transport.on("POST", /^\/api\/screens\/[^/]+\/screenshot$/, (req): TransportResponse => {
     const id = req.path.split("/")[3]!;
@@ -456,6 +458,13 @@ test("fleet screenshots pace to a 429 Retry-After, keep it in the screen's resul
   assert.equal(limited.code, "rate_limited");
   assert.equal(limited.retry_after_seconds, 43);
   assert.match(limited.hint, /No retry fit before --timeout/);
+  assert.equal(limited.request_id, "req_fleet");
+  assert.deepEqual(posts, [A, B]);
+  const deferred = (byId.get(C) as any).problem;
+  assert.equal(deferred.code, "not_attempted");
+  assert.equal(deferred.retry_after_seconds, 43);
+  assert.equal("status" in deferred, false);
+  assert.equal("request_id" in deferred, false);
   const off = (byId.get(OFF) as any).problem;
   assert.equal(off.code, "screenshot_unavailable");
   assert.match(off.detail, /offline \(last online 2026-08-14T16:00:00.000Z\)/);
@@ -806,4 +815,70 @@ test("an interrupted continuation keeps the original fleet key and rebuilds earl
  assert.equal(again.code,0,again.stdout);
  assert.equal(again.envelope.data.matched,701);
  assert.equal(new Set(transport.calls.map(c=>c.headers?.["idempotency-key"])).size,1);
+});
+
+test("an exhausted shared screenshot budget stops the queue after the in-flight workers", async () => {
+  const env = await enrolled();
+  const ids = Array.from({ length: 200 }, (_, i) => "scr_" + String(i).padStart(24, "0"));
+  for (const scope of ["screenshot-org", "screenshot-ip"]) {
+    const transport = new FakeTransport()
+      .on("GET", "/api/screens", () => ({ status: 200, headers: {}, body: { items: ids.map(id => screen(id)) } }))
+      .on("POST", /^\/api\/screens\/[^/]+\/screenshot$/, () => ({
+        status: 429, headers: { "retry-after": "43", ratelimit: `"screenshot-screen";r=0;t=43, "${scope}";r=0;t=43` },
+        body: problem(429, "rate_limited", "Too many screenshots."),
+      }));
+    const result = await cli(["--json", "screen", "screenshot", "--tag", "Lobby", "--concurrency", "4", "--timeout", "5000"], transport, env);
+    assert.equal(result.code, ExitCode.RateLimited);
+    const posts = transport.calls.filter(req => req.method === "POST");
+    assert.ok(posts.length > 0 && posts.length <= 4);
+    const rows = result.envelope.data.results;
+    assert.deepEqual(rows.map((row: any) => row.screen_id), ids);
+    assert.equal(rows.filter((row: any) => row.problem.code === "rate_limited").length, posts.length);
+    assert.equal(rows.filter((row: any) => row.problem.code === "not_attempted").length, ids.length - posts.length);
+  }
+});
+
+test("a limit on one screen leaves the other captures eligible", async () => {
+  const env = await enrolled();
+  const transport = screenshotBackend(MISSING, { now: 0, max: 0 });
+  const request = transport.request.bind(transport);
+  transport.request = async req => req.method === "POST" && req.path === "/api/screens/" + A + "/screenshot"
+    ? { status: 429, headers: { "retry-after": "43", ratelimit: '"screenshot-screen";r=0;t=43' },
+      body: problem(429, "rate_limited", "This screen is limited.") }
+    : request(req);
+  const result = await cli(["--json", "screen", "screenshot", A, B, "--concurrency", "1", "--timeout", "5000"], transport, env);
+  assert.equal(result.code, ExitCode.RateLimited);
+  assert.equal(result.envelope.data.results[0].problem.code, "rate_limited");
+  assert.equal(result.envelope.data.results[1].status, "ok");
+});
+
+test("a worker rechecks an extended shared hold before sending and stops when it no longer fits", async t => {
+  for (const extension of [1000, 6000]) {
+    let now = 10000;
+    const clock = t.mock.method(Date, "now", () => now);
+    const pace = { until: now + 2000 };
+    const waits: number[] = [];
+    const retry = new ScreenshotRetry({ ...processRuntime(), sleep: async ms => {
+      waits.push(ms);
+      now += ms;
+      if (waits.length === 1) pace.until += extension;
+    } }, A, { pace, timeoutMs: 5000, explicitTimeout: true, pollMs: 200 });
+    if (extension === 1000) {
+      await retry.paced();
+      assert.deepEqual(waits, [2000, 1000]);
+    } else {
+      await assert.rejects(() => retry.paced(), (err: any) => err.problem.code === "not_attempted" && err.problem.retry_after_seconds === 6);
+      assert.deepEqual(waits, [2000]);
+    }
+    clock.mock.restore();
+  }
+});
+
+test("a queued capture whose sleep overshoots --timeout remains unsent", async t => {
+  let now = 10000;
+  t.mock.method(Date, "now", () => now);
+  const retry = new ScreenshotRetry({ ...processRuntime(), sleep: async ms => { now += ms + 3000; } }, A,
+    { pace: { until: now + 3000 }, timeoutMs: 5000, explicitTimeout: true, pollMs: 200 });
+  await assert.rejects(() => retry.paced(), (err: any) => err.problem.code === "not_attempted"
+    && err.exitCode === ExitCode.Timeout && !err.problem.request_id && !err.problem.retry_after_seconds);
 });

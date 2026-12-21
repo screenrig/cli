@@ -37,7 +37,7 @@ import {
 } from "./playlist-bundle.js";
 import { CliError } from "./problems.js";
 import { testTemp } from "./test-temp.js";
-import { FakeTransport, listPage } from "./transport/fake.js";
+import { FakeTransport, fakeSessionJwt, listPage } from "./transport/fake.js";
 import { FetchTransport } from "./transport/http.js";
 import type { TransportRequest, TransportResponse } from "./transport/types.js";
 
@@ -1408,10 +1408,13 @@ test("an untouched 40-image folder export imports into an empty project with eve
       .on("POST", "/api/selectors/preview", () => ({ status: 200, headers: {}, body: {
         candidates: media.map(({ item }) => ({ media_id: item.id, filename: item.filename })),
       } }));
+    transport.on("GET", "/api/media", req => {
+      assert.equal(req.query?.ids, media.map(({ item }) => item.id).sort().join(","));
+      return listPage(req, media.map(({ item }) => item), media.length);
+    });
     for (const { item, bytes } of media) {
       const headers = { "content-type": item.content_type, "content-length": String(bytes.byteLength), etag: `"${item.sha256}"` };
-      transport.on("GET", `/api/media/${item.id}`, () => ({ status: 200, headers: {}, body: item }))
-        .on("HEAD", `/api/media/${item.id}/content`, () => ({ status: 200, headers, body: undefined }))
+      transport.on("HEAD", `/api/media/${item.id}/content`, () => ({ status: 200, headers, body: undefined }))
         .onDownload("GET", `/api/media/${item.id}/content`, () => ({ status: 200, headers, body: byteStream(bytes) }));
     }
     const directory = path.join(dir, "bundle");
@@ -1510,4 +1513,180 @@ test("a bundle whose iframe address carries a token in its host is refused befor
   );
   assert.equal(transport.calls.some((call) => call.method === "POST" && call.path === "/api/playlists"), false);
   await rm(dir, { recursive: true, force: true });
+});
+
+test("export batches metadata in bounded project and Library lists before downloading each digest once", async t => {
+  const dir = await testTemp("bundle-grouped-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const ids = Array.from({ length: 111 }, (_, i) => `med_${String(i).padStart(32, "0")}`);
+  const bytes = Buffer.from([1, 2, 3]);
+  const source = playlist(mediaPrimitive({ by: "ids", media_ids: [...ids].reverse(), one_at_a_time: true }));
+  const headers = { "content-type": "image/png", "content-length": String(bytes.length), etag: `"${sha(bytes)}"` };
+  const project = "prj_AAAAAAAAAAAAAAAAAAAAAAAA";
+  const transport = new FakeTransport()
+    .on("GET", "/api/playlists/pl_SOURCE", () => ({ status: 200, headers: {}, body: source }))
+    .on("GET", "/api/media", req => {
+      const library = req.query?.library === "true";
+      assert.equal(req.query?.project, project);
+      assert.equal(req.query?.ids, (library ? ids.slice(1, 3) : ids.slice(0, 110)).join(","));
+      const items = ids.slice(0, 110).filter((_, i) => (i === 1 || i === 2) === library).reverse();
+      return listPage(req, items.map(id => remoteMedia(id, bytes, { library })), 60);
+    })
+    .on("GET", "/api/media/" + ids[110], () => ({ status: 200, headers: {}, body: remoteMedia(ids[110]!, bytes) }))
+    .on("HEAD", "/api/media/" + ids[0] + "/content", () => ({ status: 200, headers, body: undefined }))
+    .onDownload("GET", "/api/media/" + ids[0] + "/content", () => ({ status: 200, headers, body: byteStream(bytes) }));
+  const client = new ApiClient({ transport, projectId: project, token: fakeSessionJwt({ exp: 4_000_000_000, projects: { [project]: [] } }) });
+  const outputDirectory = path.join(dir, "bundle");
+  const result = await exportPlaylistBundle({ client, playlistId: source.id, outputDirectory });
+  assert.equal(result.media_count, ids.length);
+  assert.deepEqual(transport.calls.map(req => req.method), ["GET", "GET", "GET", "GET", "GET", "HEAD", "GET"]);
+  const manifest: PlaylistBundleManifest = JSON.parse(await readFile(path.join(outputDirectory, PLAYLIST_BUNDLE_MANIFEST), "utf8"));
+  assert.deepEqual(manifest.media.map(row => row.source_id), ids);
+  assert.deepEqual(await readdir(path.join(outputDirectory, "media")), [sha(bytes) + ".png"]);
+});
+
+test("export keeps global reads for ambiguous grants and fails before any bytes for a missing or corrupt row", async t => {
+  const dir = await testTemp("bundle-metadata-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const bytes = Buffer.from([4]);
+  const source = playlist(mediaPrimitive({ by: "ids", media_ids: ["med_B", "med_A"], one_at_a_time: true }));
+  const a = remoteMedia("med_A", bytes), b = remoteMedia("med_B", bytes, { sha256: "broken" });
+  for (const variant of ["ambiguous", "missing", "invalid"]) {
+    const transport = new FakeTransport()
+      .on("GET", "/api/playlists/pl_SOURCE", () => ({ status: 200, headers: {}, body: source }))
+      .on("GET", "/api/media", req => listPage(req, variant === "missing" ? [a] : [b, a], 2))
+      .on("GET", "/api/media/med_A", () => ({ status: 200, headers: {}, body: a }))
+      .on("GET", "/api/media/med_B", () => ({ status: 403, headers: {}, body: { status: 403, title: "Forbidden", code: "forbidden" } }));
+    const token = variant === "ambiguous" ? fakeSessionJwt({ exp: 4_000_000_000, projects: { prj_A: [], prj_B: [] } }) : undefined;
+    const client = new ApiClient({ transport, projectId: "prj_A", token });
+    await assert.rejects(() => exportPlaylistBundle({ client, playlistId: source.id, outputDirectory: path.join(dir, variant) }),
+      (error: CliError) => variant === "invalid" ? /invalid SHA-256/.test(error.problem.detail) : error.problem.status === 403);
+    assert.deepEqual(transport.calls.slice(1).map(req => req.path),
+      variant === "ambiguous" ? ["/api/media/med_A", "/api/media/med_B"] : variant === "missing" ? ["/api/media", "/api/media/med_B"] : ["/api/media"]);
+  }
+  assert.deepEqual(await readdir(dir), []);
+});
+
+test("export retries only the refused read once, within timeout, and never keeps a partial tree", async t => {
+  const dir = await testTemp("bundle-read-retry-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const variant of ["recover", "twice", "timeout", "hourly", "cancel"]) {
+    const clock = importClock();
+    if (variant === "cancel") clock.sleep = async () => { throw new Error("cancelled"); };
+    const transport = exportTransport(Buffer.from([1, 2, 3]));
+    const request = transport.request.bind(transport), download = transport.download.bind(transport);
+    let heads = 0, gets = 0;
+    transport.request = async req => req.method === "HEAD" && ++heads === 1 && variant === "recover" ? rateLimitResponse(1) : request(req);
+    transport.download = async req => {
+      if (++gets === 2 && variant === "recover") return download(req);
+      const refusal = rateLimitResponse(variant === "hourly" ? 3600 : gets + 1);
+      return { status: refusal.status, headers: refusal.headers, problem: refusal.body };
+    };
+    const runExport = () => exportPlaylistBundle({ client: new ApiClient({ transport }), playlistId: "pl_SOURCE",
+      outputDirectory: path.join(dir, variant), runtime: clock, timeoutMs: variant === "timeout" ? 1500 : undefined });
+    if (variant === "recover") {
+      await runExport();
+      assert.equal(heads, 2);
+      assert.deepEqual(clock.sleeps, [1000, 2000]);
+    } else {
+      await assert.rejects(runExport, (error: CliError) => variant === "cancel" ? error.message === "cancelled"
+        : error.problem.retry_after_seconds === (variant === "hourly" ? 3600 : variant === "twice" ? 3 : 2));
+      assert.equal(heads, 1);
+      assert.deepEqual(clock.sleeps, variant === "twice" ? [2000] : []);
+    }
+    assert.equal(gets, ["recover", "twice"].includes(variant) ? 2 : 1);
+  }
+  assert.deepEqual(await readdir(dir), ["recover"]);
+});
+
+function withImportLimits(transport: FakeTransport, limits: (path: string) => string) {
+  const request = transport.request.bind(transport);
+  transport.request = async req => {
+    const response = await request(req);
+    const value = limits(req.path);
+    if (value) response.headers["RateLimit"] = value;
+    return response;
+  };
+  return transport;
+}
+
+test("import uses disclosed capacity beyond twenty uploads and falls back on missing or malformed counters", async t => {
+  const dir = await testTemp("bundle-capacity-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeBundle(dir, bundleSources(21));
+  for (const admission of ['"media-upload-admission";r=99;t=60', '"media-upload-admission";r=99;t=999999', '']) {
+    const clock = importClock();
+    const signed: Uint8Array[] = [];
+    const transport = withImportLimits(importTransport([]), path => {
+      const org = '"api-request-org-minute";r=10;t=31, "api-request-org";r=100;t=3500';
+      return path === "/api/media/uploads" && admission ? org + ", " + admission : org;
+    });
+    const result = await importPlaylistBundle({ directory: dir, client: new ApiClient({ transport }), runtime: runtimeForImport(signed, clock) });
+    assert.equal(result.media.uploaded, 21);
+    assert.equal(signed.length, 21);
+    assert.deepEqual(clock.sleeps, admission.endsWith("t=60") ? [] : [60_000]);
+    assert.equal(transport.calls.filter(req => req.method === "POST").length, 43);
+  }
+});
+
+test("import reserves organization capacity and waits on the latest binding window for each phase", async t => {
+  const dir = await testTemp("bundle-windows-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeBundle(dir, bundleSources(2));
+  const clock = importClock(), signed: Uint8Array[] = [];
+  const transport = withImportLimits(importTransport([]), path => {
+    if (path === "/api/media") return '"api-request-org-minute";r=2;t=6, "api-request-org";r=2;t=120';
+    if (path === "/api/media/uploads") {
+      if (signed.length === 0) return '"media-upload-admission";r=0;t=25, "api-request-org-minute";r=8;t=30';
+      return '"media-upload-admission";r=0;t=51, "api-request-org-minute";r=0;t=9';
+    }
+    if (path.endsWith("/upload_0/commit")) return '"api-request-org-minute";r=2;t=20';
+    if (path.endsWith("/upload_1/commit")) return '"api-request-org";r=0;t=11';
+    return "";
+  });
+  const result = await importPlaylistBundle({ directory: dir, client: new ApiClient({ transport }), runtime: runtimeForImport(signed, clock) });
+  assert.deepEqual(clock.sleeps, [120_000, 25_000, 9000, 11_000]);
+  assert.equal(result.media.uploaded, 2);
+  assert.equal(signed.length, 2);
+  assert.equal(transport.calls.filter(req => req.method === "POST").length, 5);
+});
+
+test("import stops before a wait longer than --timeout and preserves a refused declaration's real 429", async t => {
+  const dir = await testTemp("bundle-limit-timeout-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeBundle(dir, bundleSources(1));
+  for (const refused of [false, true]) {
+    const clock = importClock(), signed: Uint8Array[] = [];
+    const transport = refused ? importTransport([], [], { declarationResponse: () => rateLimitResponse(32) })
+      : withImportLimits(importTransport([]), () => '"api-request-org-minute";r=2;t=32');
+    await assert.rejects(() => importPlaylistBundle({ directory: dir, client: new ApiClient({ transport }),
+      runtime: runtimeForImport(signed, clock), timeoutMs: 5000 }), (err: CliError) => refused
+      ? err.problem.status === 429 && err.problem.retry_after_seconds === 32
+      : err.problem.code === "timeout" && !err.problem.request_id);
+    assert.deepEqual(clock.sleeps, []);
+    assert.equal(transport.calls.filter(req => req.method === "POST").length, refused ? 1 : 0);
+    assert.equal(signed.length, 0);
+  }
+});
+
+test("a refused media commit is never replayed after a successful upload", async t => {
+  const dir = await testTemp("bundle-commit-refusal-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeBundle(dir, bundleSources(2));
+  const clock = importClock(), signed: Uint8Array[] = [];
+  const transport = importTransport([]);
+  const request = transport.request.bind(transport);
+  let commits = 0;
+  transport.request = async req => req.path.endsWith("/commit") && ++commits === 2 ? rateLimitResponse(18) : request(req);
+  await assert.rejects(() => importPlaylistBundle({ directory: dir, client: new ApiClient({ transport }),
+    runtime: runtimeForImport(signed, clock) }), (err: CliError) => {
+    assert.equal(err.problem.retry_after_seconds, 18);
+    assert.deepEqual(err.problem.errors, [{ code: "confirmed_media_ready", media_id: "med_UPLOADED_0" }]);
+    assert.match(err.problem.detail, /No playlist write was started/);
+    return true;
+  });
+  assert.deepEqual(clock.sleeps, []);
+  assert.equal(commits, 2);
+  assert.equal(signed.length, 2);
+  assert.equal(transport.calls.some(req => req.path === "/api/playlists"), false);
 });
