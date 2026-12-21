@@ -85,7 +85,8 @@ way a Player plays it.
   not kept; only code that reads credentials or config files saved by released
   CLIs stays. Never rename backend fields to match flags.
 - Declare option relationships with `requireOptionGroup` so human help, JSON
-  help and preflight validation agree.
+  help and preflight validation agree. Every command's help has a working
+  example and states write scope, waiting and recovery where they apply.
 - Output is one envelope per invocation; progress goes to stderr.
 
 ## Behavior invariants
