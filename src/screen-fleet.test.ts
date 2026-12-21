@@ -771,6 +771,39 @@ test("screen screenshot has no tag count cap and validates ids before any reques
   assert.equal(ids.calls.length, 0);
 });
 
+test("a background takeover clear can wait twice at cursor zero and then return every screen under the original key", async () => {
+  const env = await enrolled();
+  const ids = Array.from({ length: 20_000 }, (_, i) => `scr_${String(i).padStart(24, "C")}`);
+  const cursors: Array<string | undefined> = [];
+  const transport = new FakeTransport().on("POST", "/api/screens/actions", (req): TransportResponse => {
+    const after = req.query?.after;
+    cursors.push(after === undefined ? undefined : String(after));
+    const offset = Number(after ?? 0);
+    const ready = cursors.length > 2;
+    const results = ready ? ids.slice(offset, offset + 100).map((screen_id) => ({ screen_id, status: "ok" })) : [];
+    const next = offset + results.length;
+    return {
+      status: next < ids.length ? 202 : 200,
+      headers: { "operation-location": "/api/operations/op_test", ...(!ready ? { "retry-after": "1" } : {}) },
+      body: {
+        action: "takeover_clear", operation_id: "op_test", total: ids.length, offset,
+        matched: results.length, succeeded: results.length, failed: 0, results,
+        ...(next < ids.length ? { next_cursor: String(next) } : {}),
+      },
+    };
+  });
+  const result = await cli(["--json", "screen", "takeover", "clear", "--tag", "Lobby"], transport, env);
+  assert.equal(result.code, 0, result.stdout.slice(0, 250));
+  assert.equal(cursors.length, 202);
+  assert.deepEqual(cursors.slice(0, 4), [undefined, "0", "0", "100"]);
+  assert.equal(cursors.at(-1), "19900");
+  assert.equal(result.envelope.data.succeeded, ids.length);
+  assert.deepEqual(result.envelope.data.results.map((item: { screen_id: string }) => item.screen_id), ids);
+  const keys = transport.calls.map((call) => call.headers?.["idempotency-key"]);
+  assert.ok(keys[0]);
+  assert.equal(new Set(keys).size, 1);
+});
+
 test("a fleet across more than 50 pages follows every result page and project-budget pause under one key", async () => {
  const env = await enrolled();
  const ids = Array.from({length:6001},(_,i)=>`scr_${String(i).padStart(24,"A")}`);
