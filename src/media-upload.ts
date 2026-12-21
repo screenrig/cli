@@ -426,6 +426,10 @@ export interface MediaFileUploadInput {
   runtime: CliRuntime;
   client: ApiClient;
   sourcePath: string;
+  /** First-page lookups shared only by files in one command on the same client. */
+  reusePages?: MediaUploadPages;
+  /** Playlist preparation needs the current media object, even on reuse. */
+  requireMedia?: boolean;
   explicitContentType?: string;
   tag?: string;
   /** The media folder the file is declared into (folder_id at declare); it lands there when ready, with no move afterwards. */
@@ -479,6 +483,8 @@ export interface MediaUploadTiming {
 
 export interface MediaFileUploadResult {
   mediaId?: string;
+  /** Internal read-back for playlist preparation. Never part of the upload envelope. */
+  media?: Record<string, unknown>;
   operation: Operation;
   /** True when ready media with identical bytes, name and tag already existed, so nothing uploaded. */
   reused: boolean;
@@ -726,73 +732,92 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value as Record<string, unknown>;
 }
 
-/**
- * The name the caller needs after an upload is the one the project now holds,
- * not the local pre-transcode guess: photo.png, photo.jpg, and photo.webp all
- * declare photo.webp but are stored as three distinct rows. Only the ready
- * object carries the derived name, so read it back.
- */
-async function storedMediaFilename(
-  client: ApiClient,
-  mediaId: string,
-): Promise<{ filename?: string; source_filename?: string }> {
-  try {
-    const response = await client.call({ method: "GET", path: `/api/media/${mediaId}` });
-    const body = asRecord(response.body);
-    const filename = typeof body?.filename === "string" && body.filename.length > 0 ? body.filename : undefined;
-    const sourceFilename =
-      typeof body?.source_filename === "string" && body.source_filename.length > 0 ? body.source_filename : undefined;
-    return { ...(filename ? { filename } : {}), ...(sourceFilename ? { source_filename: sourceFilename } : {}) };
-  } catch {
-    // The bytes are already stored. A failed read-back downgrades the
-    // reported name; it does not fail the upload.
-    return {};
-  }
+async function readMedia(client: ApiClient, mediaId: string): Promise<Record<string, unknown> | undefined> {
+  const response = await client.call({ method: "GET", path: `/api/media/${encodeURIComponent(mediaId)}` });
+  return asRecord(response.body);
 }
 
-/**
- * Ready media this exact upload already produced: the same bytes, declared
- * name and tag. Rerunning an interrupted upload then returns that media ID
- * instead of storing a second copy. A convenience, not a guarantee, so it costs
- * one request: the first page of the library (newest first, at most 1000 files),
- * narrowed by the kind, the tag and the folder the upload names. A rerun's file
- * is among the newest; an older copy is not looked for, and the upload goes on.
- * Every request counts toward the organization's request cap, so it never walks
- * the whole library. Best effort: any failure means upload.
- */
-async function existingUpload(
-  client: ApiClient,
-  declaration: MediaUploadDeclaration,
-): Promise<{ mediaId: string; operation: Operation; filename?: string; source_filename?: string } | undefined> {
+/** One read supplies the server-derived filename and the playlist's ready media. */
+async function storedMedia(client: ApiClient, mediaId: string, required: boolean): Promise<Record<string, unknown> | undefined> {
   try {
-    const primitive = declaration.content_type.split("/")[0];
-    const response = await client.call({
-      method: "GET",
-      path: "/api/media",
-      query: { primitive, ...(declaration.tag === undefined ? {} : { tag: declaration.tag }), ...(declaration.folder_id === undefined ? {} : { folder: declaration.folder_id }) },
-    });
-    const items = asRecord(response.body)?.items;
-    if (!Array.isArray(items)) return undefined;
-    const match = items.map(asRecord).find((item) => {
-      if (!item || item.state !== "ready" || typeof item.id !== "string" || typeof item.operation_id !== "string") return false;
-      const source = asRecord(item.upload_source) ?? item;
-      return source.sha256 === declaration.sha256 && source.bytes === declaration.bytes &&
-        source.content_type === declaration.content_type &&
-        source.source_filename === declaration.source_filename && item.tag === declaration.tag &&
-        (declaration.folder_id === undefined || item.folder_id === declaration.folder_id);
-    });
-    if (!match) return undefined;
-    const operation = await client.getOperation(match.operation_id as string);
+    const media = await readMedia(client, mediaId);
+    if (!required || (media?.id && media.state === "ready" && media.primitive)) return media;
+  } catch (error) {
+    // A standalone upload can still report its declared name. For a new
+    // playlist upload retain the second chance after a transient failure,
+    // but never immediately repeat a rate or access refusal.
+    if (!required) return undefined;
+    if (error instanceof CliError && [401, 403, 429].includes(error.problem.status)) throw error;
+  }
+  return readMedia(client, mediaId);
+}
+
+type UploadCandidate = Record<string, unknown> & { id: string; operation_id: string };
+/** Each entry holds the newest library page for one kind, tag and folder. */
+export type MediaUploadPages = Map<string, Promise<UploadCandidate[]>>;
+
+function isUploadCandidate(row: unknown): row is UploadCandidate {
+  const item = asRecord(row);
+  return item?.state === "ready" && typeof item.id === "string" && typeof item.operation_id === "string";
+}
+
+function uploadPage(client: ApiClient, declaration: MediaUploadDeclaration, pages?: MediaUploadPages): Promise<UploadCandidate[]> {
+  const query = {
+    primitive: declaration.content_type.split("/")[0],
+    ...(declaration.tag === undefined ? {} : { tag: declaration.tag }),
+    ...(declaration.folder_id === undefined ? {} : { folder: declaration.folder_id }),
+  };
+  const key = JSON.stringify(query);
+  const pending = pages?.get(key);
+  if (pending) return pending;
+  const page = client.call({ method: "GET", path: "/api/media", query }).then(({ body }) => {
+    const items = asRecord(body)?.items;
+    if (Array.isArray(items)) return items.filter(isUploadCandidate);
+    pages?.delete(key);
+    return [];
+  }, (error: unknown) => {
+    // A refusal still applies to the other workers. A failed best-effort
+    // lookup must not turn every later file into a permanent miss.
+    if (error instanceof CliError && error.problem.status === 429) throw error;
+    pages?.delete(key);
+    return [];
+  });
+  // Store the promise before yielding so concurrent files share the request.
+  pages?.set(key, page);
+  return page;
+}
+
+function matchesUpload(item: Record<string, unknown>, declaration: MediaUploadDeclaration): boolean {
+  const source = asRecord(item.upload_source) ?? item;
+  return source.sha256 === declaration.sha256 && source.bytes === declaration.bytes &&
+    source.content_type === declaration.content_type &&
+    source.source_filename === declaration.source_filename && item.tag === declaration.tag &&
+    (declaration.folder_id === undefined || item.folder_id === declaration.folder_id);
+}
+
+/** Reuse only exact ready uploads from the newest page, with a confirmed operation. */
+async function existingUpload(
+  input: MediaFileUploadInput,
+  declaration: MediaUploadDeclaration,
+  items: UploadCandidate[],
+): Promise<{ mediaId: string; operation: Operation; media: Record<string, unknown> } | undefined> {
+  const match = items.find(item => matchesUpload(item, declaration));
+  if (!match) return undefined;
+  let operation: Operation;
+  try {
+    operation = await input.client.getOperation(match.operation_id);
     if (operation.state !== "succeeded" || readyMediaId(operation) !== match.id) return undefined;
-    return {
-      mediaId: match.id as string,
-      operation,
-      ...(typeof match.filename === "string" ? { filename: match.filename } : {}),
-      ...(typeof match.source_filename === "string" ? { source_filename: match.source_filename } : {}),
-    };
-  } catch {
+  } catch (error) {
+    if (error instanceof CliError && error.problem.status === 429) throw error;
     return undefined;
   }
+  // The first page may predate a long transcode. Confirm current access,
+  // identity and upload bytes before putting a previous upload in a playlist.
+  if (!input.requireMedia) return { mediaId: match.id, operation, media: match };
+  const media = await readMedia(input.client, match.id);
+  if (media?.id !== match.id) throw usageError("Media response identity did not match.");
+  if (media.state === "ready" && (media.operation_id !== match.operation_id || !matchesUpload(media, declaration))) return undefined;
+  return { mediaId: match.id, operation, media };
 }
 
 export async function uploadMediaFile(input: MediaFileUploadInput): Promise<MediaFileUploadResult> {
@@ -808,25 +833,35 @@ export async function uploadMediaFile(input: MediaFileUploadInput): Promise<Medi
   const prepare_ms = input.runtime.now().getTime() - started;
   try {
     // A replacement is never "already uploaded": the server answers one that carries the same bytes itself.
-    const existing = input.replace ? undefined : await existingUpload(input.client, preparedFile.prepared.declaration);
+    const { declaration } = preparedFile.prepared;
+    const candidates = input.replace ? undefined : await uploadPage(input.client, declaration, input.reusePages);
+    const existing = candidates && await existingUpload(input, declaration, candidates);
     const submitted = existing
       ? { mediaId: existing.mediaId, operation: existing.operation, reused: true, timing: { prepare_ms }, warnings: [] }
       : await submitPreparedMedia(input, preparedFile).then(({ timing, ...rest }) => ({ ...rest, reused: false, timing: { prepare_ms, ...timing } }));
-    const stored = existing ?? (submitted.mediaId && !input.replace ? await storedMediaFilename(input.client, submitted.mediaId) : {});
+    const media = existing?.media ?? (submitted.mediaId && !input.replace
+      ? await storedMedia(input.client, submitted.mediaId, input.requireMedia === true) : undefined);
+    // Later occurrences can see completed uploads just as a fresh list would.
+    // In-flight uploads still have independent declarations and retry keys.
+    if (input.reusePages && !existing && isUploadCandidate(media) && media.id === submitted.mediaId && media.operation_id === submitted.operation.id) {
+      candidates?.unshift(media);
+    }
+    const filename = typeof media?.filename === "string" && media.filename.length > 0 ? media.filename : undefined;
+    const sourceFilename = typeof media?.source_filename === "string" && media.source_filename.length > 0
+      ? media.source_filename : declaration.source_filename;
     return {
       ...submitted,
+      media,
       upload: {
-        filename: stored.filename ?? preparedFile.prepared.declaration.filename,
-        declared_filename: preparedFile.prepared.declaration.filename,
-        filename_source: stored.filename ? "server" : "declared",
-        ...(stored.source_filename ?? preparedFile.prepared.declaration.source_filename
-          ? { source_filename: stored.source_filename ?? preparedFile.prepared.declaration.source_filename }
-          : {}),
-        content_type: preparedFile.prepared.declaration.content_type,
-        bytes: preparedFile.prepared.declaration.bytes,
-        sha256: preparedFile.prepared.declaration.sha256,
-        ...(preparedFile.prepared.declaration.tag ? { tag: preparedFile.prepared.declaration.tag } : {}),
-        ...(preparedFile.prepared.declaration.folder_id ? { folder_id: preparedFile.prepared.declaration.folder_id } : {}),
+        filename: filename ?? declaration.filename,
+        declared_filename: declaration.filename,
+        filename_source: filename ? "server" : "declared",
+        ...(sourceFilename ? { source_filename: sourceFilename } : {}),
+        content_type: declaration.content_type,
+        bytes: declaration.bytes,
+        sha256: declaration.sha256,
+        ...(declaration.tag ? { tag: declaration.tag } : {}),
+        ...(declaration.folder_id ? { folder_id: declaration.folder_id } : {}),
       },
       transcode: transcodeEnvelope(preparedFile.transcode),
       warnings: [...uploadWarnings(preparedFile.prepared, preparedFile.transcode), ...submitted.warnings],

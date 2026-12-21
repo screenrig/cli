@@ -24,7 +24,7 @@ import type { CliRuntime } from "../runtime.js";
 import { quotedRevision } from "../if-match.js";
 import { assertPlaylistValid, PLAYLIST_SERVER_CHECKS, playlistLint } from "../playlist-validate.js";
 import { assertWirePages } from "../playlist-write-validation.js";
-import { uploadMediaFile, type MediaUploadTiming } from "../media-upload.js";
+import { uploadMediaFile, type MediaUploadPages, type MediaUploadTiming } from "../media-upload.js";
 import { exportPlaylistBundle, importPlaylistBundle } from "../playlist-bundle.js";
 import { contextBody, contextSectionLines, CREATE_CONTEXT_FLAGS, readContextText, withoutContextMembers } from "../object-context.js";
 import { validatePlaylistCards } from "../cards.js";
@@ -409,25 +409,26 @@ export const handlePlaylistInit = commandHandler(async (args, runtime, resolved)
   await assertOutputAvailable(output, overwrite);
   // Upload a few files at once; each one's content slot keeps page order.
   const queue = [...files];
+  const reusePages: MediaUploadPages = new Map();
   const uploads: { index: number; media_id: string; reused: boolean; timing: MediaUploadTiming }[] = [];
   const uploadNext = async (): Promise<void> => {
     for (let next = queue.shift(); next; next = queue.shift()) {
       const [index, sourcePath] = next;
       // Scope each occurrence to the invocation key, including repeated files.
       // An identical retry with --idempotency-key reproduces both declare and commit keys.
-      const idempotencyKey = createHash("sha256")
-        .update(JSON.stringify(["screenrig.playlist.init.upload", (await remote()).idempotencyKey, index]))
-        .digest("base64url");
       const client = await remote();
+      const idempotencyKey = createHash("sha256")
+        .update(JSON.stringify(["screenrig.playlist.init.upload", client.idempotencyKey, index]))
+        .digest("base64url");
       const uploaded = await loggerOf(runtime).withLocal({ op: "media.upload", message: "media upload" }, () => uploadMediaFile({ runtime, client, sourcePath, idempotencyKey,
+        reusePages, requireMedia: true,
         transcodeOptions: transcodeOptionsFromArgs(args), noTranscode: flagBool(args.flags, "no-transcode"),
         reporter: progressReporterFor(args, runtime), noWait: false, resumable: flagString(args.flags, "idempotency-key") !== undefined,
         timeoutMs: flagNumber(args.flags, "timeout") ?? 120_000, pollMs: flagNumber(args.flags, "poll-ms") ?? 1000 }));
       warnings.push(...uploaded.warnings);
       if (!uploaded.mediaId) throw usageError("Upload completed without a media identifier.");
-      const record = (await (await remote()).call({ method: "GET", path: `/api/media/${encodeURIComponent(uploaded.mediaId)}` })).body as Record<string, any>;
-      if (record?.id !== uploaded.mediaId) throw usageError("Media response identity did not match.");
-      content[index] = record;
+      if (uploaded.media?.id !== uploaded.mediaId) throw usageError("Media response identity did not match.");
+      content[index] = uploaded.media;
       uploads.push({ index, media_id: uploaded.mediaId, reused: uploaded.reused, timing: uploaded.timing });
     }
   };

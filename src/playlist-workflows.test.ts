@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { Writable, Readable } from "node:stream";
 import { run } from "./main.js";
@@ -290,6 +290,7 @@ test("init CLI writes a reusable document", async t => {
  const initialized=await invoke(['playlist','init','med_IMAGE','med_VIDEO','--name','Lobby','--output','lobby.json','--target-width','1080','--target-height','1920']);
  assert.equal(initialized.code,0,JSON.stringify(initialized.data));
  assert.equal(initialized.data.data.page_count,2);
+ assert.deepEqual(transport.calls.map(call => call.path), ['/api/media/med_IMAGE', '/api/media/med_VIDEO']);
  assert.deepEqual(JSON.parse(await readFile(dir+'/lobby.json','utf8')),document());
  assert.equal((await invoke(['playlist','validate','lobby.json'])).code,0);
 });
@@ -403,6 +404,121 @@ for (const prefix of ["", "development_", "qa_", "stage_"]) test(`mixed preparat
  targetId = 'scr_OTHER';
  assert.equal((await invoke([`${prefix}rel_TEST`],'wrong-target.json')).code,2);
  assert.equal(transport.calls.some(c=>c.method!=='GET'),false);
+});
+
+async function prepareFiles(t: TestContext, transport: FakeTransport, flags: string[] = []) {
+ const dir = await mkdtemp(path.join(tmpdir(), "prepare-files-"));
+ t.after(() => rm(dir, { recursive: true, force: true }));
+ const config = path.join(dir, "config.json");
+ await writeFile(config, JSON.stringify({ api_url: "https://api.screenrig.ai", project_id: "prj_AAAAAAAAAAAAAAAAAAAAAAAA",
+  project_name: "Screens", organization_id: "org_AAAAAAAAAAAAAAAAAAAAAAAA", organization_name: "Example organization", token: "test-token" }), { mode: 0o600 });
+ let attempt = 0;
+ return async (...sources: string[]) => {
+  for (const source of new Set(sources)) await writeFile(path.join(dir, source), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  transport.calls.length = 0;
+  const output = path.join(dir, `prepared-${++attempt}.json`);
+  let out = "", puts = 0;
+  const code = await run({ ...processRuntime(), argv: ["--config", config, ...flags,
+   "playlist", "init", ...sources, "--name", "Lobby", "--output", output, "--target-width", "1920", "--target-height", "1080",
+   "--no-transcode", "--no-progress"], settings: {}, cwd: () => dir, transport, signedRawPut: async () => { puts++; return { status: 200 }; },
+   stdout: new Writable({ write(c, _e, done) { out += c; done(); } }), stderr: new Writable({ write(_c, _e, done) { done(); } }),
+  });
+  return { code, body: JSON.parse(out), output, puts };
+ };
+}
+
+test("playlist init shares one library page across thirteen uploads and reads each ready record once", async t => {
+ const sources = Array.from({ length: 13 }, (_, i) => `poster${i}.png`);
+ const ready = new Map<string, Record<string, unknown>>();
+ const transport = new FakeTransport()
+  .on("GET", "/api/media", () => response({ items: [...ready.values()], next_cursor: "older" }))
+  .on("POST", "/api/media/uploads", req => {
+   const body = req.body as { source_filename: string };
+   const id = sources.indexOf(body.source_filename);
+   ready.set(`med_${id}`, { ...body, id: `med_${id}`, operation_id: `op_${id}`, state: "ready", primitive: "image" });
+   return { status: 201, headers: { "cache-control": "private, no-store" }, body: {
+    id: `upload_${id}`, operation: { id: `op_${id}` }, method: "PUT", headers: {},
+    upload_url: `https://storage.example.invalid/upload/${id}`, expires_at: "2099-01-01T00:00:00Z",
+   } };
+  })
+  .on("POST", /^\/api\/media\/uploads\/upload_\d+\/commit$/, req =>
+   response({ id: req.path.split("/").at(-2)!.replace("upload_", "op_"), state: "queued" }))
+  .on("GET", /^\/api\/operations\/op_\d+$/, req => {
+   const id = req.path.split("/").at(-1)!;
+   return response({ id, state: "succeeded", result: { media_id: id.replace("op_", "med_") } });
+  })
+  .on("GET", /^\/api\/media\/med_\d+$/, req => response(ready.get(req.path.split("/").at(-1)!)));
+ const invoke = await prepareFiles(t, transport);
+ for (const reused of [false, true]) {
+  const { code, body, output, puts } = await invoke(...sources);
+  assert.equal(code, 0, JSON.stringify(body));
+  const data = body.data;
+  const ids = sources.map((_, i) => `med_${i}`);
+  assert.deepEqual(data.media_ids, ids);
+  assert.deepEqual(data.uploads.map(({ timing, ...upload }: any) => upload), sources.map((source, i) => ({ source, media_id: ids[i], reused })));
+  assert.deepEqual(JSON.parse(await readFile(output, "utf8")).pages.map((page: any) => page.primitives[0].selector.media_id), ids);
+  assert.equal(puts, reused ? 0 : 13);
+  assert.deepEqual(transport.calls.filter(c => c.path === "/api/media").map(c => c.query), [{ primitive: "image" }]);
+  assert.equal(transport.calls.filter(c => c.path.startsWith("/api/operations/")).length, 13);
+  assert.deepEqual(transport.calls.filter(c => c.path.startsWith("/api/media/med_")).map(c => c.path).sort(), ids.map(id => `/api/media/${id}`).sort());
+  assert.equal(transport.calls.filter(c => !c.path.startsWith("/api/operations/")).length, reused ? 14 : 40);
+ }
+});
+
+test("init stops on a refused media lookup, then recovers a completed upload after the limit resets", async t => {
+ const backend = memoryBackend();
+ let refuse: RegExp | undefined;
+ const transport = new FakeTransport().on("GET", /.*/, req => {
+  if (!refuse?.test(req.path)) return backend.request(req);
+  return { status: 429, headers: { "retry-after": "19" }, body: { status: 429, code: "rate_limited", title: "Rate limited", detail: "Try later." } };
+ }).on("POST", /.*/, req => backend.request(req));
+ const invoke = await prepareFiles(t, transport, ["--idempotency-key", "prepare-retry-test"]);
+ for (const { route, sources, puts } of [
+  { route: /^\/api\/media$/, sources: ["menu.png", "menu.png"], puts: 0 },
+  { route: /^\/api\/media\/med_/, sources: ["menu.png"], puts: 1 },
+  { route: /^\/api\/operations\//, sources: ["menu.png"], puts: 0 },
+  { route: /^\/api\/media\/med_/, sources: ["menu.png"], puts: 0 },
+ ]) {
+  refuse = route;
+  const result = await invoke(...sources);
+  assert.equal(result.code, 7, JSON.stringify(result.body));
+  assert.equal(result.body.error.retry_after_seconds, 19);
+  assert.equal(transport.calls.filter(c => route.test(c.path)).length, 1);
+  assert.equal(result.puts, puts);
+  assert.equal(transport.calls.filter(c => c.method === "POST").length, 2 * puts);
+  await assert.rejects(readFile(result.output), { code: "ENOENT" });
+ }
+ refuse = undefined;
+ const result = await invoke("menu.png");
+ assert.equal(result.code, 0, JSON.stringify(result.body));
+ assert.equal(result.body.data.uploads[0].reused, true);
+ assert.equal(result.puts, 0);
+ assert.equal(transport.calls.some(c => c.method === "POST"), false);
+});
+
+test("init recovers a lost read-back and rechecks a cached match before using it", async t => {
+ const backend = memoryBackend();
+ let reads = 0;
+ const transport = new FakeTransport()
+  .on("GET", /^\/api\/media\/med_/, async req => {
+   if (++reads === 1) throw networkError("Lost read-back");
+   const current = await backend.request(req);
+   // On the next invocation the listed file was replaced after the list was read.
+   if (reads === 3) return response({ ...current.body as object, sha256: "0".repeat(64) });
+   return current;
+  })
+  .on("GET", /.*/, req => backend.request(req))
+  .on("POST", /.*/, req => backend.request(req));
+ const invoke = await prepareFiles(t, transport);
+ const first = await invoke("menu.png");
+ assert.equal(first.code, 0, JSON.stringify(first.body));
+ assert.equal(first.puts, 1);
+ assert.equal(reads, 2);
+ const changed = await invoke("menu.png");
+ assert.equal(changed.code, 0, JSON.stringify(changed.body));
+ assert.equal(changed.body.data.uploads[0].reused, false);
+ assert.equal(changed.puts, 1);
+ assert.equal(reads, 4);
 });
 
 test("file preparation uses upload readiness and protects existing output before remote writes", async t => {
