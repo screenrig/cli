@@ -39,7 +39,7 @@ jobs:
           ref: ${{ env.RELEASE_TAG }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           registry-url: https://registry.npmjs.org/
           package-manager-cache: false
       - name: Use an npm CLI with provenance support
@@ -117,7 +117,7 @@ jobs:
           ref: ${{ env.RELEASE_TAG }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22.23.4"
+          node-version: "22.24.0"
           package-manager-cache: false
       - name: Install and execute the exact npm release
         run: node scripts/check-npm-install.mjs --spec "screenrig@${{ needs.publish.outputs.version }}"
@@ -136,7 +136,7 @@ jobs:
           fetch-tags: true
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           package-manager-cache: false
       - name: Use an npm CLI that enforces devEngines and allowScripts
         run: npm install --global npm@11.21.3

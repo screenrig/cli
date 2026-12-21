@@ -61,7 +61,7 @@ CI):
 npx screenrig@VERSION --help
 ```
 
-Requires Node.js 22.23.4+, 24.22.1+, or 26.12.1+ (excluding 23.x and 25.x). `media upload` needs `ffmpeg` and `ffprobe`
+Requires Node.js 22.24.0+, 24.24.0+, or 26.15.0+ (excluding 23.x and 25.x). `media upload` needs `ffmpeg` and `ffprobe`
 (`--no-transcode` uploads the accepted bytes unchanged); `screenrig doctor`
 checks them.
 
