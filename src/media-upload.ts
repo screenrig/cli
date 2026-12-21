@@ -5,7 +5,6 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { MediaCommit, MediaUploadDeclaration, MediaUploadSession, Operation } from "./adapters/protocol.js";
 import type { ApiClient } from "./client.js";
-import type { Warning } from "./envelope.js";
 import { ExitCode } from "./exit-codes.js";
 import { contextBody, liftContextWarnings } from "./object-context.js";
 import { quotedRevision } from "./if-match.js";
@@ -450,8 +449,8 @@ export interface MediaFileUploadInput {
   resumable?: boolean;
   /** The context of the new media, sent on its declaration. A replacement keeps the media it replaces and sends none. */
   context?: string;
-  /** Called after declare succeeds and before the signed PUT. */
-  onDeclared?: (session: ValidatedMediaUploadSession) => Promise<void>;
+  /** Checkpoint the declaration before PUT. A replay can confirm a previous transfer. */
+  onDeclared?: (session: ValidatedMediaUploadSession) => Promise<"uploaded" | void>;
   /**
    * Replace this media's file with the upload instead of committing it as new
    * media: the same declare and signed PUT, then POST /api/media/{id}/replace.
@@ -629,14 +628,14 @@ function uploadWarnings(prepared: PreparedMediaUpload, transcode: TranscodeResul
   return warnings;
 }
 
-/** Declare, signed PUT, commit, and optionally wait. Same path as `media upload`. */
-export async function submitPreparedMedia(
-  input: MediaFileUploadInput,
-  preparedFile: PreparedMediaFile,
-): Promise<Pick<MediaFileUploadResult, "mediaId" | "operation"> & { timing: Omit<MediaUploadTiming, "prepare_ms">; warnings: Warning[] }> {
+/** A declaration can be replayed while the upload is already processing. */
+export function mediaCommitRequested(operation: Operation): boolean {
+  return operation.kind === "media.upload" && operation.stage === "commit_requested" &&
+    (operation.state === "queued" || operation.state === "running");
+}
+
+async function transferPreparedMedia(input: MediaFileUploadInput, prepared: PreparedMediaUpload, declareKey: string) {
   const { runtime, client } = input;
-  const { prepared } = preparedFile;
-  const declareKey = input.idempotencyKey ?? client.idempotencyKey;
   if (input.replace?.primitive && mediaPrimitiveOf(prepared.declaration.content_type) !== input.replace.primitive) {
     throw replaceKindError(input.replace.mediaId, input.replace.primitive, prepared.declaration.source_filename ?? prepared.declaration.filename);
   }
@@ -653,39 +652,80 @@ export async function submitPreparedMedia(
     throw usageError("Media upload declaration did not return the required private, no-store cache policy.");
   }
   const declared = liftContextWarnings(declarationResponse.body);
-  const session = validateMediaUploadSession(declared.body as MediaUploadSession, runtime.now().getTime());
+  const body = declared.body as MediaUploadSession;
+  const session = validateMediaUploadSession(body, runtime.now().getTime());
   const declare_ms = lap();
-  if (input.onDeclared) {
-    await input.onDeclared(session);
-  }
+  // A replacement uses this same stage. Skip storage, but confirm our own
+  // action by replaying the commit key before accepting the operation.
+  const committing = input.resumable && mediaCommitRequested(body.operation);
+  const previous = committing ? undefined : await input.onDeclared?.(session);
   lap();
-  try {
-    await performSignedMediaPut(prepared, session, runtime.signedRawPut ?? fetchSignedRawPut(), { sleep: runtime.sleep });
-  } catch (error) {
-    if (input.resumable || !(error instanceof CliError)) throw error;
-    throw await cancelInterruptedUpload(client, error);
+  if (!committing && previous !== "uploaded") {
+    try {
+      await performSignedMediaPut(prepared, session, runtime.signedRawPut ?? fetchSignedRawPut(), { sleep: runtime.sleep });
+    } catch (error) {
+      if (input.resumable || !(error instanceof CliError)) throw error;
+      throw await cancelInterruptedUpload(client, error);
+    }
   }
-  const transfer_ms = lap();
-  const commitResponse = input.replace
-    ? await requestReplace(input, input.replace, session, declareKey)
-    : await client.call({
-      method: "POST",
-      path: `/api/media/uploads/${session.id}/commit`,
-      idempotent: true,
-      idempotencyKey: deriveCommitIdempotencyKey(declareKey),
-      body: prepared.commit,
-    });
-  let operation = commitResponse.body as Operation;
-  const timing: Omit<MediaUploadTiming, "prepare_ms"> = { declare_ms, transfer_ms, commit_ms: lap() };
-  if (!input.noWait) {
-    operation = await client.waitForOperation(operation.id, {
-      timeoutMs: input.timeoutMs ?? 120_000,
-      pollMs: input.pollMs ?? 1000,
-      sleep: runtime.sleep,
-    });
-    timing.processing_ms = lap();
-  }
-  return { mediaId: readyMediaId(operation) ?? input.replace?.mediaId, operation, timing, warnings: declared.warnings };
+  // The signed URL and headers end here, even if the commit takes several attempts.
+  return {
+    id: session.id, operationId: session.operationId, warnings: declared.warnings,
+    declare_ms, transfer_ms: lap(), transferred: !committing,
+  };
+}
+
+export async function waitForMediaOperation(input: MediaFileUploadInput, operationId: string): Promise<Operation> {
+  const operation = await input.client.waitForOperation(operationId, {
+    timeoutMs: input.timeoutMs ?? 120_000,
+    pollMs: input.pollMs ?? 1000,
+    sleep: input.runtime.sleep,
+  });
+  if (operation.id !== operationId) throw usageError("Media upload operation did not match the requested operation.");
+  return operation;
+}
+
+/**
+ * One prepared file, client and declaration key. Retrying the same submission
+ * resumes at the first unconfirmed step. A new key needs a new submission.
+ */
+export function createMediaSubmission(input: MediaFileUploadInput, preparedFile: PreparedMediaFile) {
+  const { runtime, client } = input;
+  const declareKey = input.idempotencyKey ?? client.idempotencyKey;
+  let uploaded: Awaited<ReturnType<typeof transferPreparedMedia>> | undefined;
+  let committed: Operation | undefined;
+  const timing: Omit<MediaUploadTiming, "prepare_ms"> = {};
+  return {
+    get uploadedId() { return uploaded?.transferred ? uploaded.id : undefined; },
+    async submit() {
+      uploaded ??= await transferPreparedMedia(input, preparedFile.prepared, declareKey);
+      timing.declare_ms = uploaded.declare_ms;
+      timing.transfer_ms = uploaded.transfer_ms;
+      if (!committed) {
+        const start = runtime.now().getTime();
+        const response = input.replace
+          ? await requestReplace(input, input.replace, uploaded, declareKey)
+          : await client.call({
+            method: "POST",
+            path: `/api/media/uploads/${uploaded.id}/commit`,
+            idempotent: true,
+            idempotencyKey: deriveCommitIdempotencyKey(declareKey),
+            body: preparedFile.prepared.commit,
+          });
+        const operation = response.body as Operation;
+        if (typeof operation?.id !== "string" || !operation.id) throw usageError("Media commit did not return an operation id.");
+        committed = operation;
+        timing.commit_ms = runtime.now().getTime() - start;
+      }
+      let operation = committed;
+      if (!input.noWait) {
+        const start = runtime.now().getTime();
+        operation = await waitForMediaOperation(input, operation.id);
+        timing.processing_ms = runtime.now().getTime() - start;
+      }
+      return { mediaId: readyMediaId(operation) ?? input.replace?.mediaId, operation, timing, warnings: uploaded.warnings };
+    },
+  };
 }
 
 /**
@@ -696,7 +736,7 @@ export async function submitPreparedMedia(
 async function requestReplace(
   input: MediaFileUploadInput,
   target: MediaReplaceTarget,
-  session: ValidatedMediaUploadSession,
+  session: Pick<ValidatedMediaUploadSession, "id" | "operationId">,
   declareKey: string,
 ) {
   try {
@@ -838,7 +878,7 @@ export async function uploadMediaFile(input: MediaFileUploadInput): Promise<Medi
     const existing = candidates && await existingUpload(input, declaration, candidates);
     const submitted = existing
       ? { mediaId: existing.mediaId, operation: existing.operation, reused: true, timing: { prepare_ms }, warnings: [] }
-      : await submitPreparedMedia(input, preparedFile).then(({ timing, ...rest }) => ({ ...rest, reused: false, timing: { prepare_ms, ...timing } }));
+      : await createMediaSubmission(input, preparedFile).submit().then(({ timing, ...rest }) => ({ ...rest, reused: false, timing: { prepare_ms, ...timing } }));
     const media = existing?.media ?? (submitted.mediaId && !input.replace
       ? await storedMedia(input.client, submitted.mediaId, input.requireMedia === true) : undefined);
     // Later occurrences can see completed uploads just as a fresh list would.

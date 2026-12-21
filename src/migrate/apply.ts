@@ -2,11 +2,11 @@ import path from "node:path";
 import type { Campaign, FleetLink, Screen } from "../adapters/protocol.js";
 import type { ApiClient } from "../client.js";
 import { ExitCode } from "../exit-codes.js";
-import { cleanupPreparedMediaFile, prepareMediaFileForUpload, submitPreparedMedia, type MediaFileUploadInput } from "../media-upload.js";
-import { computeBackoffMs, UPLOAD_BATCH_MAX_ATTEMPTS } from "../media-upload-batch.js";
+import { cleanupPreparedMediaFile, createMediaSubmission, prepareMediaFileForUpload, type MediaFileUploadInput } from "../media-upload.js";
+import { computeBackoffMs, isRetryableUploadError, isTerminalOperationConflict, UPLOAD_BATCH_MAX_ATTEMPTS } from "../media-upload-batch.js";
 import type { ProgressReporter } from "../media/progress.js";
 import type { TranscodeOptions } from "../media/transcode.js";
-import { CliError, makeProblem, usageError } from "../problems.js";
+import { CliError, makeProblem, unexpectedResponseError, usageError } from "../problems.js";
 import type { ProblemNext, Warning } from "../envelope.js";
 import { pendingReviewOf } from "../reviews.js";
 import type { CliRuntime } from "../runtime.js";
@@ -272,16 +272,6 @@ function mediaOf(root: SourcePlaylist | SourceLayout, playlists: ReadonlyMap<str
   return found;
 }
 
-const TERMINAL = /terminal|upload already finished/i;
-
-function terminalConflict(error: unknown): boolean {
-  return error instanceof CliError && error.problem.code === "resource_conflict" && error.problem.status === 409 && TERMINAL.test(error.problem.detail);
-}
-
-function retryable(error: unknown): error is CliError {
-  return error instanceof CliError && (error.problem.status === 429 || error.problem.status >= 500);
-}
-
 export async function runApply(deps: ApplyDeps, options: ApplyOptions): Promise<ApplyResult> {
   const { runtime, client, dir, scan } = deps;
   const dry = options.dryRun;
@@ -434,23 +424,33 @@ export async function runApply(deps: ApplyDeps, options: ApplyOptions): Promise<
         let mediaId: string | undefined;
         try {
           let attempt = 0;
+          let submission: ReturnType<typeof createMediaSubmission> | undefined;
+          let conflict: CliError | undefined;
           for (let loop = 0; mediaId === undefined; loop += 1) {
-            const idempotencyKey = migrationKey(state.seed, key, "upload", `${prepared.prepared.declaration.sha256}\0${attempt}\0${state.items[key]?.id ?? ""}`);
             try {
-              mediaId = (await submitPreparedMedia({ ...input, idempotencyKey }, prepared)).mediaId;
-              if (mediaId === undefined) throw usageError("The upload finished without a media id.");
-            } catch (error) {
-              if (terminalConflict(error)) {
-                const found = await findBySha(client, prepared.prepared.declaration.sha256);
-                if (found) {
-                  mediaId = found;
+              if (!conflict) {
+                submission ??= createMediaSubmission({
+                  ...input,
+                  idempotencyKey: migrationKey(state.seed, key, "upload", `${prepared.prepared.declaration.sha256}\0${attempt}\0${state.items[key]?.id ?? ""}`),
+                }, prepared);
+                try {
+                  mediaId = (await submission.submit()).mediaId;
+                  if (mediaId === undefined) throw usageError("The upload finished without a media id.");
                   break;
+                } catch (error) {
+                  if (!isTerminalOperationConflict(error)) throw error;
+                  conflict = error;
                 }
-                if (loop + 1 >= UPLOAD_BATCH_MAX_ATTEMPTS) throw error;
-                attempt += 1;
-                continue;
               }
-              if (!retryable(error) || loop + 1 >= UPLOAD_BATCH_MAX_ATTEMPTS) throw error;
+              // Stay in recovery until a complete read proves another upload is needed.
+              mediaId = await findBySha(client, prepared.prepared.declaration.sha256);
+              if (mediaId) break;
+              if (loop + 1 >= UPLOAD_BATCH_MAX_ATTEMPTS) throw conflict;
+              attempt += 1;
+              submission = undefined;
+              conflict = undefined;
+            } catch (error) {
+              if (!isRetryableUploadError(error) || loop + 1 >= UPLOAD_BATCH_MAX_ATTEMPTS) throw error;
               await runtime.sleep(computeBackoffMs({ attemptIndex: loop, ...(error.problem.retry_after_seconds !== undefined ? { retryAfterSeconds: error.problem.retry_after_seconds } : {}) }));
             }
           }
@@ -772,13 +772,10 @@ export async function runApply(deps: ApplyDeps, options: ApplyOptions): Promise<
 }
 
 async function findBySha(client: ApiClient, sha256: string): Promise<string | undefined> {
-  try {
-    const response = await client.listAll("/api/media", undefined, { uncapped: true });
-    const rows = (response.body as { items?: Array<Record<string, unknown>> } | undefined)?.items ?? [];
-    return rows.find((row) => row.sha256 === sha256 && typeof row.id === "string")?.id as string | undefined;
-  } catch {
-    return undefined;
-  }
+  const response = await client.listAll("/api/media", undefined, { uncapped: true });
+  const rows = (response.body as { items?: Array<Record<string, unknown>> } | undefined)?.items;
+  if (!Array.isArray(rows)) throw unexpectedResponseError("Media recovery did not receive a list of items.", client.requestId);
+  return rows.find((row) => row.state === "ready" && row.sha256 === sha256 && typeof row.id === "string" && row.id)?.id as string | undefined;
 }
 
 /** Gives a screen its old name and time zone, records it, and deletes the link it came through. Once. */

@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { testTemp } from "../test-temp.js";
-import type { TransportRequest } from "../transport/types.js";
+import type { TransportRequest, TransportResponse } from "../transport/types.js";
 import { fixtureRouter, FIXTURE_TOKEN, FIXTURE_URL, registerFixtureVendor } from "./fixture-vendor.test.js";
 import { fakeProject, harness, PROJECT_ID, type FakeProject, type Harness } from "./project-fake.test.js";
 
@@ -135,6 +135,94 @@ test("the first apply makes the folder, media, playlists and waiting screens in 
     await w.cleanup();
   }
 });
+
+test("migration retries a commit and operation read without moving the file twice", async () => {
+  const w = await world();
+  try {
+    await scanFiles(w);
+    let commits = 0, polls = 0, puts = 0;
+    const waits: number[] = [];
+    w.project.intercept = (req) => {
+      if (req.path.endsWith("/commit") && ++commits === 1) {
+        return { status: 429, headers: { "retry-after": "9" }, body: { status: 429, code: "rate_limited", detail: "Try later." } };
+      }
+      if (req.path.startsWith("/api/operations/") && ++polls === 1) {
+        return { status: 503, headers: { "retry-after": "3" }, body: { status: 503, code: "dependency_unavailable", detail: "Try later." } };
+      }
+    };
+    const result = await w.h.invoke([...APPLY, "--concurrency", "1"], {
+      signedRawPut: async () => { puts++; return { status: 200 }; },
+      sleep: async (ms) => { waits.push(ms); },
+    });
+    assert.equal(result.code, 0, result.stdout);
+    assert.deepEqual([puts, commits, polls], [4, 5, 5]);
+    assert.deepEqual(waits, [9000, 3000]);
+    assert.equal(w.project.writes().filter((write) => write === "POST /api/media/uploads").length, 4);
+    assert.equal(w.project.media.size, 4);
+    assert.deepEqual(await readdir(path.join(w.dir, "staging")), []);
+    assert.equal((await applyFiles(w)).json.data.applied.media.reuse, 4);
+    assert.deepEqual((await readdir(w.dir)).sort(), ["map.json", "scan.json"]);
+  } finally {
+    await w.cleanup();
+  }
+});
+
+for (const mode of ["retry", "missing", "denied", "exhausted", "malformed"] as const) {
+  test(`migration retries only the lookup after an already finished declaration (${mode})`, async (t) => {
+    const w = await world();
+    t.after(async () => { await w.cleanup(); });
+    await scanFiles(w);
+    const options = ["--concurrency", "1", "--only", "media"];
+    assert.equal((await applyFiles(w, options)).code, 0);
+    // Simulate interruption after commit but before this entry reached the map.
+    const map = await readMap(w);
+    const key = Object.keys(map.items).find((key) => key.startsWith("media:"))!;
+    const id = map.items[key].id;
+    delete map.items[key];
+    if (mode === "missing") w.project.media.delete(id);
+    await writeFile(path.join(w.dir, "map.json"), JSON.stringify(map));
+    let declared = 0, lookups = 0, puts = 0;
+    const waits: number[] = [];
+    w.project.intercept = (req): TransportResponse | undefined => {
+      if (req.path === "/api/media/uploads" && ++declared === 1) {
+        return { status: 409, headers: {}, body: { status: 409, code: "resource_conflict", detail: "This upload already finished." } };
+      }
+      if (declared && req.path === "/api/media") {
+        lookups++;
+        if (mode === "malformed") return { status: 200, headers: {}, body: {} };
+        if (mode === "denied") return { status: 403, headers: {}, body: { status: 403, code: "insufficient_access", detail: "Access denied." } };
+        if (lookups === 1) return { status: 429, headers: { "retry-after": "9" }, body: { status: 429, code: "rate_limited", detail: "Try later." } };
+        if (mode === "exhausted" || lookups === 2) {
+          return { status: 503, headers: { "retry-after": "3" }, body: { status: 503, code: "dependency_unavailable", detail: "Try later." } };
+        }
+      }
+    };
+    const result = await w.h.invoke([...APPLY, ...options], {
+      signedRawPut: async () => { puts++; return { status: 200 }; },
+      sleep: async (ms) => { waits.push(ms); },
+    });
+    assert.deepEqual([declared, puts, w.project.media.size], mode === "missing" ? [2, 1, 4] : [1, 0, 4]);
+    const after = await readMap(w);
+    if (mode === "retry" || mode === "missing") {
+      assert.equal(result.code, 0);
+      if (mode === "missing") {
+        assert.ok(w.project.media.has(after.items[key].id));
+        assert.notEqual(after.items[key].id, id);
+      } else {
+        assert.equal(after.items[key]?.id, id);
+      }
+      assert.equal(lookups, 3);
+      assert.deepEqual(waits, [9000, 3000]);
+    } else {
+      const codes = { denied: "insufficient_access", malformed: "unexpected_response", exhausted: "dependency_unavailable" };
+      assert.equal(result.json.data.stopped.code, codes[mode]);
+      assert.equal(after.items[key], undefined);
+      assert.equal(lookups, mode === "denied" ? 1 : 8);
+      if (mode === "malformed") assert.equal(waits.length, 7);
+      else assert.deepEqual(waits, mode === "denied" ? [] : [9000, ...Array(6).fill(3000)]);
+    }
+  });
+}
 
 test("a rerun reuses everything it made and writes nothing; edits made in screenRIG survive", async () => {
   const w = await world();
