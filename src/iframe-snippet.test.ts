@@ -51,6 +51,9 @@ test("character references decode once with server HTML semantics", () => {
   assert.equal(decodeAttributeEntities("a&amp;b&lt;c&gt;d&quot;e&apos;f"), `a&b<c>d"e'f`);
   assert.equal(decodeAttributeEntities("&amp;amp;"), "&amp;");
   assert.equal(decodeAttributeEntities("&#38;&#x26;&#0;&#1114112;&nbsp;&bogus;"), "&&\uFFFD\uFFFD\u00A0&bogus;");
+  // Query parameters that only look like references stay as written.
+  const query = "https://example.com/board?d=1&eta=5&YUcy1";
+  assert.equal(iframeSnippetSource(`<iframe src="${query}"></iframe>`), query);
 });
 
 async function initInvoke(args: string[]) {
