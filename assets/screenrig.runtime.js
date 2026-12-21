@@ -1656,27 +1656,71 @@
     return request.protocol === CAPTURE_PROTOCOL && request.kind === "capture" && request.primitive_id === context.primitive_id && request.generation === context.generation && request.nonce === context.nonce;
   }
   function attachCaptureReceiver(win, context) {
-    let busy = false;
+    let active, pending;
+    const drain = async () => {
+      while (pending) {
+        active = pending;
+        pending = void 0;
+        const blob = await active.render().catch(() => null);
+        active.finish(blob);
+      }
+      active = void 0;
+    };
     const listener = (event) => {
+      var _a2;
       const binding = context();
-      if (busy || event.source !== win.parent || event.origin === "null" || event.origin !== (binding == null ? void 0 : binding.player_origin) || !validCaptureRequest(event.data, binding) || event.ports.length !== 1) return;
+      if (!binding || event.source !== win.parent || event.origin === "null" || event.origin !== binding.player_origin || !validCaptureRequest(event.data, binding) || event.ports.length !== 1) return;
       const port = event.ports[0];
-      busy = true;
-      void captureDOM(win.document.documentElement, void 0, captureRequestOptions(event.data)).then(async (canvas) => {
+      const { source, origin } = event;
+      const { primitive_id, generation, nonce } = binding;
+      const options = captureRequestOptions(event.data);
+      const controller = new AbortController();
+      const bound = () => {
         const current = context();
-        if ((current == null ? void 0 : current.nonce) !== binding.nonce || current.generation !== binding.generation) throw new CaptureUnavailable();
-        const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/webp", 1));
-        if (!blob || blob.type !== "image/webp" || blob.size > CAPTURE_MAX_BYTES) throw new CaptureUnavailable("capture_failed");
-        port.postMessage({ blob });
-      }).catch(() => {
-        port.postMessage({ unavailable: true });
-      }).finally(() => {
-        port.close();
-        busy = false;
-      });
+        return source === win.parent && (current == null ? void 0 : current.player_origin) === origin && current.primitive_id === primitive_id && current.generation === generation && current.nonce === nonce;
+      };
+      const request = {
+        async render() {
+          if (!bound()) return null;
+          const canvas = await captureDOM(win.document.documentElement, controller.signal, options);
+          if (!bound()) return null;
+          return new Promise((resolve) => canvas.toBlob(resolve, "image/webp", 1));
+        },
+        finish(blob) {
+          var _a3;
+          if (controller.signal.aborted) return;
+          controller.abort();
+          if (pending === request) pending = void 0;
+          clearTimeout(timer);
+          (_a3 = port.removeEventListener) == null ? void 0 : _a3.call(port, "close", cancel);
+          try {
+            if (blob && blob.type === "image/webp" && blob.size > 0 && blob.size <= CAPTURE_MAX_BYTES && bound()) {
+              try {
+                port.postMessage({ blob });
+                return;
+              } catch {
+              }
+            }
+            port.postMessage({ unavailable: true });
+          } catch {
+          } finally {
+            port.close();
+          }
+        }
+      };
+      const cancel = () => request.finish();
+      const timer = setTimeout(cancel, CAPTURE_TIMEOUT_MS);
+      (_a2 = port.addEventListener) == null ? void 0 : _a2.call(port, "close", cancel, { once: true });
+      pending == null ? void 0 : pending.finish();
+      pending = request;
+      if (!active) void drain();
     };
     win.addEventListener("message", listener);
-    return () => win.removeEventListener("message", listener);
+    return () => {
+      win.removeEventListener("message", listener);
+      pending == null ? void 0 : pending.finish();
+      active == null ? void 0 : active.finish();
+    };
   }
   var BACKGROUND_LONGHANDS = [
     "background-attachment",
@@ -1830,8 +1874,8 @@
   }
   var previous = Promise.resolve();
   function captureDOM(root, signal, options = {}) {
-    const result = previous.catch(() => void 0).then(() => capture(root, signal, options));
-    previous = result;
+    const result = previous.then(() => capture(root, signal, options));
+    previous = result.then(() => void 0, () => void 0);
     return result;
   }
   async function capture(root, signal, options) {

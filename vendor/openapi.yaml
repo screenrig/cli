@@ -1176,6 +1176,28 @@ paths:
                 $ref: '#/components/schemas/MemberActivityList'
         default:
           $ref: '#/components/responses/Problem'
+  /api/support/conversations/{id}/typing:
+    parameters:
+      - $ref: '#/components/parameters/ProjectTarget'
+      - $ref: '#/components/parameters/SupportOrganization'
+    get:
+      x-screenrig-access: read
+      operationId: getSupportTyping
+      description: Whether a staff reply is in progress. No staff identity is returned.
+      security:
+        - projectBearer: []
+        - dashboardSession: []
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Support result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupportTyping'
+        default:
+          $ref: '#/components/responses/Problem'
   /api/me:
     servers:
       - url: https://screenrig.ai
@@ -2609,8 +2631,11 @@ paths:
     post:
       x-screenrig-access: write
       operationId: cancelOperation
+      description: >-
+        Cancel remaining work. Previously completed steps stay in effect. A project bearer needs Manage access and the Screens capability for a fleet takeover or Content for other operations. A dashboard approver can cancel a fleet takeover. A caller with a screen scope can cancel only their own fleet takeovers.
       security:
         - projectBearer: []
+        - dashboardSession: []
       parameters:
         - $ref: '#/components/parameters/ResourceID'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -3813,14 +3838,28 @@ paths:
         - name: screen-actions-org
           quota: 30
           windowSeconds: 60
+          condition: start
         - name: screen-actions-ip
           quota: 60
           windowSeconds: 60
+          condition: start
+        - name: screen-control-org
+          quota: 600
+          windowSeconds: 60
+          condition: takeover_start
+        - name: screen-actions-page-org
+          quota: 600
+          windowSeconds: 60
+          condition: continuation
+        - name: screen-actions-page-ip
+          quota: 1200
+          windowSeconds: 60
+          condition: continuation
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
       description: >-
-        Applies one action to a selected fleet with no screen-count cap. Selecting by tag or adding tags requires Premium (tags). Select unique screen_ids or a tag matching active screens in creation order. The resolved selection is pinned before any mutation, stored in bounded chunks, and kept for twenty-four hours under Idempotency-Key. Each step uses its single-screen mutation path, preserving revisions, events, runtime signals and per-screen limits. A response contains one bounded page of results; matched, succeeded and failed describe that page. HTTP 202 includes total, offset and next_cursor. Continue with the same selector, action and Idempotency-Key, passing next_cursor as after. Honor Retry-After when present, including a page with zero results. The response echoes Idempotency-Key, including a generated key when the caller omitted it; retain this key for continuations. HTTP 200 finishes the selection. Answered pages replay exactly, including per-screen failures; interrupted steps replay without repeating their effects. Large actions are paced against the existing 600-per-minute organization budgets for reload, toast, takeover, playlist schedules, reboot, display, display schedules and volume; organization exhaustion pauses the action instead of refusing the fleet. Per-screen exhaustion fails that screen alone. An assign, takeover or set_playlist_schedule step that binds a playlist with a format to a screen whose wall has another shape fails that screen alone with 409 playlist_format_mismatch. Assign and tag changes have no message budget. An assign whose playlist has an iframe src or application params that read a screen token some screen of the page lacks adds a screen_fact_missing warning to that page (warnings, PlaylistWarning). Partial failure is a normal result. Each request counts as one of the hourly agent requests of the organization. Requests use a bounded byte payload; use a tag for a selection larger than the transport payload. A malformed selector or action is refused before any screen is touched. A takeover action is part of the Plus plan (takeover) and is refused with feature_not_in_plan (402) before any screen is touched on a project whose plan lacks it; takeover_clear is open on every plan. A caller limited to screens (docs/screen-scope.md) selects by screen_ids or by folder, every screen inside its scope; a tag selector, a screen outside the scope or an unknown one refuses the whole action (outside_screen_scope) before anything is pinned or proposed. Assign, takeover, takeover_clear, set_playlist_schedule and clear_playlist_schedule that reach a protected screen become a review decided by a second approver (202 pending_review) at every access level; set_tags, add_tags, remove_tags, toast, display, display_clear, set_display_schedule, clear_display_schedule and volume on a protected screen are protected_target (409). A set_playlist_schedule action with a paused entry (a draft) is schedule change control, which the Enterprise plan includes with the Governance pack; a project whose plan lacks it is refused with feature_not_in_plan (402). A dashboard session takes only takeover, takeover_clear, set_update_schedule and clear_update_schedule here (any other action.type is invalid_request), and only as the project owner or a member who can approve (approver_required otherwise); it acts with Manage access, the person as actor and proposer.
+        Apply one action to screens selected by ID, tag, folder or audience. Selecting by tag or adding tags requires Premium (tags). Use a tag or folder for a selection larger than the request byte limit. The server checks the request before changing any screen and pins the resolved selection in bounded chunks for 24 hours. Keep the Idempotency-Key echoed in the response, including a key the server generated for you. Each step preserves the single-screen revisions, events, runtime signals and per-screen limits. Matched, succeeded and failed describe one page. Partial success is a normal result. For a 202 with next_cursor, repeat the same selector, action and key with next_cursor as after, including the string "0". Honor Retry-After. A pending page can have zero results and repeat the same cursor. A 200 finishes the selection. Saved pages replay exactly, including failures. Interrupted steps resume without repeating their effects. Starting an action counts as one hourly agent request. Continuations have their own per-minute limits and do not count toward the hourly budget. A direct takeover or takeover_clear uses one organization control request and retains the limit of 20 controls per screen per minute. For more than 100 screens, the action runs in the background even if the client disconnects. One such operation runs per project. Operation-Location gives its status URL. Use POST /api/operations/{id}/cancel with an Idempotency-Key to stop it. Cancelling stops remaining changes and leaves completed changes in place. The worker rechecks access as it advances. A fixed takeover end must allow at least five seconds plus one second per started group of 40 screens at admission. This is a minimum allowance. Use an open-ended takeover and clear it later when the end time is flexible. A takeover requires Plus (takeover). A project without it receives feature_not_in_plan (402) before any change. Every plan supports takeover_clear. Reload, toast, playlist schedules, reboot, display, display schedules and volume pause when their organization budget of 600 per minute is spent. An exhausted per-screen budget fails that screen alone. Assign and tag changes have no message budget. An assign, takeover or set_playlist_schedule that binds a playlist with a format incompatible with a screen's wall fails that screen alone with 409 playlist_format_mismatch. An assign whose playlist has an iframe src or application params that read a missing screen token adds a screen_fact_missing warning to that page (warnings, PlaylistWarning). A caller limited to screens (docs/screen-scope.md) selects by screen_ids or by folder, every screen inside its scope; a tag selector, a screen outside the scope or an unknown one refuses the whole action (outside_screen_scope) before anything is pinned or proposed. Assign, takeover, takeover_clear, set_playlist_schedule and clear_playlist_schedule that reach a protected screen become a review decided by a second approver (202 pending_review) at every access level; set_tags, add_tags, remove_tags, toast, display, display_clear, set_display_schedule, clear_display_schedule and volume on a protected screen are protected_target (409). A set_playlist_schedule action with a paused entry (a draft) is schedule change control, which the Enterprise plan includes with the Governance pack; a project whose plan lacks it is refused with feature_not_in_plan (402). A dashboard session takes only takeover, takeover_clear, set_update_schedule and clear_update_schedule here (any other action.type is invalid_request), and only as the project owner or a member who can approve (approver_required otherwise); it acts with Manage access, the person as actor and proposer.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -3842,6 +3881,9 @@ paths:
         '200':
           description: Per-screen results. Partial success is a normal answer.
           headers:
+            Operation-Location:
+              description: Status URL for a background takeover or takeover_clear. Use the same project.
+              schema: {type: string}
             Idempotency-Key:
               description: Retain this key for every continuation and exact retry.
               schema: {type: string}
@@ -3861,6 +3903,9 @@ paths:
         '202':
           description: More screens remain (continue with next_cursor and the same Idempotency-Key and body, honoring Retry-After), or, with status pending_review, the action became a review under Propose access (docs/reviews.md), or at any access level because it reaches a screen in a protected screen folder (docs/screen-scope.md). Only assign, takeover, takeover_clear, set_playlist_schedule and clear_playlist_schedule become reviews; every other action is insufficient_access for Propose.
           headers:
+            Operation-Location:
+              description: Status URL for a background takeover or takeover_clear. Use the same project.
+              schema: {type: string}
             Idempotency-Key:
               description: Retain this key for every continuation and exact retry.
               schema: {type: string}
@@ -22377,7 +22422,7 @@ paths:
       - url: https://screenrig.ai
     post:
       operationId: createOrganizationPlanCheckout
-      description: 'Buys a year of Plus or Premium by card, self-serve (docs/billing-service.md, Self-serve plan Checkout). Requires a designated admin of a live organization, exact same-origin cookie authentication and JWT CSRF; the actor, billing email and return URLs are server-owned. 201 answers the hosted Checkout url to open: it is a short-lived capability, never log or cache it. 200 status upgraded means an active card Plus subscription was swapped to Premium, charged to the saved card, and there is nothing to open. Clicks on one plan within 30 minutes share one Checkout. Refused with 404 feature_unavailable when card payments are not configured, or in production before 1 January 2027; 409 billed_by_reseller when a reseller pays for the organization; 409 resource_conflict when the organization holds the plan or a higher one, or holds Solo (managed in the App Store), Education, Enterprise or Legacy (set up by staff), or its subscription is invoiced, inactive or mid-purchase; 402 payment_required when the saved card declined an upgrade; 500 dependency_unavailable when the card provider is unavailable. Response is private and no-store.'
+      description: 'Buys a year of Plus or Premium by card, self-serve (docs/billing-service.md, Self-serve plan Checkout). Requires a designated admin of a live organization, exact same-origin cookie authentication and JWT CSRF; the actor, billing email and return URLs are server-owned. 201 answers the hosted Checkout url to open: it is a short-lived capability, never log or cache it. 200 status preview gives the immediate USD charge and renewal date. Confirm by resubmitting the complete quote within five minutes. A refreshed preview requires fresh confirmation. 200 status upgraded means an active card Plus subscription was swapped to Premium, charged to the saved card, and there is nothing to open. Clicks on one plan within 30 minutes share one Checkout. Refused with 404 feature_unavailable when card payments are not configured, or in production before 1 January 2027; 409 billed_by_reseller when a reseller pays for the organization; 409 resource_conflict when the organization holds the plan or a higher one, or holds Solo (managed in the App Store), Education, Enterprise or Legacy (set up by staff), or its subscription is invoiced, inactive or mid-purchase; 402 payment_required when the saved card declined an upgrade; 500 dependency_unavailable when the card provider is unavailable. Response is private and no-store.'
       security:
         - dashboardSession: []
       parameters:
@@ -22399,11 +22444,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/BillingPlanCheckoutSession'
         '200':
-          description: The Plus subscription was swapped to Premium.
+          description: Review the upgrade or receive confirmation of payment.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/BillingPlanUpgraded'
+                oneOf:
+                  - $ref: '#/components/schemas/BillingPlanUpgraded'
+                  - $ref: '#/components/schemas/BillingPlanPreview'
         default:
           $ref: '#/components/responses/Problem'
   /api/organizations/{org_id}/billing/auto-top-up:
@@ -22845,6 +22892,62 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MessageReadResult'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/support/attachments:
+    parameters:
+      - $ref: '#/components/parameters/ProjectTarget'
+      - $ref: '#/components/parameters/SupportOrganization'
+    post:
+      x-screenrig-access: contribute
+      operationId: uploadSupportAttachment
+      description: Upload one file up to 10 MiB for a support message. Send its ID within 24 hours, once, as the same sender in the same scope.
+      security:
+        - dashboardSession: []
+        - projectBearer: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - {name: name, in: query, required: true, schema: {type: string, maxLength: 180}, description: File name with a matching extension.}
+      requestBody:
+        required: true
+        content:
+          image/png: {schema: {type: string, format: binary}}
+          image/jpeg: {schema: {type: string, format: binary}}
+          image/webp: {schema: {type: string, format: binary}}
+          image/gif: {schema: {type: string, format: binary}}
+          application/pdf: {schema: {type: string, format: binary}}
+          text/plain: {schema: {type: string, format: binary}}
+      responses:
+        '201':
+          description: Pending attachment.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SupportAttachment'}
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/support/attachments/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectTarget'
+      - $ref: '#/components/parameters/SupportOrganization'
+    get:
+      x-screenrig-access: read
+      operationId: getSupportAttachment
+      description: Read a sent attachment with current access to its conversation. Images display inline and other files download.
+      security:
+        - dashboardSession: []
+        - projectBearer: []
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Private file content.
+          content:
+            image/png: {schema: {type: string, format: binary}}
+            image/jpeg: {schema: {type: string, format: binary}}
+            image/webp: {schema: {type: string, format: binary}}
+            image/gif: {schema: {type: string, format: binary}}
+            application/pdf: {schema: {type: string, format: binary}}
+            text/plain: {schema: {type: string, format: binary}}
         default:
           $ref: '#/components/responses/Problem'
   /api/support/conversations:
@@ -27530,13 +27633,28 @@ paths:
         - name: screen-actions-org
           quota: 30
           windowSeconds: 60
+          condition: start
         - name: screen-actions-ip
           quota: 60
           windowSeconds: 60
+          condition: start
+        - name: screen-control-org
+          quota: 600
+          windowSeconds: 60
+          condition: takeover_start
+        - name: screen-actions-page-org
+          quota: 600
+          windowSeconds: 60
+          condition: continuation
+        - name: screen-actions-page-ip
+          quota: 1200
+          windowSeconds: 60
+          condition: continuation
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Applies one action to a selected fleet with no screen-count cap. Selecting by tag or adding tags requires Premium (tags). Select unique screen_ids or a tag matching active screens in creation order. The resolved selection is pinned before any mutation, stored in bounded chunks, and kept for twenty-four hours under Idempotency-Key. Each step uses its single-screen mutation path, preserving revisions, events, runtime signals and per-screen limits. A response contains one bounded page of results; matched, succeeded and failed describe that page. HTTP 202 includes total, offset and next_cursor. Continue with the same selector, action and Idempotency-Key, passing next_cursor as after. Honor Retry-After when present, including a page with zero results. The response echoes Idempotency-Key, including a generated key when the caller omitted it; retain this key for continuations. HTTP 200 finishes the selection. Answered pages replay exactly, including per-screen failures; interrupted steps replay without repeating their effects. Large actions are paced against the existing 600-per-minute organization budgets for reload, toast, takeover, playlist schedules, reboot, display, display schedules and volume; organization exhaustion pauses the action instead of refusing the fleet. Per-screen exhaustion fails that screen alone. An assign, takeover or set_playlist_schedule step that binds a playlist with a format to a screen whose wall has another shape fails that screen alone with 409 playlist_format_mismatch. Assign and tag changes have no message budget. An assign whose playlist has an iframe src or application params that read a screen token some screen of the page lacks adds a screen_fact_missing warning to that page (warnings, PlaylistWarning). Partial failure is a normal result. Each request counts as one of the hourly agent requests of the organization. Requests use a bounded byte payload; use a tag for a selection larger than the transport payload. A malformed selector or action is refused before any screen is touched. selector or action is refused before any screen is touched. A takeover action is part of the Plus plan (takeover; feature_not_in_plan, 402, otherwise); takeover_clear is open on every plan. A caller limited to screens (docs/screen-scope.md) selects by screen_ids or by folder, every screen inside its scope; a tag selector, a screen outside the scope or an unknown one refuses the whole action (outside_screen_scope) before anything is pinned or proposed. Assign, takeover, takeover_clear, set_playlist_schedule and clear_playlist_schedule that reach a protected screen become a review decided by a second approver (202 pending_review) at every access level; set_tags, add_tags and remove_tags on a protected screen are protected_target (409). A set_playlist_schedule action with a paused entry (a draft) is schedule change control, which the Enterprise plan includes with the Governance pack; a project whose plan lacks it is refused with feature_not_in_plan (402).
+      description: >-
+        Apply one action to screens selected by ID, tag, folder or audience. Selecting by tag or adding tags requires Premium (tags). Use a tag or folder for a selection larger than the request byte limit. The server checks the request before changing any screen and pins the resolved selection in bounded chunks for 24 hours. Keep the Idempotency-Key echoed in the response, including a key the server generated for you. Each step preserves the single-screen revisions, events, runtime signals and per-screen limits. Matched, succeeded and failed describe one page. Partial success is a normal result. For a 202 with next_cursor, repeat the same selector, action and key with next_cursor as after, including the string "0". Honor Retry-After. A pending page can have zero results and repeat the same cursor. A 200 finishes the selection. Saved pages replay exactly, including failures. Interrupted steps resume without repeating their effects. Starting an action counts as one hourly agent request. Continuations have their own per-minute limits and do not count toward the hourly budget. A direct takeover or takeover_clear uses one organization control request and retains the limit of 20 controls per screen per minute. For more than 100 screens, the action runs in the background even if the client disconnects. One such operation runs per project. Operation-Location gives its status URL. Use POST /api/operations/{id}/cancel with an Idempotency-Key to stop it. Cancelling stops remaining changes and leaves completed changes in place. The worker rechecks access as it advances. A fixed takeover end must allow at least five seconds plus one second per started group of 40 screens at admission. This is a minimum allowance. Use an open-ended takeover and clear it later when the end time is flexible. A takeover requires Plus (takeover). A project without it receives feature_not_in_plan (402) before any change. Every plan supports takeover_clear. Reload, toast, playlist schedules, reboot, display, display schedules and volume pause when their organization budget of 600 per minute is spent. An exhausted per-screen budget fails that screen alone. Assign and tag changes have no message budget. An assign, takeover or set_playlist_schedule that binds a playlist with a format incompatible with a screen's wall fails that screen alone with 409 playlist_format_mismatch. An assign whose playlist has an iframe src or application params that read a missing screen token adds a screen_fact_missing warning to that page (warnings, PlaylistWarning). A caller limited to screens (docs/screen-scope.md) selects by screen_ids or by folder, every screen inside its scope; a tag selector, a screen outside the scope or an unknown one refuses the whole action (outside_screen_scope) before anything is pinned or proposed. Assign, takeover, takeover_clear, set_playlist_schedule and clear_playlist_schedule that reach a protected screen become a review decided by a second approver (202 pending_review) at every access level; set_tags, add_tags and remove_tags on a protected screen are protected_target (409). A set_playlist_schedule action with a paused entry (a draft) is schedule change control, which the Enterprise plan includes with the Governance pack; a project whose plan lacks it is refused with feature_not_in_plan (402).
       security:
         - projectBearer: []
       parameters:
@@ -27559,6 +27677,9 @@ paths:
         '200':
           description: Per-screen results. Partial success is a normal answer.
           headers:
+            Operation-Location:
+              description: Status URL for a background takeover or takeover_clear. Use the same project.
+              schema: {type: string}
             Idempotency-Key:
               description: Retain this key for every continuation and exact retry.
               schema:
@@ -27579,6 +27700,9 @@ paths:
         '202':
           description: More screens remain (continue with next_cursor and the same Idempotency-Key and body, honoring Retry-After), or, with status pending_review, the action became a review under Propose access (docs/reviews.md), or at any access level because it reaches a screen in a protected screen folder (docs/screen-scope.md). Only assign, takeover, takeover_clear, set_playlist_schedule and clear_playlist_schedule become reviews; every other action is insufficient_access for Propose.
           headers:
+            Operation-Location:
+              description: Status URL for a background takeover or takeover_clear. Use the same project.
+              schema: {type: string}
             Idempotency-Key:
               description: Retain this key for every continuation and exact retry.
               schema:
@@ -29998,6 +30122,35 @@ paths:
         default:
           $ref: '#/components/responses/Problem'
       parameters: []
+  /api/projects/{project_id}/support/attachments:
+    parameters:
+      - {name: project_id, in: path, required: true, schema: {type: string}}
+    post:
+      x-screenrig-access: contribute
+      operationId: uploadSupportAttachmentInProject
+      description: Upload one file up to 10 MiB for a support message. Send its ID within 24 hours, once, as the same sender in the same scope.
+      security:
+        - projectBearer: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - {name: name, in: query, required: true, schema: {type: string, maxLength: 180}, description: File name with a matching extension.}
+      requestBody:
+        required: true
+        content:
+          image/png: {schema: {type: string, format: binary}}
+          image/jpeg: {schema: {type: string, format: binary}}
+          image/webp: {schema: {type: string, format: binary}}
+          image/gif: {schema: {type: string, format: binary}}
+          application/pdf: {schema: {type: string, format: binary}}
+          text/plain: {schema: {type: string, format: binary}}
+      responses:
+        '201':
+          description: Pending attachment.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SupportAttachment'}
+        default:
+          $ref: '#/components/responses/Problem'
   /api/projects/{project_id}/support/conversations:
     parameters:
       - name: project_id
@@ -34461,6 +34614,12 @@ components:
         request_id: {type: string}
         project_id: {type: string}
         expires_at: {type: string, format: date-time}
+    SupportTyping:
+      type: object
+      additionalProperties: false
+      required: [typing]
+      properties:
+        typing: {type: boolean}
     DashboardMe:
       type: object
       additionalProperties: false
@@ -36914,6 +37073,24 @@ components:
       required: [plan]
       properties:
         plan: {type: string, enum: [plus, premium]}
+        quote:
+          $ref: '#/components/schemas/BillingUpgradeQuote'
+    BillingUpgradeQuote:
+      type: object
+      additionalProperties: false
+      required: [amount_due_cents, proration_date, renewal_date, reference]
+      properties:
+        amount_due_cents: {type: integer, format: int64, minimum: 0, description: Amount to charge now in USD cents.}
+        proration_date: {type: integer, format: int64, minimum: 1, description: Proration time in Unix seconds.}
+        renewal_date: {type: integer, format: int64, minimum: 1, description: Renewal time in Unix seconds.}
+        reference: {type: string, pattern: '^[0-9a-f]{64}$'}
+    BillingPlanPreview:
+      type: object
+      required: [status, quote]
+      properties:
+        status: {type: string, enum: [preview]}
+        quote:
+          $ref: '#/components/schemas/BillingUpgradeQuote'
     BillingPlanCheckoutSession:
       type: object
       required: [url]
@@ -39745,6 +39922,7 @@ components:
       additionalProperties: false
       required: [action, matched, succeeded, failed, results]
       properties:
+        operation_id: {type: string, description: "Background takeover or clear. Use this ID to check progress or cancel remaining work."}
         action: {type: string, enum: [assign, clear_playlist, reload, toast, set_tags, add_tags, remove_tags, takeover, takeover_clear, set_playlist_schedule, clear_playlist_schedule, reboot, display, display_clear, set_display_schedule, clear_display_schedule, set_reboot_schedule, clear_reboot_schedule, set_update_schedule, clear_update_schedule, clear_cache, restart_app, update, volume]}
         matched: {type: integer, minimum: 0}
         succeeded: {type: integer, minimum: 0}
@@ -41235,10 +41413,19 @@ components:
     MediaTagList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 500, description: "The tags, most files first, then by tag.", items: {type: object, additionalProperties: false, required: [tag, files], properties: {tag: {type: string}, files: {type: integer, minimum: 1, description: "How many of the selected ready files carry the tag."}}}}}}
     MediaList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 1000, items: {$ref: "#/components/schemas/Media"}, description: "Ready media items of the project, newest first."}, next_cursor: {anyOf: [{type: string}, {type: "null"}], description: "Opaque position of the last returned row while more rows remain; null on the last page. Pass it back as after."}, total: {type: integer, minimum: 0, description: "How many rows the list holds across all its pages under the same filters. Present on the first page (a request without after) and absent on later pages."}}}
     SupportHours: {"type": "object", "additionalProperties": false, "required": ["timezone", "start", "end", "weekdays", "excludes_bc_holidays"], "properties": {"timezone": {"type": "string"}, "start": {"type": "string"}, "end": {"type": "string"}, "weekdays": {"type": "array", "items": {"type": "string"}}, "excludes_bc_holidays": {"type": "boolean"}}}
-    SupportStatus: {"type": "object", "additionalProperties": false, "required": ["chat_allowed", "available", "staffed", "human_available", "hours", "human_wait_seconds", "docs_url"], "properties": {"chat_allowed": {"type": "boolean", "description": "This project can start or continue a conversation now. False where support chat is switched off in this environment."}, "available": {"type": "boolean"}, "staffed": {"type": "boolean"}, "human_available": {"type": "boolean", "description": "A person can join this chat on request: Enterprise and Legacy. Standard, Plus, Education and Premium get documentation and AI support."}, "hours": {"$ref": "#/components/schemas/SupportHours"}, "human_wait_seconds": {"type": "integer", "minimum": 0, "description": "Always 0: Luna answers right away on every plan. Removed in a later release."}, "docs_url": {"type": "string"}}}
-    SupportWrite: {"type": "object", "additionalProperties": false, "required": ["body"], "properties": {"body": {"type": "string", "minLength": 1, "maxLength": 4000}, "human_requested": {"type": "boolean", "default": false, "description": "Ask for a person, which pauses Luna and waits for staff. It counts only where a person can join (human_available: Enterprise and Legacy); on Standard and Plus it is ignored and Luna answers."}}}
+    SupportStatus: {"type": "object", "additionalProperties": false, "required": ["chat_allowed", "available", "staffed", "human_available", "hours", "human_wait_seconds", "docs_url"], "properties": {"chat_allowed": {"type": "boolean", "description": "This project can start or continue a conversation now. False where support chat is switched off in this environment."}, "available": {"type": "boolean"}, "staffed": {"type": "boolean"}, "next_open_at": {"type": "string", "format": "date-time", "description": "When outside office hours, the next instant the team is scheduled to return."}, "human_available": {"type": "boolean", "description": "A person can join this chat on request: Enterprise and Legacy. Standard, Plus, Education and Premium get documentation and AI support."}, "hours": {"$ref": "#/components/schemas/SupportHours"}, "human_wait_seconds": {"type": "integer", "minimum": 0, "description": "Always 0: Luna answers right away on every plan. Removed in a later release."}, "docs_url": {"type": "string"}}}
+    SupportAttachment:
+      type: object
+      additionalProperties: false
+      required: [id, name, content_type, size]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        content_type: {type: string, enum: [image/png, image/jpeg, image/webp, image/gif, application/pdf, text/plain]}
+        size: {type: integer, minimum: 1, maximum: 10485760}
+    SupportWrite: {"type": "object", "additionalProperties": false, "required": ["body"], "properties": {"attachment_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 4, "uniqueItems": true}, "body": {"type": "string", "description": "May be empty only with an attachment.", "maxLength": 4000}, "human_requested": {"type": "boolean", "default": false, "description": "Ask for a person, which pauses Luna and waits for staff. It counts only where a person can join (human_available: Enterprise and Legacy); on Standard and Plus it is ignored and Luna answers."}}}
     SupportConversation: {"type": "object", "additionalProperties": false, "required": ["id", "subject", "created_at", "updated_at", "last_sequence", "human_requested", "unread_staff", "closed"], "properties": {"organization_id": {"type": "string"}, "id": {"type": "string"}, "subject": {"type": "string"}, "created_at": {"type": "string", "format": "date-time"}, "updated_at": {"type": "string", "format": "date-time"}, "last_sequence": {"type": "integer", "minimum": 0}, "human_requested": {"type": "boolean"}, "unread_staff": {"type": "integer", "minimum": 0}, "closed": {"type": "boolean", "description": "History remains readable. A customer reply reopens confirmed and inactive closures."}, "closure_reason": {"type": "string", "enum": ["confirmed", "inactive", "staff", "customer"], "description": "Why the conversation closed. Absent on open or older conversations. Inactivity does not establish success."}}}
-    SupportMessage: {"type": "object", "additionalProperties": false, "required": ["id", "conversation_id", "sequence", "role", "author", "body", "created_at"], "properties": {"id": {"type": "string"}, "conversation_id": {"type": "string"}, "sequence": {"type": "integer", "minimum": 0}, "role": {"type": "string", "enum": ["customer", "staff", "ai", "system"]}, "author": {"type": "string"}, "avatar_url": {"type": "string", "format": "uri", "description": "Optional trusted Slack avatar for a staff reply. Use the screenRIG logo when absent."}, "body": {"type": "string"}, "created_at": {"type": "string", "format": "date-time"}}}
+    SupportMessage: {"type": "object", "additionalProperties": false, "required": ["id", "conversation_id", "sequence", "role", "author", "body", "created_at"], "properties": {"attachments": {"type": "array", "maxItems": 4, "items": {"$ref": "#/components/schemas/SupportAttachment"}}, "id": {"type": "string"}, "conversation_id": {"type": "string"}, "sequence": {"type": "integer", "minimum": 0}, "role": {"type": "string", "enum": ["customer", "staff", "ai", "system"]}, "author": {"type": "string"}, "avatar_url": {"type": "string", "format": "uri", "description": "Optional trusted Slack avatar for a staff reply. Use the screenRIG logo when absent."}, "body": {"type": "string"}, "created_at": {"type": "string", "format": "date-time"}}}
     SupportSubmission: {"type": "object", "additionalProperties": false, "required": ["conversation", "message"], "properties": {"conversation": {"$ref": "#/components/schemas/SupportConversation"}, "message": {"$ref": "#/components/schemas/SupportMessage"}}}
     SupportConversationList:
       type: object
@@ -43622,6 +43809,7 @@ components:
       description: >-
         The built-in cards library the Player carries (docs/player-compatibility.md §3.1): the library CalVer and each card's semver, whose major says which card placements the screen renders. Stored on the screen with the rest of player. Malformed entries are dropped one by one; it is never a 400.
       properties:
+        min_cardml: {type: integer, minimum: 1, maximum: 1000, description: "Lowest supported CardML level. Defaults to 1. Ignored if greater than cardml or when no positive level is declared."}
         cardml: {type: integer, minimum: 0, maximum: 1000, description: "CardML interpreter language level. With a positive level the backend selects the newest compatible retained revision within each pinned card major by CardML level and declared features. When none qualifies it omits the card with card_unavailable diagnostics. An explicit 0 reports that the Player cannot draw cards (a web Player whose page cannot run the card engine sends it): every card placement is omitted with card_unavailable. Omit it, or send a library alone, for bundled-library compatibility: the projection is unchanged."}
         features: {type: array, maxItems: 64, uniqueItems: true, items: {type: string, pattern: "^[A-Za-z][A-Za-z0-9-]{0,39}$"}, description: "CardML features implemented, including case-sensitive tickMs. Malformed entries are dropped individually."}
         library: {type: string, minLength: 1, maxLength: 40, description: "Cards library CalVer YY.MM.N."}
