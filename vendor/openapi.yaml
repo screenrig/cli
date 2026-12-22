@@ -26,7 +26,7 @@ info:
 
     No operation is currently deprecated, so responses emit no Deprecation, Sunset, or rel=deprecation Link lifecycle headers today.
 
-    Successful responses from routes that consume a disclosed fixed-window policy may include the optional RateLimit-Policy and RateLimit structured field list members when the request passes admission. Exact replays and deployments without shared admission can answer without them. Fixed-window rejections include them according to draft-ietf-httpapi-ratelimit-headers-11, an Internet-Draft rather than an RFC. Retry-After remains authoritative on 429. Fleet-global quotas, internal partition keys, concurrency capacity, and byte-budget capacity are not disclosed. Every operation with public fixed-window controls lists those controls in x-rate-limit-policies and names its optional admitted response headers in x-rate-limit-admitted-response-headers.
+    Successful responses from routes that consume a disclosed fixed-window policy may include the optional RateLimit-Policy and RateLimit structured field list members when the request passes admission. Exact replays and deployments without shared admission can answer without them. Fixed-window rejections include them according to draft-ietf-httpapi-ratelimit-headers-11, an Internet-Draft rather than an RFC. Retry-After remains authoritative on 429. Fleet-global quotas, internal partition keys, concurrency capacity, and byte-budget capacity are not disclosed. Every operation with public fixed-window controls lists those controls in x-rate-limit-policies and names its optional admitted response headers in x-rate-limit-admitted-response-headers. A policy that names screensPerUnit allows the larger of its quota and one request for every screensPerUnit of the organization's screens.
 
     Runtime mutation device budgets use fresh active paired-screen authority. Active paired devices behind one address have independent device budgets, without an aggregate address ceiling. Signed session parsing alone grants no exemption: failed authorization, invalid origins and malformed payloads remain address protected. Archived evidence retains its aggregate address ceiling. Nonwaiting runtime concurrency refusal returns 429 rate_limited with Retry-After 1, a service RateLimit entry and limit_kind runtime_concurrency.
 x-api-lifecycle:
@@ -3859,7 +3859,7 @@ paths:
         - RateLimit-Policy
         - RateLimit
       description: >-
-        Apply one action to screens selected by ID, tag, folder or audience. Selecting by tag or adding tags requires Premium (tags). Use a tag or folder for a selection larger than the request byte limit. The server checks the request before changing any screen and pins the resolved selection in bounded chunks for 24 hours. Keep the Idempotency-Key echoed in the response, including a key the server generated for you. Each step preserves the single-screen revisions, events, runtime signals and per-screen limits. Matched, succeeded and failed describe one page. Partial success is a normal result. For a 202 with next_cursor, repeat the same selector, action and key with next_cursor as after, including the string "0". Honor Retry-After. A pending page can have zero results and repeat the same cursor. A 200 finishes the selection. Saved pages replay exactly, including failures. Interrupted steps resume without repeating their effects. Starting an action counts as one hourly agent request. Continuations have their own per-minute limits and do not count toward the hourly budget. A direct takeover or takeover_clear uses one organization control request and retains the limit of 20 controls per screen per minute. For more than 100 screens, the action runs in the background even if the client disconnects. One such operation runs per project. Operation-Location gives its status URL. Use POST /api/operations/{id}/cancel with an Idempotency-Key to stop it. Cancelling stops remaining changes and leaves completed changes in place. The worker rechecks access as it advances. A fixed takeover end must allow at least five seconds plus one second per started group of 40 screens at admission. This is a minimum allowance. Use an open-ended takeover and clear it later when the end time is flexible. A takeover requires Plus (takeover). A project without it receives feature_not_in_plan (402) before any change. Every plan supports takeover_clear. Reload, toast, playlist schedules, reboot, display, display schedules and volume pause when their organization budget of 600 per minute is spent. An exhausted per-screen budget fails that screen alone. Assign and tag changes have no message budget. An assign, takeover or set_playlist_schedule that binds a playlist with a format incompatible with a screen's wall fails that screen alone with 409 playlist_format_mismatch. An assign whose playlist has an iframe src or application params that read a missing screen token adds a screen_fact_missing warning to that page (warnings, PlaylistWarning). A caller limited to screens (docs/screen-scope.md) selects by screen_ids or by folder, every screen inside its scope; a tag selector, a screen outside the scope or an unknown one refuses the whole action (outside_screen_scope) before anything is pinned or proposed. Assign, takeover, takeover_clear, set_playlist_schedule and clear_playlist_schedule that reach a protected screen become a review decided by a second approver (202 pending_review) at every access level; set_tags, add_tags, remove_tags, toast, display, display_clear, set_display_schedule, clear_display_schedule and volume on a protected screen are protected_target (409). A set_playlist_schedule action with a paused entry (a draft) is schedule change control, which the Enterprise plan includes with the Governance pack; a project whose plan lacks it is refused with feature_not_in_plan (402). A dashboard session takes only takeover, takeover_clear, set_update_schedule and clear_update_schedule here (any other action.type is invalid_request), and only as the project owner or a member who can approve (approver_required otherwise); it acts with Manage access, the person as actor and proposer.
+        Apply one action to screens selected by ID, tag, folder or audience. Selecting by tag or adding tags requires Premium (tags). Use a tag or folder for a selection larger than the request byte limit. The server checks the request before changing any screen and pins the resolved selection in bounded chunks for 24 hours. Keep the Idempotency-Key echoed in the response, including a key the server generated for you. Each step preserves the single-screen revisions, events, runtime signals and per-screen limits. Matched, succeeded and failed describe one page. Partial success is a normal result. For a 202 with next_cursor, repeat the same selector, action and key with next_cursor as after, including the string "0". Honor Retry-After. A pending page can have zero results and repeat the same cursor. A 200 finishes the selection. Saved pages replay exactly, including failures. Interrupted steps resume without repeating their effects. Starting an action counts as one hourly agent request. Continuations have their own per-minute limits and do not count toward the hourly budget. A direct takeover or takeover_clear uses one organization control request and retains the limit of 20 controls per screen per minute. For more than 100 screens, every action runs in the background even if the client disconnects, and the response carries operation_id. One takeover or takeover_clear operation runs per project at a time; other actions run beside it and beside each other. Projects advance independently. Takeovers start first and have worker slots kept for them; one organization's other operations take at most half of the rest. Operation-Location gives its status URL. Use POST /api/operations/{id}/cancel with an Idempotency-Key to stop it. Cancelling stops remaining changes and leaves completed changes in place. The worker rechecks access as it advances. A fixed takeover end must allow at least five seconds plus one second per started group of 40 screens at admission. This is a minimum allowance. Use an open-ended takeover and clear it later when the end time is flexible. A takeover requires Plus (takeover). A project without it receives feature_not_in_plan (402) before any change. Every plan supports takeover_clear. Reload, toast, playlist schedules, reboot, display, display schedules and volume pause when their organization budget of 600 per minute is spent. A background operation charges only per-screen budgets: an exhausted per-screen budget fails that screen alone. A background reload, reboot, restart_app or update is sent at 20 screens per second per organization, shared by all its operations. Assign and tag changes have no message budget. An assign, takeover or set_playlist_schedule that binds a playlist with a format incompatible with a screen's wall fails that screen alone with 409 playlist_format_mismatch. An assign whose playlist has an iframe src or application params that read a missing screen token adds a screen_fact_missing warning to that page (warnings, PlaylistWarning). A caller limited to screens (docs/screen-scope.md) selects by screen_ids or by folder, every screen inside its scope; a tag selector, a screen outside the scope or an unknown one refuses the whole action (outside_screen_scope) before anything is pinned or proposed. Assign, takeover, takeover_clear, set_playlist_schedule and clear_playlist_schedule that reach a protected screen become a review decided by a second approver (202 pending_review) at every access level; set_tags, add_tags, remove_tags, toast, display, display_clear, set_display_schedule, clear_display_schedule and volume on a protected screen are protected_target (409). A set_playlist_schedule action with a paused entry (a draft) is schedule change control, which the Enterprise plan includes with the Governance pack; a project whose plan lacks it is refused with feature_not_in_plan (402). A dashboard session takes takeover, takeover_clear, set_update_schedule, clear_update_schedule, reload, reboot, clear_cache, restart_app, update, display, display_clear and volume here (any other action.type is invalid_request). Takeover, takeover_clear and the update schedules need the project owner or a member who can approve (approver_required otherwise); the device actions need a member, as on the single-screen routes. It acts with Manage access, the person as actor and proposer.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -3882,7 +3882,7 @@ paths:
           description: Per-screen results. Partial success is a normal answer.
           headers:
             Operation-Location:
-              description: Status URL for a background takeover or takeover_clear. Use the same project.
+              description: Status URL for a background operation (more than 100 screens). Use the same project.
               schema: {type: string}
             Idempotency-Key:
               description: Retain this key for every continuation and exact retry.
@@ -3904,7 +3904,7 @@ paths:
           description: More screens remain (continue with next_cursor and the same Idempotency-Key and body, honoring Retry-After), or, with status pending_review, the action became a review under Propose access (docs/reviews.md), or at any access level because it reaches a screen in a protected screen folder (docs/screen-scope.md). Only assign, takeover, takeover_clear, set_playlist_schedule and clear_playlist_schedule become reviews; every other action is insufficient_access for Propose.
           headers:
             Operation-Location:
-              description: Status URL for a background takeover or takeover_clear. Use the same project.
+              description: Status URL for a background operation (more than 100 screens). Use the same project.
               schema: {type: string}
             Idempotency-Key:
               description: Retain this key for every continuation and exact retry.
@@ -6798,7 +6798,7 @@ paths:
     get:
       x-screenrig-access: read
       operationId: getScreenRebootSchedule
-      description: Returns reboot_schedule (null when none) and next_reboot_at, the start of the next window the backend reboots the screen at (null when there is none). The ETag is the screen revision.
+      description: Returns reboot_schedule (null when none) and next_reboot_at, when the backend next reboots the screen (null when there is none). The ETag is the screen revision.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -6835,7 +6835,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: 'Replaces the reboot schedule: enabled and 1 to 16 screenrig.schedule/v1 windows (days, start/end HH:MM, end <= start crosses midnight owned by the start day, whole day without edges), each 5 minutes to 24 hours long. At the start of each window in the screen''s effective_timezone the backend issues the same reboot POST /api/screens/{id}/reboot does, with source schedule in Screen.commands, screen.reboot_requested and the player.reboot details. A start inside a spring-forward gap fires at the first valid minute of the window; a window with no valid minute that day, because it lies wholly inside the gap, is skipped with screen.reboot_skipped reason window_missed (next_reboot_at shows the minute the gap ends). A fall-back repeat fires once per window per local date. A screen that is online is sent the reboot at once; an offline one keeps it queued only until its window ends (expires_at), so a late reboot never lands outside it. An occurrence never replaces a reboot a person asked for that still waits for the screen: it is skipped with screen.reboot_skipped reason reboot_pending. A timezone change cancels the scheduled reboots still waiting and moves next_reboot_at to the new zone. A reboot, scheduled or asked for, raises no screen_offline, display_disconnected or crashing alert for ten minutes after it is sent, and a notice for one of them that falls due in that time waits until the period ends plus its hold (a crashing notice is skipped as planned_reboot). enabled false keeps the windows and reboots nothing. Time windows that leave no gap, so that no start follows, are invalid_request. The screen''s host hint must declare the reboot capability, else 409 reboot_unsupported and nothing is stored; a screen that loses it later skips each window with screen.reboot_skipped and keeps its schedule. Appends screen.reboot_schedule_changed, bumps the revision (If-Match guards it), and never re-mints the manifest. The screen must be active.'
+      description: 'Replaces the reboot schedule: enabled and 1 to 16 screenrig.schedule/v1 windows (days, start/end HH:MM, end <= start crosses midnight owned by the start day, whole day without edges), each 5 minutes to 24 hours long. In each window in the screen''s effective_timezone, at the screen''s own instant, the backend issues the same reboot POST /api/screens/{id}/reboot does, with source schedule in Screen.commands, screen.reboot_requested and the player.reboot details. A start inside a spring-forward gap fires at the first valid minute of the window; a window with no valid minute that day, because it lies wholly inside the gap, is skipped with screen.reboot_skipped reason window_missed (next_reboot_at shows the minute the gap ends). A fall-back repeat fires once per window per local date. The screen''s instant is a fixed offset after the window opens, at most half the window and at most 30 minutes, the same for the screen in every window of the same length, so the screens that share a window reboot spread across its first half rather than at once; next_reboot_at shows it. A screen that is online is sent the reboot at once; an offline one keeps it queued only until its window ends (expires_at), so a late reboot never lands outside it. An occurrence never replaces a reboot a person asked for that still waits for the screen: it is skipped with screen.reboot_skipped reason reboot_pending. A timezone change cancels the scheduled reboots still waiting and moves next_reboot_at to the new zone. A reboot, scheduled or asked for, raises no screen_offline, display_disconnected or crashing alert for ten minutes after it is sent, and a notice for one of them that falls due in that time waits until the period ends plus its hold (a crashing notice is skipped as planned_reboot). enabled false keeps the windows and reboots nothing. Time windows that leave no gap, so that no start follows, are invalid_request. The screen''s host hint must declare the reboot capability, else 409 reboot_unsupported and nothing is stored; a screen that loses it later skips each window with screen.reboot_skipped and keeps its schedule. Appends screen.reboot_schedule_changed, bumps the revision (If-Match guards it), and never re-mints the manifest. The screen must be active.'
       security:
         - projectBearer: []
       parameters:
@@ -9010,9 +9010,11 @@ paths:
         - name: screenshot-org
           quota: 30
           windowSeconds: 60
+          screensPerUnit: 10
         - name: screenshot-ip
           quota: 30
           windowSeconds: 60
+          screensPerUnit: 10
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
@@ -11135,13 +11137,23 @@ paths:
         - name: playback-export-org
           quota: 30
           windowSeconds: 60
+          condition: export
         - name: playback-export-ip
           quota: 60
           windowSeconds: 60
+          condition: export
+        - name: playback-view-session
+          quota: 60
+          windowSeconds: 60
+          condition: dashboard_view
+        - name: playback-view-org
+          quota: 300
+          windowSeconds: 60
+          condition: dashboard_view
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: 'Per-play records: one row per accepted playback.media_started (or legacy playback.video_started) and one row per accepted playback.application_started (release_id set, media fields empty) of the calling project, oldest first by received_at, ties by insertion. from (inclusive) and to (exclusive) bound received_at; to defaults to now, from to 24 hours before to, and the range is at most 31 days (invalid_request otherwise). The newest 5 seconds are not returned yet: the effective to is at most now minus 5 seconds (settle lag), so a live tail never skips a row that commits behind its cursor. screen_id, media_id, playlist_id (the playlist the start was shown from), and tag (a screen tag the screen carried when the play was received) filter. A playlist_id page may hold fewer than limit rows, even none, with a next_cursor when a long stretch of plays of other playlists was scanned; null still ends the range. JSON is a page of at most limit rows (default 200, at most 1000) with next_cursor, null at the end of the range; pass it back as cursor with the same filters. order=desc (or before) pages newest first within the same range: next_cursor is then the cursor of the oldest returned row, null at the start of the range, and is passed back as before (exclusive) with the same filters; order=asc with before is refused with invalid_request naming order, and cursor with a newest-first page naming cursor. A newest-first page may hold fewer than limit rows, even none, with a next_cursor; null still ends it. A later page never skips a row that existed when the earlier page was read and does not repeat one, except that a start the Player re-sent after an unacknowledged report (the same play_id, received a moment later) can appear again on a later page. CSV exports are built client-side by paginating JSON pages. Every JSON page counts as one of the hourly agent requests of the organization and spends the playback-export-org (30 per minute) and playback-export-ip (60 per minute) budgets. Part of proof of play (play_totals, Solo or Plus; feature_not_in_plan, 402, otherwise); a file (format pdf) is log exports, part of the Premium plan (log_exports) too. Individual plays are kept for 72 hours on Solo, Plus, Premium and Education, or 90 days on Enterprise. Older receipts keep their original expiry. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise).'
+      description: 'Per-play records: one row per accepted playback.media_started (or legacy playback.video_started) and one row per accepted playback.application_started (release_id set, media fields empty) of the calling project, oldest first by received_at, ties by insertion. from (inclusive) and to (exclusive) bound received_at; to defaults to now, from to 24 hours before to, and the range is at most 31 days (invalid_request otherwise). The newest 5 seconds are not returned yet: the effective to is at most now minus 5 seconds (settle lag), so a live tail never skips a row that commits behind its cursor. screen_id, media_id, playlist_id (the playlist the start was shown from), and tag (a screen tag the screen carried when the play was received) filter. A playlist_id page may hold fewer than limit rows, even none, with a next_cursor when a long stretch of plays of other playlists was scanned; null still ends the range. JSON is a page of at most limit rows (default 200, at most 1000) with next_cursor, null at the end of the range; pass it back as cursor with the same filters. order=desc (or before) pages newest first within the same range: next_cursor is then the cursor of the oldest returned row, null at the start of the range, and is passed back as before (exclusive) with the same filters; order=asc with before is refused with invalid_request naming order, and cursor with a newest-first page naming cursor. A newest-first page may hold fewer than limit rows, even none, with a next_cursor; null still ends it. A later page never skips a row that existed when the earlier page was read and does not repeat one, except that a start the Player re-sent after an unacknowledged report (the same play_id, received a moment later) can appear again on a later page. CSV exports are built client-side by paginating JSON pages. Every JSON page counts as one of the hourly agent requests of the organization and spends the playback-export-org (30 per minute) and playback-export-ip (60 per minute) budgets (condition export). The first page and newer-plays tail of a dashboard session (no cursor or before, and not a file) spend playback-view-session (60 per minute) and playback-view-org (300 per minute) instead (condition dashboard_view). Part of proof of play (play_totals, Solo or Plus; feature_not_in_plan, 402, otherwise); a file (format pdf) is log exports, part of the Premium plan (log_exports) too. Individual plays are kept for 72 hours on Solo, Plus, Premium and Education, or 90 days on Enterprise. Older receipts keep their original expiry. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise).'
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -17172,6 +17184,7 @@ paths:
           in: query
           required: false
           schema: {type: integer, minimum: 1, maximum: 200, default: 100}
+        - {name: counts, in: query, required: false, schema: {type: boolean, default: true}, description: "false leaves counts out of the answer and skips counting the scope's open alerts, for a reader that pages the list and reads the counts elsewhere."}
       responses:
         '200':
           description: One page of alerts.
@@ -18696,13 +18709,14 @@ paths:
     post:
       operationId: completeNativePairingSession
       x-rate-limit-policies:
-        - name: native-pairing-complete-ip
+        - name: native-pairing-complete-invalid-ip
           quota: 30
           windowSeconds: 60
+          condition: invalid_credential
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Completes native pairing with a completion nonce and a compact JWS (op=pairing.complete) whose request_hash binds the exact pairing credential and completion nonce. No cookie is accepted or set. No ScreenRig-Device credential is issued. The player next mints ScreenRig-Session from a possession proof.
+      description: Completes native pairing with a completion nonce and a compact JWS (op=pairing.complete) whose request_hash binds the exact pairing credential and completion nonce. No cookie is accepted or set. No ScreenRig-Device credential is issued. The player next mints ScreenRig-Session from a possession proof. Only a refused completion (an unknown pairing credential, a failed proof, a wrong nonce) spends the per-address budget, so every Player behind one address completes; once that budget is spent, a refused completion is answered 429 while a valid one still completes.
       security:
         - nativePairingAuthorization: []
       requestBody:
@@ -18752,12 +18766,12 @@ paths:
       operationId: createNativeIdentityChallenge
       x-rate-limit-policies:
         - name: native-identity-challenge-ip
-          quota: 600
+          quota: 12000
           windowSeconds: 60
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Issues a short-lived nonce bound to one player public-key thumbprint. Cookies, query credentials, and Authorization are rejected.
+      description: Issues a short-lived nonce bound to one player public-key thumbprint. Cookies, query credentials, and Authorization are rejected. The per-address ceiling is sized for a site rather than a device, so 20,000 Players behind one address enrol (three challenges each) within minutes.
       requestBody:
         required: true
         content:
@@ -18801,13 +18815,14 @@ paths:
         - name: native-identity-session
           quota: 60
           windowSeconds: 60
-        - name: native-identity-session-ip
-          quota: 600
+        - name: native-identity-session-invalid-ip
+          quota: 60
           windowSeconds: 60
+          condition: invalid_credential
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Verifies a compact JWS (op=session.mint) against the enrolled public key and returns a signed seven-day ScreenRig-Session. Paired Players renew after one day with jitter through this same signed mint; renewal replaces the credential without closing an existing runtime stream. Renewal metadata is optional to readers and does not require a Player update. Cookies are neither accepted nor set. Exact Idempotency-Key replay precedes new abuse admission. An archived screen still mints a session so the player can show the archived glass. Session mint requires the exact durable project and screen binding established by signed completion; pending claim offers have no session authority. Exact replay rechecks that binding and rejects retired identities. A stored session the screen has moved past (a hold, adoption, replace or recovery changed its content generation or the key's binding) is never returned; the request is a fresh mint attempt, which the spent proof of an exact retry fails (proof_invalid) and a new proof under the same or a new Idempotency-Key passes.
+      description: Verifies a compact JWS (op=session.mint) against the enrolled public key and returns a signed seven-day ScreenRig-Session. Paired Players renew after one day with jitter through this same signed mint; renewal replaces the credential without closing an existing runtime stream. Renewal metadata is optional to readers and does not require a Player update. Cookies are neither accepted nor set. Exact Idempotency-Key replay precedes new abuse admission. An archived screen still mints a session so the player can show the archived glass. Session mint requires the exact durable project and screen binding established by signed completion; pending claim offers have no session authority. Exact replay rechecks that binding and rejects retired identities. A stored session the screen has moved past (a hold, adoption, replace or recovery changed its content generation or the key's binding) is never returned; the request is a fresh mint attempt, which the spent proof of an exact retry fails (proof_invalid) and a new proof under the same or a new Idempotency-Key passes. A verified key spends only its own budget, never one shared by its address, so every Player behind one address mints; only a refused proof (forged, spent or unknown key) spends the per-address budget, and once it is spent a refused proof is answered 429 while a valid one still mints.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -18859,14 +18874,15 @@ paths:
         - name: screen-link-session
           quota: 60
           windowSeconds: 60
-        - name: screen-link-session-ip
-          quota: 600
+        - name: screen-link-session-invalid-ip
+          quota: 60
           windowSeconds: 60
+          condition: invalid_credential
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
       description: >-
-        Mints a seven-day ScreenRig-Session from the screen link secret in the Player's address (the srsl_ value after #screen= in https://play.<domain>/player/#screen=…), for a browser that keeps no storage. The Player sends the secret on every load and again to renew; it holds no key and no pairing. The session's device-key claim carries the link's id, so replacing or deleting the link ends it at the API and at the edge at once. Cookies are neither accepted nor set. Exact Idempotency-Key replay precedes new abuse admission. An archived screen still mints so the Player can show the archived glass. A replaced, deleted or unknown link is screen_link_invalid (401, action clear_lkg). A present host replaces the stored host hint; player replaces the stored player.
+        Mints a seven-day ScreenRig-Session from the screen link secret in the Player's address (the srsl_ value after #screen= in https://play.<domain>/player/#screen=…), for a browser that keeps no storage. The Player sends the secret on every load and again to renew; it holds no key and no pairing. The session's device-key claim carries the link's id, so replacing or deleting the link ends it at the API and at the edge at once. Cookies are neither accepted nor set. Exact Idempotency-Key replay precedes new abuse admission. An archived screen still mints so the Player can show the archived glass. A replaced, deleted or unknown link is screen_link_invalid (401, action clear_lkg). A present host replaces the stored host hint; player replaces the stored player. A live link spends only its own budget; only a link that names no screen spends the per-address budget, and once it is spent such a link is answered 429 while a live link behind the same address still mints.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -19178,7 +19194,7 @@ paths:
         description: Trusted player/runtime origin
     post:
       operationId: postRuntimeScreenshotCommit
-      description: The edge Worker's final call for a Player's PUT /screen/screenshot, after it wrote the image at the key the upload named. The origin checks the stored object (its size, its SHA-256 where the store reports one, then the bytes themselves, which must be the still WebP the body names) and commits it as the screen's one slot, publishes screen.screenshot_ready and judges the picture, as the PUT of the same bytes did. A missing or different object is invalid_request, a capture that is not the pending one resource_conflict.
+      description: The edge Worker's final call for a Player's PUT /screen/screenshot, after it wrote the image at the key the upload named. The origin checks the stored object and commits it as the screen's one slot, publishes screen.screenshot_ready and judges the picture, as the PUT of the same bytes did. A commit of a reserved direct key that carries width and height, which the Worker read from the still's WebP header, is checked without reading the image (its exact size and the SHA-256 it was written with); any other commit reads the object back, which must be the still WebP the body names. A missing or different object is invalid_request, a capture that is not the pending one resource_conflict. The commit has a per-device budget of its own, so an upload's preflight, reservation and commit each count once.
       security:
         - pairedRuntimeCookie: []
         - nativeSessionAuthorization: []
@@ -19195,6 +19211,8 @@ paths:
                 object_key: {type: string, description: The reserved key. Required for a direct upload.}
                 sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
                 bytes: {type: integer, minimum: 1, maximum: 2097152}
+                width: {type: integer, minimum: 1, maximum: 16384, description: 'The still''s width from its WebP header. Sent with height or not at all.'}
+                height: {type: integer, minimum: 1, maximum: 16384, description: 'The still''s height from its WebP header. Sent with width or not at all.'}
       responses:
         '204':
           description: The image is the screen's current screenshot.
@@ -22229,7 +22247,7 @@ paths:
         description: Backend-owned project dashboard origin
     get:
       operationId: getFleetIntelligence
-      description: A daily briefing for the current project on Plus and above. Give a screen for its health and optionally a playlist for publish readiness, or a pending review for change analysis. Screen-scoped members can read their own screens and visible reviews. Advice never changes alerts or applies commands. When analyzed is false, findings use local rules only. A partial briefing covers only available evidence.
+      description: A daily briefing for the current project on Plus and above. Give a screen for its health and optionally a playlist for publish readiness, or a pending review for change analysis. Without either, the briefing is the project's incidents only, from its open alerts (at most 2,000) grouped by folder and condition, findings of kind incident; screens and healthy are then 0 because no device sample is assessed, and level is the highest incident level or unknown. Screen-scoped members can read their own screens and visible reviews. Advice never changes alerts or applies commands. When analyzed is false, findings use local rules only. A partial briefing covers only available evidence.
       security:
         - dashboardSession: []
       parameters:
@@ -27654,7 +27672,7 @@ paths:
         - RateLimit-Policy
         - RateLimit
       description: >-
-        Apply one action to screens selected by ID, tag, folder or audience. Selecting by tag or adding tags requires Premium (tags). Use a tag or folder for a selection larger than the request byte limit. The server checks the request before changing any screen and pins the resolved selection in bounded chunks for 24 hours. Keep the Idempotency-Key echoed in the response, including a key the server generated for you. Each step preserves the single-screen revisions, events, runtime signals and per-screen limits. Matched, succeeded and failed describe one page. Partial success is a normal result. For a 202 with next_cursor, repeat the same selector, action and key with next_cursor as after, including the string "0". Honor Retry-After. A pending page can have zero results and repeat the same cursor. A 200 finishes the selection. Saved pages replay exactly, including failures. Interrupted steps resume without repeating their effects. Starting an action counts as one hourly agent request. Continuations have their own per-minute limits and do not count toward the hourly budget. A direct takeover or takeover_clear uses one organization control request and retains the limit of 20 controls per screen per minute. For more than 100 screens, the action runs in the background even if the client disconnects. One such operation runs per project. Operation-Location gives its status URL. Use POST /api/operations/{id}/cancel with an Idempotency-Key to stop it. Cancelling stops remaining changes and leaves completed changes in place. The worker rechecks access as it advances. A fixed takeover end must allow at least five seconds plus one second per started group of 40 screens at admission. This is a minimum allowance. Use an open-ended takeover and clear it later when the end time is flexible. A takeover requires Plus (takeover). A project without it receives feature_not_in_plan (402) before any change. Every plan supports takeover_clear. Reload, toast, playlist schedules, reboot, display, display schedules and volume pause when their organization budget of 600 per minute is spent. An exhausted per-screen budget fails that screen alone. Assign and tag changes have no message budget. An assign, takeover or set_playlist_schedule that binds a playlist with a format incompatible with a screen's wall fails that screen alone with 409 playlist_format_mismatch. An assign whose playlist has an iframe src or application params that read a missing screen token adds a screen_fact_missing warning to that page (warnings, PlaylistWarning). A caller limited to screens (docs/screen-scope.md) selects by screen_ids or by folder, every screen inside its scope; a tag selector, a screen outside the scope or an unknown one refuses the whole action (outside_screen_scope) before anything is pinned or proposed. Assign, takeover, takeover_clear, set_playlist_schedule and clear_playlist_schedule that reach a protected screen become a review decided by a second approver (202 pending_review) at every access level; set_tags, add_tags and remove_tags on a protected screen are protected_target (409). A set_playlist_schedule action with a paused entry (a draft) is schedule change control, which the Enterprise plan includes with the Governance pack; a project whose plan lacks it is refused with feature_not_in_plan (402).
+        Apply one action to screens selected by ID, tag, folder or audience. Selecting by tag or adding tags requires Premium (tags). Use a tag or folder for a selection larger than the request byte limit. The server checks the request before changing any screen and pins the resolved selection in bounded chunks for 24 hours. Keep the Idempotency-Key echoed in the response, including a key the server generated for you. Each step preserves the single-screen revisions, events, runtime signals and per-screen limits. Matched, succeeded and failed describe one page. Partial success is a normal result. For a 202 with next_cursor, repeat the same selector, action and key with next_cursor as after, including the string "0". Honor Retry-After. A pending page can have zero results and repeat the same cursor. A 200 finishes the selection. Saved pages replay exactly, including failures. Interrupted steps resume without repeating their effects. Starting an action counts as one hourly agent request. Continuations have their own per-minute limits and do not count toward the hourly budget. A direct takeover or takeover_clear uses one organization control request and retains the limit of 20 controls per screen per minute. For more than 100 screens, every action runs in the background even if the client disconnects, and the response carries operation_id. One takeover or takeover_clear operation runs per project at a time; other actions run beside it and beside each other. Projects advance independently. Takeovers start first and have worker slots kept for them; one organization's other operations take at most half of the rest. Operation-Location gives its status URL. Use POST /api/operations/{id}/cancel with an Idempotency-Key to stop it. Cancelling stops remaining changes and leaves completed changes in place. The worker rechecks access as it advances. A fixed takeover end must allow at least five seconds plus one second per started group of 40 screens at admission. This is a minimum allowance. Use an open-ended takeover and clear it later when the end time is flexible. A takeover requires Plus (takeover). A project without it receives feature_not_in_plan (402) before any change. Every plan supports takeover_clear. Reload, toast, playlist schedules, reboot, display, display schedules and volume pause when their organization budget of 600 per minute is spent. A background operation charges only per-screen budgets: an exhausted per-screen budget fails that screen alone. A background reload, reboot, restart_app or update is sent at 20 screens per second per organization, shared by all its operations. Assign and tag changes have no message budget. An assign, takeover or set_playlist_schedule that binds a playlist with a format incompatible with a screen's wall fails that screen alone with 409 playlist_format_mismatch. An assign whose playlist has an iframe src or application params that read a missing screen token adds a screen_fact_missing warning to that page (warnings, PlaylistWarning). A caller limited to screens (docs/screen-scope.md) selects by screen_ids or by folder, every screen inside its scope; a tag selector, a screen outside the scope or an unknown one refuses the whole action (outside_screen_scope) before anything is pinned or proposed. Assign, takeover, takeover_clear, set_playlist_schedule and clear_playlist_schedule that reach a protected screen become a review decided by a second approver (202 pending_review) at every access level; set_tags, add_tags and remove_tags on a protected screen are protected_target (409). A set_playlist_schedule action with a paused entry (a draft) is schedule change control, which the Enterprise plan includes with the Governance pack; a project whose plan lacks it is refused with feature_not_in_plan (402).
       security:
         - projectBearer: []
       parameters:
@@ -27678,7 +27696,7 @@ paths:
           description: Per-screen results. Partial success is a normal answer.
           headers:
             Operation-Location:
-              description: Status URL for a background takeover or takeover_clear. Use the same project.
+              description: Status URL for a background operation (more than 100 screens). Use the same project.
               schema: {type: string}
             Idempotency-Key:
               description: Retain this key for every continuation and exact retry.
@@ -27701,7 +27719,7 @@ paths:
           description: More screens remain (continue with next_cursor and the same Idempotency-Key and body, honoring Retry-After), or, with status pending_review, the action became a review under Propose access (docs/reviews.md), or at any access level because it reaches a screen in a protected screen folder (docs/screen-scope.md). Only assign, takeover, takeover_clear, set_playlist_schedule and clear_playlist_schedule become reviews; every other action is insufficient_access for Propose.
           headers:
             Operation-Location:
-              description: Status URL for a background takeover or takeover_clear. Use the same project.
+              description: Status URL for a background operation (more than 100 screens). Use the same project.
               schema: {type: string}
             Idempotency-Key:
               description: Retain this key for every continuation and exact retry.
@@ -28862,13 +28880,23 @@ paths:
         - name: playback-export-org
           quota: 30
           windowSeconds: 60
+          condition: export
         - name: playback-export-ip
           quota: 60
           windowSeconds: 60
+          condition: export
+        - name: playback-view-session
+          quota: 60
+          windowSeconds: 60
+          condition: dashboard_view
+        - name: playback-view-org
+          quota: 300
+          windowSeconds: 60
+          condition: dashboard_view
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: 'Per-play records: one row per accepted playback.media_started (or legacy playback.video_started) and one row per accepted playback.application_started (release_id set, media fields empty) of the calling project, oldest first by received_at, ties by insertion. from (inclusive) and to (exclusive) bound received_at; to defaults to now, from to 24 hours before to, and the range is at most 31 days (invalid_request otherwise). The newest 5 seconds are not returned yet: the effective to is at most now minus 5 seconds (settle lag), so a live tail never skips a row that commits behind its cursor. screen_id, media_id, playlist_id (the playlist the start was shown from), and tag (a screen tag the screen carried when the play was received) filter. A playlist_id page may hold fewer than limit rows, even none, with a next_cursor when a long stretch of plays of other playlists was scanned; null still ends the range. JSON is a page of at most limit rows (default 200, at most 1000) with next_cursor, null at the end of the range; pass it back as cursor with the same filters. order=desc (or before) pages newest first within the same range: next_cursor is then the cursor of the oldest returned row, null at the start of the range, and is passed back as before (exclusive) with the same filters; order=asc with before is refused with invalid_request naming order, and cursor with a newest-first page naming cursor. A newest-first page may hold fewer than limit rows, even none, with a next_cursor; null still ends it. A later page never skips a row that existed when the earlier page was read and does not repeat one, except that a start the Player re-sent after an unacknowledged report (the same play_id, received a moment later) can appear again on a later page. CSV exports are built client-side by paginating JSON pages. Every JSON page counts as one of the hourly agent requests of the organization and spends the playback-export-org (30 per minute) and playback-export-ip (60 per minute) budgets. Part of proof of play (play_totals, Solo or Plus; feature_not_in_plan, 402, otherwise). Individual plays are kept for 72 hours on Solo, Plus, Premium and Education, or 90 days on Enterprise. Older receipts keep their original expiry. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise).'
+      description: 'Per-play records: one row per accepted playback.media_started (or legacy playback.video_started) and one row per accepted playback.application_started (release_id set, media fields empty) of the calling project, oldest first by received_at, ties by insertion. from (inclusive) and to (exclusive) bound received_at; to defaults to now, from to 24 hours before to, and the range is at most 31 days (invalid_request otherwise). The newest 5 seconds are not returned yet: the effective to is at most now minus 5 seconds (settle lag), so a live tail never skips a row that commits behind its cursor. screen_id, media_id, playlist_id (the playlist the start was shown from), and tag (a screen tag the screen carried when the play was received) filter. A playlist_id page may hold fewer than limit rows, even none, with a next_cursor when a long stretch of plays of other playlists was scanned; null still ends the range. JSON is a page of at most limit rows (default 200, at most 1000) with next_cursor, null at the end of the range; pass it back as cursor with the same filters. order=desc (or before) pages newest first within the same range: next_cursor is then the cursor of the oldest returned row, null at the start of the range, and is passed back as before (exclusive) with the same filters; order=asc with before is refused with invalid_request naming order, and cursor with a newest-first page naming cursor. A newest-first page may hold fewer than limit rows, even none, with a next_cursor; null still ends it. A later page never skips a row that existed when the earlier page was read and does not repeat one, except that a start the Player re-sent after an unacknowledged report (the same play_id, received a moment later) can appear again on a later page. CSV exports are built client-side by paginating JSON pages. Every JSON page counts as one of the hourly agent requests of the organization and spends the playback-export-org (30 per minute) and playback-export-ip (60 per minute) budgets (condition export). The first page and newer-plays tail of a dashboard session (no cursor or before, and not a file) spend playback-view-session (60 per minute) and playback-view-org (300 per minute) instead (condition dashboard_view). Part of proof of play (play_totals, Solo or Plus; feature_not_in_plan, 402, otherwise). Individual plays are kept for 72 hours on Solo, Plus, Premium and Education, or 90 days on Enterprise. Older receipts keep their original expiry. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise).'
       security:
         - projectBearer: []
       parameters:
@@ -29966,6 +29994,7 @@ paths:
           in: query
           required: false
           schema: {type: integer, minimum: 1, maximum: 200, default: 100}
+        - {name: counts, in: query, required: false, schema: {type: boolean, default: true}, description: "false leaves counts out of the answer and skips counting the scope's open alerts, for a reader that pages the list and reads the counts elsewhere."}
       responses:
         '200':
           description: One page of alerts.
@@ -39511,7 +39540,7 @@ components:
         kiosk: {$ref: "#/components/schemas/ScreenKiosk"}
         reboot_schedule: {$ref: "#/components/schemas/ScreenRebootSchedule"}
         update_schedule: {$ref: "#/components/schemas/ScreenUpdateSchedule"}
-        next_reboot_at: {type: string, format: date-time, description: "The start of the next window the backend reboots the screen at (PUT /api/screens/{id}/reboot-schedule); on a day a spring-forward gap swallows a whole window it is the minute the gap ends, and that occurrence is skipped (screen.reboot_skipped, window_missed). Absent while the screen has no enabled reboot schedule, and while it is archived. Read-only."}
+        next_reboot_at: {type: string, format: date-time, description: "When the backend next reboots the screen: its fixed offset, at most half the window and at most 30 minutes, after the start of its next window (PUT /api/screens/{id}/reboot-schedule); on a day a spring-forward gap swallows a whole window it is the minute the gap ends, and that occurrence is skipped (screen.reboot_skipped, window_missed). Absent while the screen has no enabled reboot schedule, and while it is archived. Read-only."}
         commands: {type: array, maxItems: 10, items: {$ref: "#/components/schemas/ScreenCommand"}, description: "The reboots and reloads asked of this screen, oldest first, newest last, at most 10 (the oldest that are no longer waiting drop first; GET /api/screens/{id}/commands lists every one). Absent when the screen has none. Read-only: POST reboot and reload add to it, POST /api/screens/{id}/commands/{command_id}/cancel cancels a queued entry."}
         suspension: {$ref: "#/components/schemas/ScreenSuspension"}
         stack_status: {$ref: "#/components/schemas/ScreenStackStatus"}
@@ -39922,7 +39951,7 @@ components:
       additionalProperties: false
       required: [action, matched, succeeded, failed, results]
       properties:
-        operation_id: {type: string, description: "Background takeover or clear. Use this ID to check progress or cancel remaining work."}
+        operation_id: {type: string, description: "Background operation for more than 100 screens (kind fleet_takeover for takeover and takeover_clear, fleet_action otherwise). Use this ID to check progress or cancel remaining work."}
         action: {type: string, enum: [assign, clear_playlist, reload, toast, set_tags, add_tags, remove_tags, takeover, takeover_clear, set_playlist_schedule, clear_playlist_schedule, reboot, display, display_clear, set_display_schedule, clear_display_schedule, set_reboot_schedule, clear_reboot_schedule, set_update_schedule, clear_update_schedule, clear_cache, restart_app, update, volume]}
         matched: {type: integer, minimum: 0}
         succeeded: {type: integer, minimum: 0}
@@ -42427,7 +42456,7 @@ components:
     AlertList:
       type: object
       additionalProperties: false
-      required: [items, next_cursor, counts]
+      required: [items, next_cursor]
       properties:
         inbox_project_ids: {type: array, items: {type: string}, description: "Only for scope=inbox. Full memberships in projects with screens enabled, including projects without alerts."}
         items: {type: array, maxItems: 200, items: {$ref: "#/components/schemas/Alert"}, description: "Alerts on this page; open alerts come first, newest first."}
@@ -42436,7 +42465,7 @@ components:
           type: object
           additionalProperties: false
           required: [open, attention]
-          description: Open alerts across the requested scope, whatever the page and filters.
+          description: Open alerts across the requested scope, whatever the page and filters. On every page unless the request set counts=false.
           properties:
             open: {type: integer, minimum: 0}
             attention: {type: integer, minimum: 0}
@@ -45458,7 +45487,7 @@ components:
       required: [enabled, windows]
       properties:
         enabled: {type: boolean}
-        windows: {type: array, minItems: 1, maxItems: 16, items: {$ref: "#/components/schemas/DisplayWindow"}, description: "Reboot windows: the backend reboots the screen at the start of each, in the screen timezone. Each is 5 minutes to 24 hours long."}
+        windows: {type: array, minItems: 1, maxItems: 16, items: {$ref: "#/components/schemas/DisplayWindow"}, description: "Reboot windows, in the screen timezone: the backend reboots the screen once in each, at its own fixed offset after the window opens (at most half the window and at most 30 minutes; next_reboot_at shows it). Each is 5 minutes to 24 hours long."}
     ScreenRebootSchedule:
       type: object
       additionalProperties: false
@@ -45488,7 +45517,7 @@ components:
       required: [reboot_schedule, next_reboot_at]
       properties:
         reboot_schedule: {anyOf: [{$ref: "#/components/schemas/ScreenRebootSchedule"}, {type: "null"}], description: "Windows in which the backend reboots the screen; null when no schedule is set."}
-        next_reboot_at: {anyOf: [{type: string, format: date-time}, {type: "null"}], description: "The start of the next window the backend reboots the screen at; null with no enabled schedule."}
+        next_reboot_at: {anyOf: [{type: string, format: date-time}, {type: "null"}], description: "When the backend next reboots the screen: its fixed offset, at most half the window and at most 30 minutes, after the start of its next window; null with no enabled schedule."}
     ScreenDisplayOverride:
       type: object
       additionalProperties: false
