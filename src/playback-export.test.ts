@@ -282,33 +282,42 @@ test("playback list --format csv exports the daily aggregates and walks past the
   const json = await cli(["--json", "playback", "list", "--format", "json"], transport, env);
   assert.equal(json.envelope.data.items.length, 1);
 
-  // Multi-page aggregate walk across the 200-row JSON cap with boundary-day deduplication.
-  const allRows = [
-    ...Array.from({ length: 199 }, (_, index) => ({
-      screen_id: `scr_${String(index).padStart(3, "0")}`, media_id: "med_A", filename: index === 0 ? "=cmd.mp4" : "clip.mp4",
-      primitive: "video", day: "2026-08-14", play_count: 1, last_page_id: "clip", last_manifest_revision: "1",
-      first_started_at: "2026-08-14T10:00:00Z", last_started_at: "2026-08-14T11:00:00Z",
-    })),
-    {
-      screen_id: "scr_000", media_id: "med_A", filename: "clip.mp4", primitive: "video", day: "2026-08-13", play_count: 2,
-      last_page_id: "clip", last_manifest_revision: "1", first_started_at: "2026-08-13T10:00:00Z", last_started_at: "2026-08-13T11:00:00Z",
-    },
-    {
-      screen_id: "scr_001", media_id: "med_A", filename: "clip.mp4", primitive: "video", day: "2026-08-13", play_count: 4,
-      last_page_id: "clip", last_manifest_revision: "1", first_started_at: "2026-08-13T12:00:00Z", last_started_at: "2026-08-13T13:00:00Z",
-    },
-  ];
+  // 260 rows on one UTC day: the backend answers 200 with next_cursor, then the last 60 with null.
+  const oneDay = Array.from({ length: 260 }, (_, index) => ({
+    screen_id: `scr_${String(index).padStart(3, "0")}`, media_id: "med_A", filename: index === 0 ? "=cmd.mp4" : "clip.mp4",
+    primitive: "video", day: "2026-08-14", play_count: 1, last_page_id: "clip", last_manifest_revision: "1",
+    first_started_at: "2026-08-14T10:00:00Z", last_started_at: "2026-08-14T11:00:00Z",
+  }));
   const paged = new FakeTransport().on("GET", "/api/playback", (req) => {
-    const filtered = allRows.filter((row) => (!req.query?.day_from || row.day >= req.query.day_from) && (!req.query?.day_to || row.day <= req.query.day_to));
-    return { status: 200, headers: {}, body: { items: filtered.slice(0, 200) } };
+    const start = req.query?.cursor === "ac_200" ? 200 : 0;
+    assert.ok(!req.query?.cursor || req.query.cursor === "ac_200");
+    return { status: 200, headers: {}, body: { items: oneDay.slice(start, start + 200), next_cursor: start === 0 ? "ac_200" : null } };
   });
-  const big = await cli(["--json", "playback", "list", "--day-from", "2026-08-10", "--day-to", "2026-08-14", "--format", "csv", "--output", "big.csv"], paged, env);
+  const big = await cli(["--json", "playback", "list", "--screen-id", "scr_000", "--day", "2026-08-14", "--format", "csv", "--output", "big.csv"], paged, env);
   assert.equal(big.code, ExitCode.Success, big.stdout);
-  assert.equal(big.envelope.data.rows, 201);
+  assert.equal(big.envelope.data.rows, 260);
   assert.equal(paged.calls.length, 2);
-  assert.equal(paged.calls[1]?.query?.day_to, "2026-08-13");
+  assert.equal(paged.calls[0]?.query?.cursor, undefined);
+  assert.equal(paged.calls[1]?.query?.cursor, "ac_200");
+  assert.equal(paged.calls[1]?.query?.day, "2026-08-14", "the cursor continues with the same filters");
+  assert.equal(paged.calls[1]?.query?.screen_id, "scr_000");
   const bigCsv = await readFile(path.join(env.cwd, "big.csv"), "utf8");
   assert.match(bigCsv, /,'=cmd\.mp4,/, "formula-guarded aggregate cell");
+
+  // A full page with no next_cursor key is a backend that does not page the route: fail, never cut the export short.
+  const unpaged = new FakeTransport().on("GET", "/api/playback", () => ({ status: 200, headers: {}, body: { items: oneDay.slice(0, 200) } }));
+  const refusedPage = await cli(["--json", "playback", "list", "--format", "csv", "--output", "unpaged.csv"], unpaged, env);
+  assert.equal(refusedPage.code, ExitCode.Unexpected, refusedPage.stdout);
+  assert.match(refusedPage.envelope.error!.detail, /without next_cursor/);
+  // A short page without it still ends the export.
+  const short = new FakeTransport().on("GET", "/api/playback", () => ({ status: 200, headers: {}, body: { items: oneDay.slice(0, 3) } }));
+  const shortRun = await cli(["--json", "playback", "list", "--format", "csv", "--output", "short.csv"], short, env);
+  assert.equal(shortRun.envelope.data.rows, 3);
+  // A cursor repeated by the server stops the export instead of looping.
+  const stuck = new FakeTransport().on("GET", "/api/playback", () => ({ status: 200, headers: {}, body: { items: oneDay.slice(0, 200), next_cursor: "ac_200" } }));
+  const stuckRun = await cli(["--json", "playback", "list", "--format", "csv", "--output", "stuck.csv"], stuck, env);
+  assert.equal(stuckRun.code, ExitCode.Unexpected, stuckRun.stdout);
+  assert.equal(stuck.calls.length, 2);
 });
 
 function readStoreZip(zip: Uint8Array): Map<string, string> {
@@ -329,37 +338,31 @@ function readStoreZip(zip: Uint8Array): Map<string, string> {
   return files;
 }
 
-test("playback list --format xlsx walks past the 200-row JSON cap and writes every aggregate row", async () => {
+test("playback list --format xlsx follows next_cursor past the 200-row page limit and writes every aggregate row", async () => {
   const env = await enrolled();
+  const row = (index: number, day: string, filename: string, count: number) => ({
+    screen_id: `scr_${String(index).padStart(3, "0")}`, media_id: "med_A", filename,
+    primitive: "video", day, play_count: count, last_page_id: "clip", last_manifest_revision: "1",
+    first_started_at: `${day}T10:00:00Z`, last_started_at: `${day}T11:00:00Z`,
+  });
   const allRows = [
-    ...Array.from({ length: 199 }, (_, index) => ({
-      screen_id: `scr_${String(index).padStart(3, "0")}`, media_id: "med_A", filename: index === 0 ? "first-page.mp4" : "clip.mp4",
-      primitive: "video", day: "2026-08-14", play_count: 1, last_page_id: "clip", last_manifest_revision: "1",
-      first_started_at: "2026-08-14T10:00:00Z", last_started_at: "2026-08-14T11:00:00Z",
-    })),
-    {
-      screen_id: "scr_000", media_id: "med_A", filename: "second-page-a.mp4", primitive: "video", day: "2026-08-13", play_count: 2,
-      last_page_id: "clip", last_manifest_revision: "1", first_started_at: "2026-08-13T10:00:00Z", last_started_at: "2026-08-13T11:00:00Z",
-    },
-    {
-      screen_id: "scr_001", media_id: "med_A", filename: "second-page-b.mp4", primitive: "video", day: "2026-08-13", play_count: 4,
-      last_page_id: "clip", last_manifest_revision: "1", first_started_at: "2026-08-13T12:00:00Z", last_started_at: "2026-08-13T13:00:00Z",
-    },
-    {
-      screen_id: "scr_002", media_id: "med_B", filename: "second-page-c.mp4", primitive: "image", day: "2026-08-12", play_count: 7,
-      last_page_id: "poster", last_manifest_revision: "2", first_started_at: "2026-08-12T08:00:00Z", last_started_at: "2026-08-12T09:00:00Z",
-    },
+    ...Array.from({ length: 199 }, (_, index) => row(index, "2026-08-14", index === 0 ? "first-page.mp4" : "clip.mp4", 1)),
+    row(0, "2026-08-13", "second-page-a.mp4", 2),
+    row(1, "2026-08-13", "second-page-b.mp4", 4),
+    row(2, "2026-08-12", "second-page-c.mp4", 7),
   ];
   const paged = new FakeTransport().on("GET", "/api/playback", (req) => {
     assert.equal(req.query?.format, undefined, "XLSX export reads JSON only");
-    const filtered = allRows.filter((row) => (!req.query?.day_from || row.day >= req.query.day_from) && (!req.query?.day_to || row.day <= req.query.day_to));
-    return { status: 200, headers: {}, body: { items: filtered.slice(0, 200) } };
+    const start = req.query?.cursor ? Number(req.query.cursor.replace(/^ac_/, "")) : 0;
+    const items = allRows.slice(start, start + 200);
+    return { status: 200, headers: {}, body: { items, next_cursor: start + items.length < allRows.length ? `ac_${start + items.length}` : null } };
   });
   const result = await cli(["--json", "playback", "list", "--day-from", "2026-08-10", "--day-to", "2026-08-14", "--format", "xlsx", "--output", "big.xlsx"], paged, env);
   assert.equal(result.code, ExitCode.Success, result.stdout);
   assert.equal(result.envelope.data.format, "xlsx");
-  assert.equal(paged.calls.length, 2, "walks past the 200-row JSON cap");
-  assert.equal(paged.calls[1]?.query?.day_to, "2026-08-13");
+  assert.equal(paged.calls.length, 2, "follows next_cursor past the 200-row page limit");
+  assert.equal(paged.calls[1]?.query?.cursor, "ac_200");
+  assert.equal(paged.calls[1]?.query?.day_to, "2026-08-14");
   const xlsxBytes = new Uint8Array(await readFile(path.join(env.cwd, "big.xlsx")));
   assert.deepEqual([...xlsxBytes.subarray(0, 4)], [0x50, 0x4b, 0x03, 0x04]);
   const entries = readStoreZip(xlsxBytes);
@@ -438,7 +441,7 @@ test("a CSV export that fails partway keeps complete rows beside the target and 
   }));
   const brokenAggregates = new FakeTransport().on("GET", "/api/playback", (): TransportResponse => {
     aggregateCalls += 1;
-    if (aggregateCalls === 1) return { status: 200, headers: {}, body: { items: fullDay } };
+    if (aggregateCalls === 1) return { status: 200, headers: {}, body: { items: fullDay, next_cursor: "ac_200" } };
     throw networkError("aggregate page failed");
   });
   const daily = await cli(["--json", "playback", "list", "--day-from", "2026-08-01", "--format", "csv", "--output", "daily.csv"], brokenAggregates, env);

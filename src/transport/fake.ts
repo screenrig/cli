@@ -622,11 +622,13 @@ export function memoryBackend(options: {
   transport.on("GET", "/api/playback", (req) => {
     if (req.query?.format && req.query.format !== "json") return playbackInvalid(req, "format must be json or pdf");
     if (req.query?.day && (req.query.day_from || req.query.day_to)) return playbackInvalid(req, "day excludes day_from and day_to");
-    const items = playbackItems.filter((item) => aggregateMatches(item, req));
+    const matching = playbackItems.filter((item) => aggregateMatches(item, req));
+    const start = req.query?.cursor ? Number(req.query.cursor.replace(/^ac_/, "")) : 0;
+    const items = matching.slice(start, start + 200);
     return {
       status: 200,
       headers: { "x-request-id": req.headers?.["x-request-id"] ?? "req_playback" },
-      body: { items },
+      body: { items, next_cursor: start + items.length < matching.length ? `ac_${start + items.length}` : null },
     };
   });
 

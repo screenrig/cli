@@ -1814,6 +1814,7 @@ export interface PlaybackAggregate {
 
 export interface PlaybackAggregateList {
   items: PlaybackAggregate[];
+  next_cursor: string | null;
 }
 
 export const TEMPORARY_PROTOCOL_VERSION = "screenrig.cli.adapter/0";

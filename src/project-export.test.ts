@@ -75,6 +75,7 @@ function fakeApi(calls: Calls, overrides: Partial<Record<string, unknown>> = {})
             play_count: 4, last_page_id: "p1", last_manifest_revision: "1",
             first_started_at: "2026-10-28T10:00:00Z", last_started_at: "2026-10-28T12:00:00Z",
           }],
+          next_cursor: null,
         };
       }
       if (pathName === "/api/playback/plays") {

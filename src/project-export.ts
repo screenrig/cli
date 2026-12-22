@@ -2,8 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
-import type { PlaybackAggregate, PlaybackPlay } from "./adapters/protocol.js";
-import { AGGREGATE_CSV_COLUMNS, PLAY_CSV_COLUMNS, PLAYS_LIMIT_MAX, aggregateCsvRecord, csvRecord, playCsvRecord, walkAggregatePages } from "./playback-export.js";
+import type { PlaybackPlay } from "./adapters/protocol.js";
+import { AGGREGATE_CSV_COLUMNS, PLAY_CSV_COLUMNS, PLAYS_LIMIT_MAX, aggregateCsvRecord, aggregatePageOf, csvRecord, playCsvRecord, walkAggregatePages, type AggregatePage } from "./playback-export.js";
 import { CliError } from "./problems.js";
 import { REPORT_MAX_ROWS, appendReportTable, isReportTable, renderReportCsv, tableFromJson, type ReportTable } from "./report-format.js";
 
@@ -469,12 +469,11 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
   });
 
   await section("plays and alerts", async () => {
-    // Aggregates: walk GET /api/playback JSON pages and write RFC 4180 CSV locally.
-    const fetchAggregates = async (query: { day_from?: string; day_to?: string }): Promise<PlaybackAggregate[]> =>
-      asArray(asRecord(await api.get("/api/playback", query)).items) as unknown as PlaybackAggregate[];
-    const firstAggregates = await fetchAggregates({ day_from: uptimeFrom, day_to: today });
+    // Aggregates: follow next_cursor through GET /api/playback JSON pages and write RFC 4180 CSV locally.
+    const fetchAggregates = async (cursor?: string): Promise<AggregatePage> =>
+      aggregatePageOf(await api.get("/api/playback", { day_from: uptimeFrom, day_to: today, ...(cursor ? { cursor } : {}) }), "playback aggregates");
     const aggregateRows: string[] = [csvRecord(AGGREGATE_CSV_COLUMNS)];
-    for await (const batch of walkAggregatePages({ day_from: uptimeFrom, day_to: today }, firstAggregates, fetchAggregates)) {
+    for await (const batch of walkAggregatePages(await fetchAggregates(), fetchAggregates)) {
       for (const row of batch) aggregateRows.push(aggregateCsvRecord(row));
     }
     await writeAtomic(resolveExportPath(root, "data/play-aggregates.csv"), aggregateRows.join(""));

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { rename, rm, stat } from "node:fs/promises";
 import type { Writable } from "node:stream";
 import type { PlaybackAggregate, PlaybackPlay } from "./adapters/protocol.js";
-import { CliError, fileError, networkError, usageError } from "./problems.js";
+import { CliError, fileError, networkError, unexpectedResponseError, usageError } from "./problems.js";
 import { openTempFile } from "./temp-file.js";
 import { normalizeInstant } from "./screen-control.js";
 import type { TransportByteStream } from "./transport/types.js";
@@ -16,8 +16,6 @@ export const PLAYS_LIMIT_MAX = 1000;
 export const AGGREGATE_MAX_DAYS = 366;
 /** GET /api/playback returns at most 200 aggregate rows per JSON request. */
 export const AGGREGATE_PAGE_LIMIT = 200;
-/** Default lookback window when walking multi-page aggregates without --day-from. */
-export const AGGREGATE_DEFAULT_DAYS = 31;
 /** --all follows next_cursor for at most this many pages (each one a request). */
 export const PLAYS_ALL_MAX_PAGES = 50;
 export const PLAYS_CURSOR_PATTERN = /^pc_[A-Za-z0-9_-]{1,512}$/;
@@ -177,74 +175,48 @@ export function aggregateCsvRecord(row: Partial<PlaybackAggregate>): string {
   ]);
 }
 
-/** UTC YYYY-MM-DD calendar day prior to `day`. */
-export function previousUtcDay(day: string): string {
-  return new Date(Date.parse(`${day}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
-}
-
-/** UTC YYYY-MM-DD calendar day shifted by `days` (negative walks backward). */
-export function shiftUtcDay(day: string, days: number): string {
-  return new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+/** One JSON page of GET /api/playback: its rows and the cursor of the next page, absent on the last. */
+export interface AggregatePage {
+  items: PlaybackAggregate[];
+  next?: string;
 }
 
 /**
- * Walk GET /api/playback JSON pages from newest day backward when a page hits
- * the 200-row JSON cap, deduplicating by (day, screen_id, media_id).
+ * Reads a GET /api/playback body. The contract makes next_cursor a string or
+ * null; a full page without it came from a backend that does not page the
+ * route, and reading it as the last page would cut the export short unnoticed.
+ */
+export function aggregatePageOf(body: unknown, what: string, requestId?: string): AggregatePage {
+  const { items, next_cursor: next } = (body && typeof body === "object" ? body : {}) as { items?: unknown; next_cursor?: unknown };
+  if (!Array.isArray(items)) {
+    throw unexpectedResponseError(`The ${what} export returned an unexpected JSON response.`, requestId);
+  }
+  if (typeof next === "string" && next !== "") return { items: items as PlaybackAggregate[], next };
+  if (next === null || (next === undefined && items.length < AGGREGATE_PAGE_LIMIT)) return { items: items as PlaybackAggregate[] };
+  throw unexpectedResponseError(
+    `The ${what} export returned ${items.length} rows without next_cursor, so it cannot tell whether more rows follow.`,
+    requestId,
+    "Update the backend or the CLI so both page GET /api/playback by next_cursor.",
+  );
+}
+
+/**
+ * Walk GET /api/playback by next_cursor from the first page to the last: the
+ * backend continues after the last row it sent, with the same filters, even
+ * inside one UTC day that holds more than the 200-row page limit.
  */
 export async function* walkAggregatePages(
-  bounds: { day?: string; day_from?: string; day_to?: string },
-  firstItems: readonly PlaybackAggregate[],
-  fetchPage: (query: { day_from?: string; day_to?: string }) => Promise<PlaybackAggregate[]>,
+  first: AggregatePage,
+  fetchPage: (cursor: string) => Promise<AggregatePage>,
 ): AsyncGenerator<PlaybackAggregate[]> {
-  const seen = new Set<string>();
-  const unseen = (rows: readonly PlaybackAggregate[]): PlaybackAggregate[] => {
-    const out: PlaybackAggregate[] = [];
-    for (const row of rows) {
-      const key = `${row.day}|${row.screen_id}|${row.media_id}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(row);
-    }
-    return out;
-  };
-  let items = [...firstItems];
-  if (bounds.day !== undefined || items.length < AGGREGATE_PAGE_LIMIT) {
-    const fresh = unseen(items);
-    if (fresh.length > 0) yield fresh;
-    return;
-  }
-  const newestDay = items[0]?.day;
-  const floorDay = bounds.day_from ?? (newestDay ? shiftUtcDay(newestDay, -(AGGREGATE_DEFAULT_DAYS - 1)) : undefined);
-  let cursorDayTo = bounds.day_to;
+  let page = first;
   for (;;) {
-    let oldestDay = items[0]?.day ?? "";
-    for (const row of items) {
-      if (row.day && (!oldestDay || row.day < oldestDay)) oldestDay = row.day;
-    }
-    if (!oldestDay || (floorDay !== undefined && oldestDay <= floorDay)) {
-      const fresh = unseen(floorDay === undefined ? items : items.filter((row) => row.day >= floorDay));
-      if (fresh.length > 0) yield fresh;
-      return;
-    }
-    let nextDayTo: string;
-    if (cursorDayTo !== undefined && oldestDay === cursorDayTo) {
-      // Every row of this page shares cursorDayTo; emit all of them and move to the prior day.
-      const fresh = unseen(items);
-      if (fresh.length > 0) yield fresh;
-      nextDayTo = previousUtcDay(oldestDay);
-    } else {
-      // oldestDay may have been cut off mid-day by the 200-row cap; refetch from oldestDay downward.
-      const fresh = unseen(items.filter((row) => row.day > oldestDay));
-      if (fresh.length > 0) yield fresh;
-      nextDayTo = oldestDay;
-    }
-    if (floorDay !== undefined && nextDayTo < floorDay) return;
-    cursorDayTo = nextDayTo;
-    items = await fetchPage({ ...(floorDay !== undefined ? { day_from: floorDay } : {}), day_to: cursorDayTo });
-    if (items.length < AGGREGATE_PAGE_LIMIT) {
-      const fresh = unseen(items);
-      if (fresh.length > 0) yield fresh;
-      return;
+    if (page.items.length > 0) yield page.items;
+    const cursor = page.next;
+    if (cursor === undefined) return;
+    page = await fetchPage(cursor);
+    if (page.next === cursor) {
+      throw unexpectedResponseError("The playback aggregates export got the same next_cursor twice and stopped instead of repeating a page.");
     }
   }
 }

@@ -241,7 +241,7 @@ paths:
       security: []
       summary: Send a website contact message
       description: >-
-        Anonymous same-origin JSON intake for the website contact form. Requires the website Origin and an Idempotency-Key of 20-128 letters, digits, hyphens or underscores. Creates no account or session. Saves the message and reply email before acknowledging it; the support worker delivers them to the configured support Slack channel. The visitor-supplied email is contact information, never identity proof. Exact retries return the same acknowledgement without another delivery; a changed body with the same key is idempotency_mismatch. At most 10 new messages per client IP per hour (IPv6 grouped by /64), 3 per email per day and 200 globally per hour; all requests share a 120-per-IP-per-minute limit. Retry-After is authoritative. Messages remain queued during delivery failures; delivered records expire after 30 days. The default purpose is sales. Only buying inquiries are accepted there. The separate notice form accepts privacy, legal and contractual notices and specific vulnerability reports. Both forms require a matching classification at confidence 0.8 or higher. A mismatch returns 422 submission_rejected with errors[0].reason (sales, notice, support, recovery, deletion, solicitation, bounty or other) and directions. Customers recover sign-in access at /dashboard/login and delete their own account at /dashboard/me. Unavailable screening returns 500 submission_screening_unavailable with Retry-After. Neither refusal saves or forwards the message.
+        Anonymous same-origin JSON intake for the website contact form. Requires the website Origin and an Idempotency-Key of 20-128 letters, digits, hyphens or underscores. Creates no account or session. Saves the message and reply email before acknowledging it; the support worker delivers them to the configured support Slack channel. The visitor-supplied email is contact information, never identity proof. Exact retries return the same acknowledgement without another delivery; a changed body with the same key is idempotency_mismatch. At most 10 new messages per client IP per hour (IPv6 grouped by /64), 3 per email per day and 200 globally per hour; all requests share a 120-per-IP-per-minute limit. Retry-After is authoritative. Messages remain queued during delivery failures; delivered records expire after 30 days. The default purpose is sales. Only buying inquiries are accepted there. The separate notice form accepts privacy, legal and contractual notices and specific vulnerability reports. Both forms require a matching classification at confidence 0.8 or higher. A mismatch returns 422 submission_rejected with errors[0].reason (sales, notice, support, recovery, deletion, solicitation, bounty or other) and directions. Customers recover sign-in access at /dashboard/login and delete their own account at /dashboard/me. Unavailable screening returns 500 submission_screening_unavailable with Retry-After. A request from a country screenRIG does not support, or from Tor, returns 403 country_not_supported. No refusal saves or forwards the message.
       parameters:
         - name: Origin
           in: header
@@ -895,7 +895,7 @@ paths:
         description: Backend-owned project dashboard origin
     post:
       operationId: startDashboardSignupPasskey
-      description: Starts a five-minute registration ceremony for a self-serve signup, bound to the normalized email address and the display name. It creates nothing and sends no mail. An address a live person holds, verified or not, returns 409 account_exists; an address at a domain whose organization signs in through an identity provider returns 403 sso_required; an invalid address or name returns 400 invalid_request with field errors. A server running dashboard development authentication returns passkeys_disabled. Limited per client address.
+      description: Starts a five-minute registration ceremony for a self-serve signup, bound to the normalized email address and the display name. It creates nothing and sends no mail. An address a live person holds, verified or not, returns 409 account_exists; an address at a domain whose organization signs in through an identity provider returns 403 sso_required; an invalid address or name returns 400 invalid_request with field errors. A request from a country screenRIG does not support, or from Tor, returns 403 country_not_supported. A server running dashboard development authentication returns passkeys_disabled. Limited per client address.
       security: []
       requestBody:
         required: true
@@ -2021,7 +2021,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Creates a new project and its first agent through explicit bundled-CLI enrollment, even when the contact address already belongs to a person or project. The contact email stays unverified and grants no authority; malformed addresses return invalid_request. Queues an enrollment invitation in the same transaction. project_name is optional; omission uses a readable two-word name. organization_name is optional; omitted, or sent as the placeholder Screens, the organization is named after the contact address (a company domain, else the person's part of the address), and after a project_name sent alone. Exact idempotent replay precedes rate limits. Persist the permanent credential before reporting success; its replay envelope expires at issuance_expires_at and later retries return credential_issuance_expired. The idempotency record lasts 24 hours.
+      description: Creates a new project and its first agent through explicit bundled-CLI enrollment, even when the contact address already belongs to a person or project. The contact email stays unverified and grants no authority; malformed addresses return invalid_request. Queues an enrollment invitation in the same transaction. project_name is optional; omission uses a readable two-word name. organization_name is optional; omitted, or sent as the placeholder Screens, the organization is named after the contact address (a company domain, else the person's part of the address), and after a project_name sent alone. A request from a country screenRIG does not support, or from Tor, returns 403 country_not_supported. Exact idempotent replay precedes that check and rate limits. Persist the permanent credential before reporting success; its replay envelope expires at issuance_expires_at and later retries return credential_issuance_expired. The idempotency record lasts 24 hours.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -11094,7 +11094,7 @@ paths:
       x-screenrig-access: read
       operationId: listPlaybackAggregates
       description: >-
-        Daily playback aggregates, part of play totals (play_totals, Solo or Plus; feature_not_in_plan, 402, otherwise), and a file (format pdf) is log exports, part of the Premium plan (log_exports) too. JSON returns at most 200 rows and is not rate limited. CSV and XLSX exports are built client-side from JSON reads. Counts as one of the hourly agent requests of the organization. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise).
+        Daily playback aggregates, part of play totals (play_totals, Solo or Plus; feature_not_in_plan, 402, otherwise), and a file (format pdf) is log exports, part of the Premium plan (log_exports) too. JSON returns at most 200 rows a page with next_cursor, null at the end of the range; pass it back as cursor with the same filters until it is null (a day with more than 200 screen and media rows spans pages). JSON is not rate limited. CSV and XLSX exports are built client-side by following next_cursor. Counts as one of the hourly agent requests of the organization. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise).
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -11104,6 +11104,7 @@ paths:
         - $ref: '#/components/parameters/PlaybackDay'
         - $ref: '#/components/parameters/PlaybackDayFrom'
         - $ref: '#/components/parameters/PlaybackDayTo'
+        - $ref: '#/components/parameters/PlaybackAggregatesCursor'
         - $ref: '#/components/parameters/PlaybackFormat'
       responses:
         '200':
@@ -28837,7 +28838,7 @@ paths:
       x-screenrig-access: read
       operationId: listPlaybackAggregatesInProject
       description: >-
-        Daily playback aggregates, part of play totals (play_totals, Solo or Plus; feature_not_in_plan, 402, otherwise), and a file (format pdf) is log exports, part of the Premium plan (log_exports) too. JSON returns at most 200 rows and is not rate limited. CSV and XLSX exports are built client-side from JSON reads. Counts as one of the hourly agent requests of the organization. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise).
+        Daily playback aggregates, part of play totals (play_totals, Solo or Plus; feature_not_in_plan, 402, otherwise), and a file (format pdf) is log exports, part of the Premium plan (log_exports) too. JSON returns at most 200 rows a page with next_cursor, null at the end of the range; pass it back as cursor with the same filters until it is null (a day with more than 200 screen and media rows spans pages). JSON is not rate limited. CSV and XLSX exports are built client-side by following next_cursor. Counts as one of the hourly agent requests of the organization. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise).
       security:
         - projectBearer: []
       parameters:
@@ -28846,6 +28847,7 @@ paths:
         - $ref: '#/components/parameters/PlaybackDay'
         - $ref: '#/components/parameters/PlaybackDayFrom'
         - $ref: '#/components/parameters/PlaybackDayTo'
+        - $ref: '#/components/parameters/PlaybackAggregatesCursor'
         - $ref: '#/components/parameters/PlaybackFormat'
       responses:
         '200':
@@ -31315,6 +31317,7 @@ components:
     PlaybackDayTo: {name: day_to, in: query, required: false, schema: {type: string, format: date, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, description: "Last UTC day, inclusive. Excludes day."}
     ReportFormat: {name: format, in: query, required: false, schema: {type: string, enum: [json, pdf], default: json}, description: "json (default) returns the report as JSON. pdf returns the same rows as a PDF file attachment served by the edge (every page of a paged report, up to 50000 rows). CSV and XLSX files are built client-side from the JSON response."}
     ReportKind: {name: kind, in: path, required: true, schema: {type: string, enum: [fleet_health, fleet_intelligence, uptime, publishing, alerts, alert_log, proof_of_play]}, description: "The report kind (GET /api/reports)."}
+    PlaybackAggregatesCursor: {name: cursor, in: query, required: false, schema: {type: string, pattern: "^ac_"}, description: "next_cursor of the previous page, with the same filters. Opaque."}
     PlaybackFormat: {name: format, in: query, required: false, schema: {type: string, enum: [json, pdf]}, description: "json (default) or pdf. pdf writes the first 50000 rows of the same list as an edge-served PDF and is a log export, part of the Premium plan (log_exports; feature_not_in_plan, 402, otherwise). CSV and XLSX exports are built client-side from JSON reads."}
     PlaysFrom: {name: from, in: query, required: false, schema: {type: string, format: date-time}, description: "Inclusive lower bound on received_at. Defaults to 24 hours before to."}
     PlaysTo: {name: to, in: query, required: false, schema: {type: string, format: date-time}, description: "Exclusive upper bound on received_at. Defaults to now. to - from is at most 31 days."}
@@ -40947,7 +40950,7 @@ components:
         last_manifest_revision: {type: string, description: "Manifest revision the Player reported for the most recent start counted in this row."}
         first_started_at: {type: string, format: date-time, description: "When the earliest start counted in this row was received."}
         last_started_at: {type: string, format: date-time, description: "When the latest start counted in this row was received."}
-    PlaybackAggregateList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 200, items: {$ref: "#/components/schemas/PlaybackAggregate"}, description: "Daily playback rows, one per screen, media and UTC day, newest days first."}}}
+    PlaybackAggregateList: {type: object, additionalProperties: false, required: [items, next_cursor], properties: {items: {type: array, maxItems: 200, items: {$ref: "#/components/schemas/PlaybackAggregate"}, description: "Daily playback rows, one per screen, media and UTC day, newest days first."}, next_cursor: {anyOf: [{type: string}, {type: "null"}], description: Pass back as cursor for the next page; null at the end of the range.}}}
     PlaybackPlay:
       type: object
       additionalProperties: false
@@ -46265,6 +46268,7 @@ x-problem-codes:
   - guest_not_allowed
   - ip_not_allowed
   - country_not_allowed
+  - country_not_supported
   - managed_member
   - organization_admin_member
   - member_owns_projects

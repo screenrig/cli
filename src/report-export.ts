@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import { rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
-import type { PlaybackAggregate, PlaybackAggregateList } from "./adapters/protocol.js";
+import type { PlaybackAggregate } from "./adapters/protocol.js";
 import type { ApiClient } from "./client.js";
 import { flagString } from "./command-input.js";
 import type { ParsedArgs } from "./command-input.js";
 import { successEnvelope } from "./envelope.js";
-import { walkAggregatePages } from "./playback-export.js";
+import { aggregatePageOf, walkAggregatePages, type AggregatePage } from "./playback-export.js";
 import { usageError, unexpectedResponseError } from "./problems.js";
 import { openTempFile } from "./temp-file.js";
 import {
@@ -226,25 +226,20 @@ async function fetchLocalTable(
 
   if (request.path === "/api/playback") {
     let requestId: string | undefined;
-    const fetchPage = async (dayQuery: { day?: string; day_from?: string; day_to?: string }): Promise<PlaybackAggregate[]> => {
+    const fetchPage = async (cursor?: string): Promise<AggregatePage> => {
       const response = await client.call({
         method: "GET",
         path: "/api/playback",
-        query: { screen_id: baseQuery.screen_id, media_id: baseQuery.media_id, ...dayQuery },
+        query: { screen_id: baseQuery.screen_id, media_id: baseQuery.media_id, day: baseQuery.day, day_from: baseQuery.day_from, day_to: baseQuery.day_to, cursor },
         omitResponseBody: true,
       });
       requestId = response.headers["x-request-id"] ?? requestId;
-      const body = response.body;
-      if (!body || typeof body !== "object" || !Array.isArray((body as Partial<PlaybackAggregateList>).items)) {
-        throw unexpectedResponseError(`The ${request.what} export returned an unexpected JSON response.`, requestId);
-      }
-      return (body as PlaybackAggregateList).items;
+      return aggregatePageOf(response.body, request.what, requestId);
     };
     const bounds = { day: baseQuery.day, day_from: baseQuery.day_from, day_to: baseQuery.day_to };
-    const firstItems = await fetchPage(bounds);
     const items: PlaybackAggregate[] = [];
     let truncated = false;
-    for await (const batch of walkAggregatePages(bounds, firstItems, fetchPage)) {
+    for await (const batch of walkAggregatePages(await fetchPage(), fetchPage)) {
       const room = REPORT_MAX_ROWS - items.length;
       if (batch.length > room) {
         items.push(...batch.slice(0, room));

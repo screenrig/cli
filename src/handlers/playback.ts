@@ -3,9 +3,9 @@ import { isResourceID } from "../generated/resource-ids.js";
 import { screenTag } from "../screen-fleet.js";
 import { formatResultContext } from "../project-context.js";
 import { normalizeInstant } from "../screen-control.js";
-import { AGGREGATE_CSV_COLUMNS, AGGREGATE_MAX_DAYS, CsvStreamFailure, PLAY_CSV_COLUMNS, PLAYS_ALL_MAX_PAGES, PLAYS_LIMIT_MAX, PLAYS_SETTLE_MS, aggregateCsvRecord, csvRecord, playCsvRecord, playbackExportBudget, playsCursor, playsLimit, playsRange, unusedPath, walkAggregatePages, writeCsvFile, writeCsvStdout } from "../playback-export.js";
+import { AGGREGATE_CSV_COLUMNS, AGGREGATE_MAX_DAYS, CsvStreamFailure, PLAY_CSV_COLUMNS, PLAYS_ALL_MAX_PAGES, PLAYS_LIMIT_MAX, PLAYS_SETTLE_MS, aggregateCsvRecord, aggregatePageOf, csvRecord, playCsvRecord, playbackExportBudget, playsCursor, playsLimit, playsRange, unusedPath, walkAggregatePages, writeCsvFile, writeCsvStdout, type AggregatePage } from "../playback-export.js";
 import { shellQuote } from "../temp-file.js";
-import { type PlaybackAggregate, type PlaybackAggregateList, type PlaybackPlay, type PlaybackPlayList } from "../adapters/protocol.js";
+import { type PlaybackPlay, type PlaybackPlayList } from "../adapters/protocol.js";
 import { flagBool, flagString, type ParsedArgs } from "../command-input.js";
 import { ApiClient, requireToken } from "../client.js";
 import { resolveConfig } from "../config.js";
@@ -345,8 +345,8 @@ async function playbackPlaysCsvExport(
 }
 
 /**
- * Local CSV export from GET /api/playback JSON (walking day_to backward when
- * a page hits the 200-row JSON cap), written atomically or streamed to stdout.
+ * Local CSV export from GET /api/playback JSON (following next_cursor past the
+ * 200-row page limit), written atomically or streamed to stdout.
  */
 async function playbackAggregatesCsvExport(
   args: ParsedArgs,
@@ -359,26 +359,22 @@ async function playbackAggregatesCsvExport(
   const outputPath = toStdout ? undefined : await resolveDownloadOutput(runtime.cwd(), "./playback-aggregates.csv", args.flags);
   const client = clientFor(runtime, args, resolved.apiUrl, requireToken(resolved.token));
 
-  const fetchPage = async (dayQuery: { day?: string; day_from?: string; day_to?: string }): Promise<PlaybackAggregate[]> => {
+  const fetchPage = async (cursor?: string): Promise<AggregatePage> => {
     const response = await client.call({
       method: "GET",
       path: "/api/playback",
-      query: { screen_id: query.screen_id, media_id: query.media_id, ...dayQuery },
+      query: { ...query, cursor },
       omitResponseBody: true,
     });
-    const body = response.body;
-    if (!body || typeof body !== "object" || !Array.isArray((body as Partial<PlaybackAggregateList>).items)) {
-      throw unexpectedResponseError(`The ${what} export returned an unexpected JSON response.`, client.requestId);
-    }
-    return (body as PlaybackAggregateList).items;
+    return aggregatePageOf(response.body, what, client.requestId);
   };
 
-  const firstItems = await fetchPage({ day: query.day, day_from: query.day_from, day_to: query.day_to });
+  const firstPage = await fetchPage();
   const encoder = new TextEncoder();
   const body: TransportByteStream = {
     async *[Symbol.asyncIterator]() {
       yield encoder.encode(csvRecord(AGGREGATE_CSV_COLUMNS));
-      for await (const batch of walkAggregatePages(query, firstItems, fetchPage)) {
+      for await (const batch of walkAggregatePages(firstPage, fetchPage)) {
         yield encoder.encode(batch.map(aggregateCsvRecord).join(""));
       }
     },
