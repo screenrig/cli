@@ -1617,6 +1617,7 @@
       super(reason);
       this.reason = reason;
     }
+    reason;
   };
   function captureRequestMessage(binding, options = {}) {
     return {
@@ -2889,6 +2890,7 @@
     constructor(bridge) {
       this.bridge = bridge;
     }
+    bridge;
     scanHandlers = /* @__PURE__ */ new Set();
     peopleHandlers = /* @__PURE__ */ new Set();
     soundHandlers = /* @__PURE__ */ new Set();
@@ -3481,6 +3483,7 @@
       this.unsubscribe = this.host.addMessageListener((event) => this.onMessage(event));
       this.unsubscribeErrors = (_b = (_a2 = this.host).addErrorListener) == null ? void 0 : _b.call(_a2, (error) => this.forwardError(error));
     }
+    nativeParentOrigin;
     readyState = "inert";
     context = null;
     capabilities = { ...EMPTY_CAPABILITIES };
@@ -4272,6 +4275,7 @@
       this.windowLike = windowLike;
       this.parent = windowLike.parent;
     }
+    windowLike;
     parent;
     addMessageListener(listener) {
       const wrapped = (event) => listener(event);
