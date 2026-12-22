@@ -14,6 +14,10 @@ info:
 
     A project member or agent can be limited to screen folders (each with every folder inside it) and single screens (screen_scope, docs/screen-scope.md). Such a caller reads and acts on its screens only: lists leave the others out, a route that names a screen, folder, selector or audience outside the scope answers 403 outside_screen_scope (an unknown id answers the same, and a write is refused whole, never narrowed), and routes that are not about screens or content are refused the same way. A member limited to screens who cannot approve reviews does not change what plays (403 approver_required). A protected screen folder (ScreenFolder.protected) makes every change that reaches its screens a review decided by a second approver, answered 202 pending_review at every access level; changes with no review form answer 409 protected_target.
 
+    A new account may have to confirm its email address before it can do anything. An enrolled project is then read-only until its person accepts the enrollment invitation: other requests answer 403 email_verification_required. Ask the person to open the email from screenRIG, then repeat the request.
+
+    As a security precaution screenRIG can pause some changes for up to 12 hours: deleting, moving, archiving, suspending or replacing screens, deleting content, moving or deleting a project, moving items to another project and inviting people through agents and service clients; and new API keys, webhooks, triggers, agent connections, sign-in settings and bulk exports for everybody. They answer 403 protection_active with errors[0].until; publishing, takeovers and reads work as usual unless the answer says that agents and API keys can only read.
+
     Requests are never charged. An organization's agents, CLI sessions, service clients and MCP tool calls together make up to its plan's agent requests a minute and an hour across all its projects: 60 a minute and 120 an hour on Standard and Solo, 60 and 240 on Plus, 60 and 720 on Education and Premium, 300 and 10,000 on Enterprise (BillingUsageAllowance.requests_per_minute and requests_per_hour). For the 7 days after an organization is created it may make 60 a minute and 3,600 an hour on any plan below Enterprise. Both are fixed windows, and a request the minute refuses does not count toward the hour. Every request made with a project bearer counts except: card data and key/value writes and deletes (they keep their own per-minute write rate), GET /api/operations/{id}, screen messages (toast, reload, play-page, identify, screenshot and its status, and the live view routes), GET /api/project, GET /api/projects, GET /api/project/moves, GET /api/project/deletion-preview, /api/agents/self and its disconnect, the object context reads (GET /api/context and below), and the GET /api/billing reads. The dashboard, Players, incoming key/value webhook and overlay trigger posts (each has its own limit), listen-stream events and outbound webhook deliveries do not count. A request over the cap is 429 rate_limited with Retry-After (the seconds until the refusing window ends), RateLimit and RateLimit-Policy headers (policy names api-request-org-minute and api-request-org), and a detail naming the window, the plan's rate and the next plan's; past the hour below Enterprise the hint also names the next plan's hourly cap and where an organization admin changes plan. The agent waits and retries. Admitted counted responses carry the same RateLimit headers. Screens keep playing and the dashboard keeps working at the cap.
 
     A project bearer's GET /api/billing/balance carries ScreenRig-Credits-Remaining, ScreenRig-Credits-Reset, ScreenRig-Credits-Included and ScreenRig-Credits-Low (always false): the organization's remaining credit balance in whole credits (1000 mcr = 1 credit; the ledger unit is the millicredit). No other response carries them, and no request spends credit. A dashboard session reads the same whole-credit balance through GET /api/balance.
@@ -895,7 +899,7 @@ paths:
         description: Backend-owned project dashboard origin
     post:
       operationId: startDashboardSignupPasskey
-      description: Starts a five-minute registration ceremony for a self-serve signup, bound to the normalized email address and the display name. It creates nothing and sends no mail. An address a live person holds, verified or not, returns 409 account_exists; an address at a domain whose organization signs in through an identity provider returns 403 sso_required; an invalid address or name returns 400 invalid_request with field errors. A request from a country screenRIG does not support, or from Tor, returns 403 country_not_supported. A server running dashboard development authentication returns passkeys_disabled. Limited per client address.
+      description: Starts a five-minute registration ceremony for a self-serve signup, bound to the normalized email address and the display name. It creates nothing and sends no mail. An address a live person holds, verified or not, returns 409 account_exists; an address at a domain whose organization signs in through an identity provider returns 403 sso_required; an invalid address or name returns 400 invalid_request with field errors. A request from a country screenRIG does not support, or from Tor, returns 403 country_not_supported. While new accounts are paused it returns 403 signups_paused with errors[0].until. A server running dashboard development authentication returns passkeys_disabled. Limited per client address.
       security: []
       requestBody:
         required: true
@@ -938,7 +942,7 @@ paths:
         description: Backend-owned project dashboard origin
     post:
       operationId: createDashboardSignup
-      description: Creates a self-serve account and signs this browser in. One transaction creates the person with an unverified email address and a verification deadline 14 days out, registers the passkey from POST /api/signups/passkey-options or stores a policy-valid fallback password, creates the person's organization and project as agent enrollment creates them, makes the person the project owner, stores the marketing email choice, and queues the verification mail (purpose account_email). The website visitor that opened the page is linked to the account and the signup is counted as signed_up. The response sets the dashboard session cookie. The refusals are those of POST /api/signups/passkey-options; a used, expired or mismatched ceremony returns 400 invalid_request. Password sign-in requires email verification; the verification link requires this person's signup session. Address and credential checks precede the shared hourly creation limit. Submission and email limits also apply to refused attempts.
+      description: Creates a self-serve account and signs this browser in. One transaction creates the person with an unverified email address and a verification deadline 14 days out (at once when the account must verify first; the session then carries email_verification_required), registers the passkey from POST /api/signups/passkey-options or stores a policy-valid fallback password, creates the person's organization and project as agent enrollment creates them, makes the person the project owner, stores the marketing email choice, and queues the verification mail (purpose account_email). The website visitor that opened the page is linked to the account and the signup is counted as signed_up. The response sets the dashboard session cookie. The refusals are those of POST /api/signups/passkey-options; a used, expired or mismatched ceremony returns 400 invalid_request. Password sign-in requires email verification; the verification link requires this person's signup session. Address and credential checks precede the shared hourly creation limit. Submission and email limits also apply to refused attempts.
       security: []
       requestBody:
         required: true
@@ -2021,7 +2025,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: Creates a new project and its first agent through explicit bundled-CLI enrollment, even when the contact address already belongs to a person or project. The contact email stays unverified and grants no authority; malformed addresses return invalid_request. Queues an enrollment invitation in the same transaction. project_name is optional; omission uses a readable two-word name. organization_name is optional; omitted, or sent as the placeholder Screens, the organization is named after the contact address (a company domain, else the person's part of the address), and after a project_name sent alone. A request from a country screenRIG does not support, or from Tor, returns 403 country_not_supported. Exact idempotent replay precedes that check and rate limits. Persist the permanent credential before reporting success; its replay envelope expires at issuance_expires_at and later retries return credential_issuance_expired. The idempotency record lasts 24 hours.
+      description: Creates a new project and its first agent through explicit bundled-CLI enrollment, even when the contact address already belongs to a person or project. The contact email stays unverified and grants no authority; malformed addresses return invalid_request. Queues an enrollment invitation in the same transaction. project_name is optional; omission uses a readable two-word name. organization_name is optional; omitted, or sent as the placeholder Screens, the organization is named after the contact address (a company domain, else the person's part of the address), and after a project_name sent alone. A request from a country screenRIG does not support, or from Tor, returns 403 country_not_supported. While new accounts are paused it returns 403 signups_paused with errors[0].until. When the account must verify its address first, the project is read-only and other requests return 403 email_verification_required until the person accepts the emailed enrollment invitation. Exact idempotent replay precedes those checks and rate limits. Persist the permanent credential before reporting success; its replay envelope expires at issuance_expires_at and later retries return credential_issuance_expired. The idempotency record lasts 24 hours.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -3168,7 +3172,7 @@ paths:
       x-screenrig-access: read
       operationId: listScreens
       description: >-
-        Default list returns pairing_pending and active screens. Pass state=pairing_pending to list only the screens waiting to pair, or state=archived to list archived screens only. Pass tag to list only screens that carry that tag, in any letter case; untagged screens are omitted when the filter is present. Pass field, once per field, as NAME:VALUE to list only screens whose fields hold every value, and near as LAT,LON,KM to list only screens located within KM kilometres of the point; screens with no location are omitted, and every filter combines with state and tag. Pass folder as a screen folder ID to list only the screens directly inside it (not those of its subfolders), or root for the screens outside every folder. Pass q to search labels, IDs, public IDs, tags, last IP addresses and device serials and DUIDs, ids to keep named screens, online to keep the screens stored online or not, health to keep the screens of one health count, attention to keep the screens that need attention or not, playlist to keep the screens that hold one playlist (each row then carries playlist_uses and the first page playlist_upgrades), and advertising=none to keep the active screens without an advertising inventory row; every filter combines with every other and with every sort. Screens are newest first, or in the order sort names (ScreenListSort), at most 500 per page. The first page (a request without after) carries total, the screens under the same filters across all pages, and facts, their presence and condition counts. next_cursor is the position of the last returned row while more rows remain; pass it back as after, with the same filters and sort, for the next page. next_cursor is null on the last page. A caller limited to screens (docs/screen-scope.md) lists only the screens in its scope. A request that names no project leaves out each project where the caller is limited to screens; name the project to list it.
+        Default list returns pairing_pending and active screens. Pass state=pairing_pending to list only the screens waiting to pair, or state=archived to list archived screens only. Pass tag to list only screens that carry that tag, in any letter case; untagged screens are omitted when the filter is present. Pass field, once per field, as NAME:VALUE to list only screens whose fields hold every value, and near as LAT,LON,KM to list only screens located within KM kilometres of the point; screens with no location are omitted, and every filter combines with state and tag. Pass folder as a screen folder ID to list only the screens directly inside it (not those of its subfolders), or root for the screens outside every folder. Pass q to search labels, IDs, public IDs, tags, last IP addresses and device serials and DUIDs, ids to keep named screens, online to keep the screens stored online or not, health to keep the screens of one health count, attention to keep the screens that need attention or not, playlist to keep the screens that hold one playlist (each row then carries playlist_uses and the first page playlist_upgrades), and advertising=none to keep the active screens without an advertising inventory row; every filter combines with every other and with every sort. Screens are newest first, or in the order sort names (ScreenListSort), at most 500 per page. The first page (a request without after) carries total, the screens under the same filters across all pages, and facts, their presence and condition counts, unless facts=false. next_cursor is the position of the last returned row while more rows remain; pass it back as after, with the same filters and sort, for the next page. next_cursor is null on the last page. A caller limited to screens (docs/screen-scope.md) lists only the screens in its scope. A request that names no project leaves out each project where the caller is limited to screens; name the project to list it.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -3190,6 +3194,7 @@ paths:
         - $ref: '#/components/parameters/ScreenTakeoverQuery'
         - $ref: '#/components/parameters/ScreenPlaylistQuery'
         - $ref: '#/components/parameters/ScreenAdvertisingQuery'
+        - $ref: '#/components/parameters/ScreenFactsQuery'
         - $ref: '#/components/parameters/ScreenAudienceQuery'
         - $ref: '#/components/parameters/NamedListAfter'
         - $ref: '#/components/parameters/ListLimit500'
@@ -7304,7 +7309,7 @@ paths:
       x-screenrig-access: write
       operationId: updateCampaign
       description: >-
-        Changes the members the body sets; null clears from, until or windows. paused true stops the campaign on every screen and false resumes it. A paused campaign is a draft: it is on no screen's stack, and a write that leaves it paused re-resolves no screen. Publishing it for a test is this PATCH with paused false and an audience that is a test folder or a few screens; POST /api/campaigns/{id}/promote then copies that audience onto the real one. Every screen of the old and the new audience re-resolves within a minute. Appends campaign.updated. If-Match guards the revision. Each write is stored in the campaign's history (GET /api/campaigns/{id}/revisions). campaign.updated. If-Match guards the revision. reserved sets or clears the reserved flag (a reserved campaign is changed, paused or un-reserved only by a person who can approve: reserved_item otherwise); a flip appends campaign.reserved_changed. A caller limited to screens (docs/screen-scope.md) changes a campaign only when its stored and new audience are inside its scope (outside_screen_scope; otherwise it is read-only to them). A campaign that reaches a protected screen is a protected_change review decided by a second approver (202 pending_review). reserved true on a campaign that is not reserved is protected folders, which the Enterprise plan includes with the Governance pack; a project whose plan lacks it is refused with feature_not_in_plan (402). Pausing a campaign, clearing its reserved flag and a body that keeps what is stored are open on every plan; resuming it and every other change need campaigns, which the Plus plan includes.
+        Changes the members the body sets; null clears from, until or windows. paused true stops the campaign on every screen and false resumes it. A paused campaign is a draft: it is on no screen's stack, and a write that leaves it paused re-resolves no screen. Publishing it for a test is this PATCH with paused false and an audience that is a test folder or a few screens; POST /api/campaigns/{id}/promote then copies that audience onto the real one. Every screen of the old and the new audience re-resolves within a minute, except after a write that changes only the name or reserved, which no screen shows. Appends campaign.updated. If-Match guards the revision. Each write is stored in the campaign's history (GET /api/campaigns/{id}/revisions). campaign.updated. If-Match guards the revision. reserved sets or clears the reserved flag (a reserved campaign is changed, paused or un-reserved only by a person who can approve: reserved_item otherwise); a flip appends campaign.reserved_changed. A caller limited to screens (docs/screen-scope.md) changes a campaign only when its stored and new audience are inside its scope (outside_screen_scope; otherwise it is read-only to them). A campaign that reaches a protected screen is a protected_change review decided by a second approver (202 pending_review). reserved true on a campaign that is not reserved is protected folders, which the Enterprise plan includes with the Governance pack; a project whose plan lacks it is refused with feature_not_in_plan (402). Pausing a campaign, clearing its reserved flag and a body that keeps what is stored are open on every plan; resuming it and every other change need campaigns, which the Plus plan includes.
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -8461,7 +8466,7 @@ paths:
     get:
       x-screenrig-access: read
       operationId: getBIViewImage
-      description: 'Draws a Grafana or web view now as a PNG (a Power BI or Tableau view answers not_found), outside the shared cache, so a test shows exactly what Grafana or the browser renders at that size. The embed page itself uses the shared render.'
+      description: 'Draws a Grafana or web view now as a PNG (a Power BI or Tableau view answers not_found), outside the shared cache, so a test shows exactly what Grafana or the browser renders at that size. The embed page itself uses the shared render, which stores a web view''s capture as lossless WebP where the renderer can make one.'
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -14945,9 +14950,16 @@ paths:
         schema:
           type: string
         description: Thumbnail ETag returned by this route.
+      - name: v
+        in: query
+        required: false
+        schema:
+          type: string
+        description: >-
+          The thumbnail's cache key, <generator version>.<sha256 of the media's current file>. When it equals the current key the answer is private, max-age=31536000, immutable, since the generator and the file fix the bytes; replacing or restoring the file, or a new generator, changes the key. Any other value, or none, is answered private, no-cache. It never selects a file or bypasses authorization.
     get:
       operationId: getDashboardMediaThumbnail
-      description: 'Names the small lossy WebP thumbnail of a ready image or video visible to the session''s project. The edge Worker sends the bytes from object storage using Accept application/vnd.screenrig.object-metadata+json for its request to the API. The API rejects other forms with feature_unavailable. The thumbnail fits inside 512 x 512, preserves the aspect ratio and never upscales. Animated images show their first frame. Videos show a still frame. The media processor makes a missing thumbnail. The answer waits for it or asks the caller to come back shortly (dependency_timeout or dependency_unavailable with Retry-After). When the Worker finds no thumbnail it can send at the named key, it asks once more with Accept application/vnd.screenrig.object-metadata+json; missing=1. The API checks object storage and answers a problem, never the metadata or a 304. A thumbnail that is absent or differs from the recorded one is queued again (dependency_unavailable with Retry-After). If storage holds the recorded thumbnail, the API returns internal_error. Inaccessible media, audio, media that is not ready and files that cannot yield a thumbnail return not_found. Range is not accepted. The strong ETag names the original and the thumbnail generator, so it is the same on every request and host. The response is private, no-cache. A matching If-None-Match, checked after the media resolves in the session''s project, returns 304 without reading the thumbnail. The Worker records the completed bytes as dashboard_media egress.'
+      description: 'Names the small lossy WebP thumbnail of a ready image or video visible to the session''s project. The edge Worker sends the bytes from object storage using Accept application/vnd.screenrig.object-metadata+json for its request to the API. The API rejects other forms with feature_unavailable. The thumbnail fits inside 512 x 512, preserves the aspect ratio and never upscales. Animated images show their first frame. Videos show a still frame. The media processor makes a missing thumbnail. The answer waits for it or asks the caller to come back shortly (dependency_timeout or dependency_unavailable with Retry-After). When the Worker finds no thumbnail it can send at the named key, it asks once more with Accept application/vnd.screenrig.object-metadata+json; missing=1. The API checks object storage and answers a problem, never the metadata or a 304. A thumbnail that is absent or differs from the recorded one is queued again (dependency_unavailable with Retry-After). If storage holds the recorded thumbnail, the API returns internal_error. Inaccessible media, audio, media that is not ready and files that cannot yield a thumbnail return not_found. Range is not accepted. The strong ETag names the original and the thumbnail generator, so it is the same on every request and host. The response is private, no-cache, or private, max-age=31536000, immutable when v names the current cache key. A matching If-None-Match, checked after the media resolves in the session''s project, returns 304 without reading the thumbnail. The Worker records the completed bytes as dashboard_media egress.'
       security:
         - dashboardSession: []
       responses:
@@ -14965,7 +14977,7 @@ paths:
               schema:
                 type: string
             Cache-Control:
-              $ref: '#/components/headers/ProjectBytesCacheControl'
+              $ref: '#/components/headers/ThumbnailCacheControl'
             X-Content-Type-Options:
               schema:
                 type: string
@@ -14983,7 +14995,7 @@ paths:
               schema:
                 type: string
             Cache-Control:
-              $ref: '#/components/headers/ProjectBytesCacheControl'
+              $ref: '#/components/headers/ThumbnailCacheControl'
         '404':
           $ref: '#/components/responses/Problem'
         default:
@@ -15007,7 +15019,7 @@ paths:
               schema:
                 type: string
             Cache-Control:
-              $ref: '#/components/headers/ProjectBytesCacheControl'
+              $ref: '#/components/headers/ThumbnailCacheControl'
             X-Content-Type-Options:
               schema:
                 type: string
@@ -15020,7 +15032,7 @@ paths:
               schema:
                 type: string
             Cache-Control:
-              $ref: '#/components/headers/ProjectBytesCacheControl'
+              $ref: '#/components/headers/ThumbnailCacheControl'
         '404':
           $ref: '#/components/responses/Problem'
         default:
@@ -19037,7 +19049,7 @@ paths:
         - $ref: '#/components/parameters/LastEventID'
       responses:
         '200':
-          description: 'Screen-scoped durable SSE. The query cursor takes precedence over Last-Event-ID; each event carries an id cursor suitable for reconnect. Served by the stream sidecar from Valkey (stream-valkey/v1); the stream carries no stream.cursor frames, and a cursor advances only with delivered events. Invalid, future, or pre-retention cursors receive stream.resync_required at the current head and close. screen.toast and screen.screenshot_requested are runtime audience events; scan never delivers either past details.expires_at. Screenshot image bytes are never on this stream. screen.archived and screen.unarchived are runtime audience events; they do not wipe credentials. screen.deleted is a runtime audience event delivered when signed identity reset tombstones the screen. No runtime event authorizes clearing local identity. Only successful signed reset initiated by a confirmed local player action permits local identity rotation. project.suspended and project.resumed are runtime audience hints when the credit balance hits zero or becomes positive. The runtime audience is an allowlist (docs/player-compatibility.md §7.1): screen.content_changed, screen.manifest_changed, screen.toast, screen.screenshot_requested, screen.archived, screen.unarchived, screen.deleted, screen.device_credential_revoked, project.suspended, project.resumed, player.reload, which reaches every runtime session, the per-screen commands player.reboot, player.display and player.volume (docs/player-compatibility.md §6.5), player.play_page (§6.3.1) and player.identify (§6.3.2), never delivered past details.expires_at, and screen.card_data_changed (resource {type: card_data, key}, details {revision} or {deleted: true}), addressed only to screens whose current content reads that card data or feed key. Every other type is never published to the stream. Players ignore unknown event types, including the default message type, and unknown field names, and advance the cursor from every id. The stream opens with its own retry, drawn per connection between 3000 and 15000 ms so that streams dropped together do not reconnect together; a draining host sends each stream its own retry between 1000 and 30000 ms. The in-band problem frame (event: problem) has no id; its data is {code, detail, action?}, where action is present when the registry defines one, and the stream then closes. The fleet player.reload control frame has no id and never moves the cursor. No frame carries more than 64 KiB of data.'
+          description: 'Screen-scoped durable SSE. The query cursor takes precedence over Last-Event-ID; each event carries an id cursor suitable for reconnect. Served by the stream sidecar from Valkey (stream-valkey/v1); the stream carries no stream.cursor frames, and a cursor advances only with delivered events. Invalid, future, or pre-retention cursors receive stream.resync_required at the current head and close. screen.toast and screen.screenshot_requested are runtime audience events; scan never delivers either past details.expires_at. Screenshot image bytes are never on this stream. screen.archived and screen.unarchived are runtime audience events; they do not wipe credentials. screen.deleted is a runtime audience event delivered when signed identity reset tombstones the screen. No runtime event authorizes clearing local identity. Only successful signed reset initiated by a confirmed local player action permits local identity rotation. project.suspended and project.resumed are runtime audience hints when the credit balance hits zero or becomes positive. The runtime audience is an allowlist (docs/player-compatibility.md §7.1): screen.content_changed, screen.manifest_changed, screen.toast, screen.screenshot_requested, screen.archived, screen.unarchived, screen.deleted, screen.device_credential_revoked, project.suspended, project.resumed, player.reload, which reaches every runtime session, the per-screen commands player.reboot, player.display and player.volume (docs/player-compatibility.md §6.5), player.play_page (§6.3.1) and player.identify (§6.3.2), never delivered past details.expires_at, and screen.card_data_changed (resource {type: card_data, key}, details {revision} or {deleted: true}), addressed only to screens whose current content reads that card data or feed key, and screen.selectors_changed (resource {type: media_catalog, id}), addressed only to screens whose live grant holds a runtime selector snapshot resolved by a Player that declared the selector.announce host capability, telling them to resolve their selectors again at the first loop boundary 60 s or more after the snapshot they hold was fetched. Every other type is never published to the stream. Players ignore unknown event types, including the default message type, and unknown field names, and advance the cursor from every id. The stream opens with its own retry, drawn per connection between 3000 and 15000 ms so that streams dropped together do not reconnect together; a draining host sends each stream its own retry between 1000 and 30000 ms. The in-band problem frame (event: problem) has no id; its data is {code, detail, action?}, where action is present when the registry defines one, and the stream then closes. The fleet player.reload control frame has no id and never moves the cursor. No frame carries more than 64 KiB of data.'
           headers:
             X-Accel-Buffering:
               schema:
@@ -20440,17 +20452,36 @@ paths:
         - Runtime
       operationId: resolveRuntimeSelectors
       summary: Resolve all dynamic media selectors for one playlist loop
-      description: Uses the authenticated screen's assigned playlist and its manifest revision. Returns a fixed snapshot in filename order; Players retain cursor and shuffle state across loops. Uploads and tag changes never rewrite this manifest. Empty matches are valid. Selected media are read like any other media of the project, on the screen's session.
+      description: Uses the authenticated screen's assigned playlist and its manifest revision. Returns a fixed snapshot in filename order; Players retain cursor and shuffle state across loops. Uploads and tag changes never rewrite this manifest; the backend announces them with screen.selectors_changed. Empty matches are valid. Selected media are read like any other media of the project, on the screen's session. The ETag is the quoted snapshotRevision; a Player that holds that snapshot may send it in If-None-Match and is answered 304 without a body when the screen's live grant holds the same snapshot.
+      parameters:
+        - name: If-None-Match
+          in: header
+          required: false
+          description: The quoted snapshotRevision of the snapshot the Player holds for this manifest revision.
+          schema:
+            type: string
       security:
         - runtimeCookie: []
         - nativeSessionAuthorization: []
       responses:
         '200':
           description: Resolved loop snapshot, including item metadata and media_end safety deadlines.
+          headers:
+            ETag:
+              description: The quoted snapshotRevision.
+              schema:
+                type: string
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RuntimeSelectorSnapshot'
+        '304':
+          description: The snapshot named by If-None-Match is current; prepare the loop from the snapshot held.
+          headers:
+            ETag:
+              description: The quoted snapshotRevision.
+              schema:
+                type: string
         '401':
           description: Runtime session invalid or expired
           content:
@@ -22319,17 +22350,18 @@ paths:
         description: Backend-owned project dashboard origin
     get:
       operationId: listDashboardPlaylistIndex
-      description: The dashboard's index of playlists. One page of rows without their pages, searched, filtered and ordered by the server, so the Playlists page and a playlist picker cost the same whatever the project holds. Each row carries screens, how many of the caller's pairing_pending and active screens hold the playlist as a default, in a schedule entry, in a takeover or as what is showing now; a caller limited to screens counts its own. The first page (a request without after) also carries total, the rows across all pages under the same q, template, ids and use, and use_counts, the rows under the same q, template and ids that are active (pages, and a screen holds it), inactive (pages, no screen holds it, and one held it in the last 30 days or it was made in them), stale (pages, and no screen has held it for 30 days, or never held, it was made before them) and empty (no pages). When a screen last held a playlist is stamped hourly. The playlists themselves are GET /api/playlists and GET /api/playlists/{id}.
+      description: The dashboard's index of playlists. One page of rows without their pages, searched, filtered and ordered by the server, so the Playlists page and a playlist picker cost the same whatever the project holds. Each row carries screens, how many of the caller's pairing_pending and active screens hold the playlist as a default, in a schedule entry, in a takeover or as what is showing now; a caller limited to screens counts its own. The first page (a request without after) also carries total, the rows across all pages under the same q, template, ids and use, and use_counts, the rows under the same q, template and ids that are active (pages, and a screen holds it), inactive (pages, no screen holds it, and one held it in the last 30 days or it was made in them), stale (pages, and no screen has held it for 30 days, or never held, it was made before them) and empty (no pages). When a screen last held a playlist is stamped hourly. group=use lists every use in one list, active then inactive, stale and empty, each in the sort, every row naming its use; its first page reads the use counts once, and a page fills from as many uses as it reaches. The playlists themselves are GET /api/playlists and GET /api/playlists/{id}.
       security:
         - dashboardSession: []
       parameters:
         - $ref: '#/components/parameters/LibraryQuery'
         - {name: q, in: query, required: false, schema: {type: string, maxLength: 100}, description: "Keeps the playlists whose name contains the text, ignoring case, and the playlist whose ID the text is. A search without sort is answered in name order."}
         - {name: sort, in: query, required: false, schema: {type: string, enum: [name, "-name", pages, "-pages", items, "-items", soundtrack, "-soundtrack", revision, "-revision", canvas, "-canvas", screens, "-screens"]}, description: "The order of the rows, each then by ID; a leading - reverses it. name orders by name, ignoring case and reading a run of digits as a number. pages, items and soundtrack order by page_count, item_count and audio_tracks, and revision by revision. canvas orders by what the Canvas column shows: playlists without an ordinary page first, then those whose ordinary pages share one canvas size, by width then height, then those that share only an orientation (landscape, portrait, square), then mixed orientations. A playlist stored before the server kept these columns orders first ascending and last descending until the server's next migration stores them. screens orders by the row's screens: screens lists the playlists no screen holds by name, then the held ones fewest first, each count by name; -screens lists the held ones most first, each count by name, then the others by name. Omitted is newest first, or name with q."}
-        - {name: use, in: query, required: false, schema: {type: string, enum: [active, inactive, stale, empty]}, description: "Keeps the playlists of one use."}
+        - {name: use, in: query, required: false, schema: {type: string, enum: [active, inactive, stale, empty]}, description: "Keeps the playlists of one use. Not with group."}
+        - {name: group, in: query, required: false, schema: {type: string, enum: [use]}, description: "use orders the rows by use first (active, inactive, stale, empty), then by sort, and gives each row its use."}
         - {name: template, in: query, required: false, schema: {type: boolean, default: false}, description: "true keeps only the playlists that declare fields."}
         - {name: ids, in: query, required: false, schema: {type: string}, description: "Comma-separated playlist IDs, at most 200: keeps only those. An ID that names no listed playlist is absent from the answer."}
-        - {name: after, in: query, required: false, schema: {type: string, maxLength: 2048}, description: "next_cursor of the previous page of the same list, with the same filters and sort. A value that is not such a cursor is invalid_request."}
+        - {name: after, in: query, required: false, schema: {type: string, maxLength: 2048}, description: "next_cursor of the previous page of the same list, with the same filters, group and sort. A value that is not such a cursor is invalid_request."}
         - $ref: '#/components/parameters/ListLimit200'
       responses:
         '200':
@@ -27064,7 +27096,7 @@ paths:
       x-screenrig-access: read
       operationId: listScreensInProject
       description: >-
-        Default list returns pairing_pending and active screens. Pass state=pairing_pending to list only the screens waiting to pair, or state=archived to list archived screens only. Pass tag to list only screens that carry that tag, in any letter case; untagged screens are omitted when the filter is present. Pass field, once per field, as NAME:VALUE to list only screens whose fields hold every value, and near as LAT,LON,KM to list only screens located within KM kilometres of the point; screens with no location are omitted, and every filter combines with state and tag. Pass folder as a screen folder ID to list only the screens directly inside it (not those of its subfolders), or root for the screens outside every folder. Pass q to search labels, IDs, public IDs, tags, last IP addresses and device serials and DUIDs, ids to keep named screens, online to keep the screens stored online or not, health to keep the screens of one health count, attention to keep the screens that need attention or not, playlist to keep the screens that hold one playlist (each row then carries playlist_uses and the first page playlist_upgrades), and advertising=none to keep the active screens without an advertising inventory row; every filter combines with every other and with every sort. Screens are newest first, or in the order sort names (ScreenListSort), at most 500 per page. The first page (a request without after) carries total, the screens under the same filters across all pages, and facts, their presence and condition counts. next_cursor is the position of the last returned row while more rows remain; pass it back as after, with the same filters and sort, for the next page. next_cursor is null on the last page. A caller limited to screens (docs/screen-scope.md) lists only the screens in its scope. A request that names no project leaves out each project where the caller is limited to screens; name the project to list it.
+        Default list returns pairing_pending and active screens. Pass state=pairing_pending to list only the screens waiting to pair, or state=archived to list archived screens only. Pass tag to list only screens that carry that tag, in any letter case; untagged screens are omitted when the filter is present. Pass field, once per field, as NAME:VALUE to list only screens whose fields hold every value, and near as LAT,LON,KM to list only screens located within KM kilometres of the point; screens with no location are omitted, and every filter combines with state and tag. Pass folder as a screen folder ID to list only the screens directly inside it (not those of its subfolders), or root for the screens outside every folder. Pass q to search labels, IDs, public IDs, tags, last IP addresses and device serials and DUIDs, ids to keep named screens, online to keep the screens stored online or not, health to keep the screens of one health count, attention to keep the screens that need attention or not, playlist to keep the screens that hold one playlist (each row then carries playlist_uses and the first page playlist_upgrades), and advertising=none to keep the active screens without an advertising inventory row; every filter combines with every other and with every sort. Screens are newest first, or in the order sort names (ScreenListSort), at most 500 per page. The first page (a request without after) carries total, the screens under the same filters across all pages, and facts, their presence and condition counts, unless facts=false. next_cursor is the position of the last returned row while more rows remain; pass it back as after, with the same filters and sort, for the next page. next_cursor is null on the last page. A caller limited to screens (docs/screen-scope.md) lists only the screens in its scope. A request that names no project leaves out each project where the caller is limited to screens; name the project to list it.
       security:
         - projectBearer: []
       parameters:
@@ -27085,6 +27117,7 @@ paths:
         - $ref: '#/components/parameters/ScreenTakeoverQuery'
         - $ref: '#/components/parameters/ScreenPlaylistQuery'
         - $ref: '#/components/parameters/ScreenAdvertisingQuery'
+        - $ref: '#/components/parameters/ScreenFactsQuery'
         - $ref: '#/components/parameters/ScreenAudienceQuery'
         - $ref: '#/components/parameters/NamedListAfter'
         - $ref: '#/components/parameters/ListLimit500'
@@ -31201,6 +31234,10 @@ components:
       description: >-
         Set by the credential. A project bearer gets private, no-store, and nothing is stored, except on a screenshot, which a project bearer revalidates as a dashboard session does. A dashboard session gets private, no-cache: the bytes behind a media ID, a capture or a review never change, so the browser keeps one copy and revalidates it with If-None-Match on every use. Authorization runs before the ETag is compared, so a revalidation never reaches bytes the session cannot read, and a 304 carries no body and records no egress. Problems are no-store.
       schema: {type: string, enum: ["private, no-store", "private, no-cache"]}
+    ThumbnailCacheControl:
+      description: >-
+        A dashboard thumbnail is private, no-cache and revalidated with If-None-Match on every use, unless the request's v names the current cache key: then the browser keeps it, private, max-age=31536000, immutable. Problems are no-store.
+      schema: {type: string, enum: ["private, no-cache", "private, max-age=31536000, immutable"]}
     RateLimitPolicy:
       description: >-
         One or more public fixed-window policy list members using the Structured Fields syntax defined by draft-ietf-httpapi-ratelimit-headers-11. That specification is an Internet-Draft, not an RFC. Each member is a stable public policy name with q and w parameters. Internal keys and the pk parameter are never exposed; fleet-global quotas are omitted.
@@ -31287,6 +31324,7 @@ components:
     ScreenOnlineQuery: {name: online, in: query, required: false, schema: {type: boolean}, description: "true keeps the screens whose stored presence state is online, false the others, as GET /api/summary counts online screens from the stored state. A screen whose lease just ended may still list as online until the presence sweep records it, as the stored state says. Anything but true or false is invalid_request naming online."}
     ScreenPlaylistQuery: {name: playlist, in: query, required: false, schema: {type: string, maxLength: 128}, description: "Keeps the screens that hold the playlist with this ID: as their default, in an entry of their playlist schedule (paused drafts too), in a takeover, or as what they show now (the stored effective override), as the playlist's delete guard and the index's screens count judge it. It reads the state the list names: with state=archived the archived screens that hold it, which its delete guard counts too. Each row then carries playlist_uses, and the first page playlist_upgrades. A list of a playlist many screens hold pages in the order's index; one few hold reads and sorts those screens alone."}
     ScreenAudienceQuery: {name: audience, in: query, required: false, schema: {type: string, maxLength: 16384}, description: "One audience rule as JSON (CampaignAudience: all, any, not, tag, screen_id, folder), URL-encoded. Keeps the active screens the rule matches now, as a fleet action with selector.by audience selects them; a folder is its screens and those of every folder inside it. It combines with every other filter. The list names one project: a request across the caller's projects answers invalid_request at audience."}
+    ScreenFactsQuery: {name: facts, in: query, required: false, schema: {type: boolean, default: true}, description: "false leaves facts out of the first page, which then carries total (and playlist_upgrades) alone. The server works facts out from every screen the list selects, so leave them out when they are not shown. Anything but true or false is invalid_request naming facts."}
     ScreenAdvertisingQuery: {name: advertising, in: query, required: false, schema: {type: string, enum: [none]}, description: "none keeps the active screens that have no advertising inventory row of the project's network (opted in or not). The list leaves out the IDs of every inventory row, so its cost grows with the inventory, not the fleet. Anything else is invalid_request naming advertising."}
     ScreenAttentionQuery: {name: attention, in: query, required: false, schema: {type: boolean}, description: "true keeps the screens that need attention, false the others, judged from what the server stores: an active screen with an open reconnect offer, a suspension, a current display_disconnected, hot or crashing health count (as health judges it; stale is not attention) or a storage shortfall. The dashboard's manifest upgrade states (upgrade failed, blocked, partial content, retry overdue) are worked out on each read and are not judged here. Anything but true or false is invalid_request naming attention."}
     ScreenTakeoverQuery: {name: takeover, in: query, required: false, schema: {type: string, enum: ["true"]}, description: "true keeps the screens with a takeover in force: a takeover whose until is null or still ahead. One whose until has passed is ended by the boundary worker within 60 seconds and is not listed meanwhile. Anything else is invalid_request naming takeover."}
@@ -40001,7 +40039,7 @@ components:
         model: {type: string, minLength: 1, maxLength: 80}
         firmware: {type: string, minLength: 1, maxLength: 80}
         manufacturer: {type: string, minLength: 1, maxLength: 80}
-    ScreenList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 500, items: {$ref: "#/components/schemas/Screen"}, description: "Screens on this page, newest first, at most 500."}, next_cursor: {anyOf: [{type: string}, {type: "null"}], description: "Opaque position of the last returned row while more rows remain; null on the last page. Pass it back as after."}, total: {type: integer, minimum: 0, description: "How many rows the list holds across all its pages under the same filters. Present on the first page (a request without after) and absent on later pages."}, facts: {$ref: "#/components/schemas/ScreenFacts", description: "The presence and condition counts of the same screens total counts. Present on the first page and absent on later pages."}, playlist_upgrades: {$ref: "#/components/schemas/ScreenPlaylistUpgrades"}}}
+    ScreenList: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 500, items: {$ref: "#/components/schemas/Screen"}, description: "Screens on this page, newest first, at most 500."}, next_cursor: {anyOf: [{type: string}, {type: "null"}], description: "Opaque position of the last returned row while more rows remain; null on the last page. Pass it back as after."}, total: {type: integer, minimum: 0, description: "How many rows the list holds across all its pages under the same filters. Present on the first page (a request without after) and absent on later pages."}, facts: {$ref: "#/components/schemas/ScreenFacts", description: "The presence and condition counts of the same screens total counts. Present on the first page unless facts=false, and absent on later pages."}, playlist_upgrades: {$ref: "#/components/schemas/ScreenPlaylistUpgrades"}}}
     ScreenPlaylistUpgrades:
       type: object
       additionalProperties: false
@@ -43956,6 +43994,10 @@ components:
                 maxItems: 32
                 items: {oneOf: [{$ref: "#/components/schemas/RuntimeImageResolvedMedia"}, {$ref: "#/components/schemas/RuntimeVideoResolvedMedia"}]}
         pageMaxMs: {type: object, additionalProperties: {type: integer, minimum: 1000, maximum: 86400000}}
+        timeBound:
+          type: boolean
+          description: >-
+            True when the selections read a media availability rule and can change at a whole minute (keep the 60 s refetch floor). False when they change only with the catalog, which the backend announces with screen.selectors_changed, so a Player may hold the snapshot until that event (then the 60 s floor from its fetch) or a 15-minute floor; sent only to a Player that declared the selector.announce host capability. Absent from a backend that sends no such event and for a Player that did not declare it. Only true is part of snapshotRevision, so a 304 can confirm a snapshot that lacks the member: a Player that holds one sends no If-None-Match (docs/player-compatibility.md, "Runtime media selectors").
         playlists:
           type: object
           description: >-
@@ -44713,7 +44755,7 @@ components:
     ApplicationEventReport: {type: object, additionalProperties: true, required: [severity, code, context], properties: {severity: {type: string, enum: [info]}, code: {type: string, enum: [application.event]}, context: {$ref: "#/components/schemas/ApplicationEventContext"}}}
     ApplicationEventContext: {type: object, additionalProperties: true, required: [primitive_id, code], properties: {primitive_id: {type: string, pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$"}, code: {type: string, pattern: "^[A-Za-z0-9._-]{1,64}$"}}}
     RuntimeConditionReport: {type: object, additionalProperties: true, required: [severity, code, context], properties: {severity: {type: string, enum: [info, warning, error]}, code: {type: string, pattern: "^[a-z0-9._-]{1,80}$", not: {enum: [manifest.activated, playback.media_started, playback.video_started, playback.page_failed, playback.application_started, application.event]}}, context: {type: object, additionalProperties: true}}}
-    ReleaseLaunch: {type: object, additionalProperties: false, required: [launch_url, expires_at], properties: {launch_url: {type: string}, expires_at: {type: string}}}
+    ReleaseLaunch: {type: object, additionalProperties: false, required: [launch_url, expires_at], properties: {launch_url: {type: string}, expires_at: {type: string}, document_url: {type: string, description: "Where the release host's ticket exchange of launch_url redirects: the same host and path with the launch params and the document marker, without the ticket. A browser frame that still holds the release grant the exchange set (at least five minutes from the exchange) may load it instead of launching again; without the grant the release host refuses it with 403 forbidden. Absent from older backends."}}}
     DashboardApplicationPreviewLaunch: {type: object, additionalProperties: false, required: [release_id, launch_url, expires_at], properties: {release_id: {type: string}, launch_url: {type: string}, expires_at: {type: string}}}
     DashboardDisplayName:
       type: string
@@ -44851,7 +44893,11 @@ components:
           type: boolean
         staff:
           type: boolean
-          description: The person carries the screenrig_staff operator flag and may use the staff console. Set only by the operator CLI or another staff member.
+          description: The person carries the screenrig_staff operator flag. Set only by the operator CLI or another staff member. With staff_site, the staff console is there and this session has no staff access.
+        staff_site:
+          type: string
+          format: uri
+          description: The staff site's origin, present only for a staff member signed in to the public dashboard. The staff pages are there, behind their own passkey sign-in.
         shadow:
           type: boolean
           description: The current project is one the staff member shadows, without a membership. Reads grant no writes. Current-project mutations require an explicit active staff_write_mode approval.
@@ -44868,7 +44914,7 @@ components:
           description: passkey_enrollment_required is true because the person's organization turned on passkey-only sign-in (security_controls), and this password session has not confirmed the one-time code mailed to the person's verified address. POST /api/me/passkeys/options and /complete answer 403 enrolment_confirmation_required until it does (POST /api/me/passkeys/enrolment-codes mails the code, POST /api/me/passkeys/enrolment-confirmations spends it). Always false for a person whose passkey is required for another reason (staff) and on a development server.
         email_verification_required:
           type: boolean
-          description: The person signed up themselves, never verified the address, and the verification deadline (verify_by on GET /api/me/email) has passed. Until the address is verified, this session may only call GET /api/session, GET /api/me, GET /api/me/email, POST /api/me/email/verification, POST /api/me/email/change (and POST /api/me/reauthentications, which starts the passkey proof the change needs), POST /api/logout and POST /api/email/verify; every other dashboard route answers 403 email_verification_required. Agents and service clients are never gated.
+          description: The person signed up themselves, never verified the address, and the verification deadline (verify_by on GET /api/me/email) has passed. An account that must verify first has a deadline equal to its creation, so this is true from its first session; ask for the address after the signup questions. Until the address is verified, this session may only call GET /api/session, GET /api/me, GET /api/me/email, POST /api/me/email/verification, POST /api/me/email/change (and POST /api/me/reauthentications, which starts the passkey proof the change needs), PUT /api/me/signup-profile and PATCH /api/organizations/{org_id} (the signup questions), POST /api/logout and POST /api/email/verify; every other dashboard route answers 403 email_verification_required. The deadline never gates agents and service clients.
         csrf_token:
           type: string
           minLength: 22
@@ -45031,6 +45077,7 @@ components:
         approval: {$ref: "#/components/schemas/PlaylistApproval"}
         library: {type: boolean, description: "The row is of the organization's Library."}
         screens: {type: integer, minimum: 0, description: "How many of the caller's pairing_pending and active screens hold the playlist."}
+        use: {type: string, enum: [active, inactive, stale, empty], description: "The row's use, in a list grouped by use (group=use) and only there."}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
     DashboardSummary:
@@ -45074,8 +45121,9 @@ components:
           type: object
           additionalProperties: true
           properties:
-            used_bytes: {type: integer, minimum: 0}
+            used_bytes: {type: integer, minimum: 0, description: "Memory in use on the whole device."}
             total_bytes: {type: integer, minimum: 1}
+            player_bytes: {type: integer, minimum: 0, description: "Resident memory of the Player's own processes, its web renderer processes included where the platform can read them; dropped when above total_bytes. Omit it when the platform cannot measure it. Every backend accepts a report that carries it: one that does not know it drops it alone."}
         cpu:
           type: object
           additionalProperties: true
@@ -45181,7 +45229,7 @@ components:
         stale: {type: boolean}
         uptime_s: {type: integer, minimum: 0}
         app_uptime_s: {type: integer, minimum: 0}
-        memory: {type: object, additionalProperties: false, properties: {used_bytes: {type: integer, minimum: 0}, total_bytes: {type: integer, minimum: 1}}}
+        memory: {type: object, additionalProperties: false, properties: {used_bytes: {type: integer, minimum: 0}, total_bytes: {type: integer, minimum: 1}, player_bytes: {type: integer, minimum: 0, description: "Resident memory of the Player's own processes (RuntimeHealthWrite memory.player_bytes). Only the latest report carries it."}}}
         cpu: {type: object, additionalProperties: false, properties: {load_1m: {type: number, minimum: 0}, cores: {type: integer, minimum: 1}, utilization_percent: {type: number, minimum: 0, maximum: 100}, app_percent: {type: number, minimum: 0, maximum: 100}}}
         temperature_c: {type: number}
         display: {type: object, additionalProperties: false, properties: {connected: {type: boolean}, power: {type: string, enum: [on, off, standby, unknown]}, cec_power: {type: string, enum: [on, standby, unknown]}, cec_keep_awake: {type: boolean}, in_front: {type: boolean}}}
@@ -45339,7 +45387,7 @@ components:
       type: object
       additionalProperties: false
       required: [reported_at]
-      description: "One stored device health report: Screen.health without stale, and without cpu.utilization_percent and cpu.app_percent, which only the latest report (Screen.health) carries. A member the Player did not send is absent."
+      description: "One stored device health report: Screen.health without stale, and without cpu.utilization_percent, cpu.app_percent and memory.player_bytes, which only the latest report (Screen.health) carries. A member the Player did not send is absent."
       properties:
         reported_at: {type: string, format: date-time}
         uptime_s: {type: integer, minimum: 0}
@@ -46351,6 +46399,8 @@ x-problem-codes:
   - account_exists
   - enrolment_confirmation_required
   - email_verification_required
+  - protection_active
+  - signups_paused
   - unverified_account_replacement
   - app_store_transaction_invalid
   - app_store_account_mismatch
