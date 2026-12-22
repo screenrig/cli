@@ -674,9 +674,11 @@ export const handleScreenUpdate = commandHandler(async (args, runtime, resolved)
     ...facts,
   };
   const response = await client.call({ method: "PATCH", path: `/api/screens/${id}`, idempotent: true, headers: { ...reviewNoteFrom(args), ...(ifMatch ? { "if-match": quotedRevision(ifMatch) } : {}) }, body });
+  // The advisory read may still be retrying, so the envelope names the write's own request.
+  const requestId = client.requestIdOf(response);
   // A playlist-only change under Propose access waits for review.
   const pending = pendingReviewOf(response);
-  if (pending) return pendingReviewResult(response, pending, client.requestId);
+  if (pending) return pendingReviewResult(response, pending, requestId);
   // The answer's screen_fact_missing warning (a playlist the screen shows reads a value it lacks) moves into the envelope.
   const warnings = [
     ...(playlistId ? aspectMismatchWarnings(id, response.body, await playlist) : []),
@@ -684,7 +686,7 @@ export const handleScreenUpdate = commandHandler(async (args, runtime, resolved)
     ...playlistAnswerWarnings(response.body),
   ];
   return {
-    envelope: jsonBody({ ...response, body: withoutAnswerWarnings(response.body) }, client.requestId, undefined, warnings),
+    envelope: jsonBody({ ...response, body: withoutAnswerWarnings(response.body) }, requestId, undefined, warnings),
     exitCode: ExitCode.Success,
     // The merged fields and the location the screen now holds, when this update changed them.
     // Tags change through screen tag; an answer that carries levels (a tag change) prints them here too.
@@ -716,15 +718,17 @@ export const handleScreenAssign = commandHandler(async (args, runtime, resolved)
     headers: { ...reviewNoteFrom(args), ...(ifMatch ? { "if-match": quotedRevision(ifMatch) } : {}) },
     body,
   });
+  // The advisory read may still be retrying, so the envelope names the write's own request.
+  const requestId = client.requestIdOf(response);
   const pending = pendingReviewOf(response);
-  if (pending) return pendingReviewResult(response, pending, client.requestId);
+  if (pending) return pendingReviewResult(response, pending, requestId);
   const warnings = [
     ...aspectMismatchWarnings(id, response.body, await playlist),
     ...screenStorageWarnings(id, response.body as Screen | undefined, runtime.now()),
     ...playlistAnswerWarnings(response.body),
   ];
   return {
-    envelope: jsonBody({ ...response, body: withoutAnswerWarnings(response.body) }, client.requestId, undefined, warnings),
+    envelope: jsonBody({ ...response, body: withoutAnswerWarnings(response.body) }, requestId, undefined, warnings),
     exitCode: ExitCode.Success,
     human: [`Assigned playlist ${playlistId} to ${id}`, ...warnings.map((warning) => `warning: ${warning.message}`)].join("\n"),
   };

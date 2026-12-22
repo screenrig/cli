@@ -644,6 +644,45 @@ test("a 401 invalid_token renews the access token once and retries once; a secon
   }
 });
 
+test("screen assign and update --playlist-id report the write's request id when the advisory read retries after renewal", async () => {
+  for (const argv of [
+    ["--json", "screen", "assign", "scr_ASPECT", "--playlist-id", "pl_ASPECT"],
+    ["--json", "screen", "update", "scr_ASPECT", "--playlist-id", "pl_ASPECT"],
+  ]) {
+    const h = await harness(grantConfig({}, access()));
+    const renewed = access();
+    let patched!: () => void;
+    const patchSent = new Promise<void>((resolve) => { patched = resolve; });
+    let refusals = 1;
+    // Neither answer echoes X-Request-ID, so the envelope names the id the CLI sent. The
+    // read is refused only once the write is out, so its retry is the newest request.
+    const transport = withDiscovery(new FakeTransport())
+      .on("POST", "/oauth/token", () => tokenResponse(renewed, refresh(2)))
+      .on("GET", "/api/playlists/pl_ASPECT", async () => {
+        await Promise.race([patchSent, new Promise((resolve) => setTimeout(resolve, 10_000))]);
+        if (refusals > 0) {
+          refusals -= 1;
+          return { status: 401, headers: { "content-type": "application/problem+json", "www-authenticate": 'Bearer error="invalid_token"' }, body: { status: 401, code: "unauthorized", title: "Unauthorized", detail: "The access token is expired, revoked or not valid here." } };
+        }
+        return json(200, { id: "pl_ASPECT", name: "Portrait", revision: 1, pages: [] });
+      })
+      .on("PATCH", "/api/screens/scr_ASPECT", (req) => {
+        patched();
+        return json(200, { id: "scr_ASPECT", revision: 2, ...(req.body as object) });
+      });
+    try {
+      const out = await h.cli(argv, transport);
+      assert.equal(out.code, 0, out.stdout);
+      const playlistReads = transport.calls.filter((call) => call.path === "/api/playlists/pl_ASPECT");
+      assert.equal(playlistReads.length, 2, "the advisory read retried after renewal");
+      const write = transport.calls.find((call) => call.method === "PATCH");
+      assert.equal((JSON.parse(out.stdout) as { request_id: string }).request_id, write?.headers?.["x-request-id"]);
+    } finally {
+      await h.done();
+    }
+  }
+});
+
 test("logout revokes the refresh token, removes the session, and the next call exits 3", async () => {
   const config = grantConfig({}, access());
   const h = await harness(config);

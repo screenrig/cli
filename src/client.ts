@@ -218,6 +218,8 @@ export class ApiClient {
   private readonly logger: OperationLogger;
   private readonly writeRecovery?: WriteRecovery;
   private readonly requestedKey?: string;
+  /** The X-Request-ID each answer from `call` belongs to, for calls that overlap. */
+  private readonly answerIds = new WeakMap<TransportResponse, string>();
 
   constructor(options: ApiClientOptions) {
     this.transport = options.transport;
@@ -244,6 +246,15 @@ export class ApiClient {
   /** The id of the most recent HTTP request; success envelopes report it. */
   get requestId(): string {
     return this.requestIds.last;
+  }
+
+  /**
+   * The request id of one answer from `call`: the server's X-Request-ID, or
+   * the one this client sent, including a retry after credential renewal.
+   * While other requests overlap it, `requestId` may name one of them instead.
+   */
+  requestIdOf(response: TransportResponse): string {
+    return this.answerIds.get(response) ?? this.requestId;
   }
 
   get invocationId(): string {
@@ -389,6 +400,7 @@ export class ApiClient {
     if (responseLeak) {
       this.logger.emitLeakDetected("http_response_log", span.correlationId);
     }
+    if (requestId) this.answerIds.set(response, requestId);
     return response;
   }
 
