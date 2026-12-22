@@ -307,3 +307,36 @@ test("publish reserves one catalogue read per distinct inline type alongside sav
     assert.deepEqual(waits, mode === "timeout" || mode === "exact" ? [] : [4000]);
   }
 });
+
+test("publish reads its saved cards together, then its inline card types together", async t => {
+  const f = await fixture(t, "", undefined, 3);
+  const pages = f.options.document.pages;
+  for (const card of ["text", "clock"]) {
+    const page = structuredClone(pages[0]!);
+    page.id = "page-" + pages.length;
+    page.primitives[0]!.card = card;
+    pages.push(page);
+  }
+  f.transport.on("GET", /^\/api\/card-types\//, req => response({
+    id: req.path.split("/").at(-1), major: 1, layouts: ["full"], params_schema: { type: "object" },
+  }));
+  // Each read of a group answers once the whole group has started, or after a second: a read that waited marks the group as sequential.
+  const groups = { "/api/cards/": { expected: 3, started: 0, waited: false, all: () => {}, ready: Promise.resolve() },
+    "/api/card-types/": { expected: 2, started: 0, waited: false, all: () => {}, ready: Promise.resolve() } };
+  for (const group of Object.values(groups)) group.ready = new Promise<void>(resolve => { group.all = resolve; });
+  const request = f.transport.request.bind(f.transport);
+  f.transport.request = async req => {
+    const group = Object.entries(groups).find(([prefix]) => req.path.startsWith(prefix))?.[1];
+    if (group) {
+      if (++group.started === group.expected) group.all();
+      const timedOut = await Promise.race([group.ready.then(() => false), new Promise<boolean>(resolve => setTimeout(() => resolve(true), 1000))]);
+      group.waited ||= timedOut;
+    }
+    return request(req);
+  };
+  const result = await publishScreen(f.options);
+  assert.equal(result.assignment_verified, true);
+  assert.deepEqual(Object.values(groups).map(({ started, waited }) => ({ started, waited })), [{ started: 3, waited: false }, { started: 2, waited: false }]);
+  const journal = JSON.parse(await readFile(result.journal, "utf8"));
+  assert.deepEqual(journal.cards, f.cards.map(({ id, revision }) => ({ id, revision })), "the journal keeps the cards in id order");
+});

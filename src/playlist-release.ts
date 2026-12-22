@@ -60,8 +60,9 @@ export async function replacePlaylistRelease(options: {
   assertPlaylistValid(document);
   const impactChecked = !options.apply || options.impact !== undefined;
   const screens: (Pick<Screen, "id" | "label" | "state" | "revision"> & { references: ReturnType<typeof playlistReferences> })[] = [];
-  for (const query of (!options.apply || options.impact ? [undefined, { state: "archived" }] : [])) {
-    const listed = await client.listAll("/api/screens", query);
+  // The server keeps the screens holding the playlist by the same four references; the check below still names them per screen.
+  for (const query of (!options.apply || options.impact ? [{ playlist: playlistId }, { playlist: playlistId, state: "archived" }] : [])) {
+    const listed = await client.listAll("/api/screens", query, { uncapped: true });
     const items = (listed.body as { items?: Screen[] })?.items;
     if (!Array.isArray(items)) throw usageError("Cannot determine affected screens: invalid screen list.");
     for (const screen of items) {

@@ -540,6 +540,40 @@ test("init propagates a filtered list refusal without retrying the ids", async t
  await assert.rejects(readFile(result.output), { code: "ENOENT" });
 });
 
+test("a rerun of the largest playlist init finds every earlier upload in the newest rows the lookup reads", async t => {
+ const sources = Array.from({ length: 100 }, (_, i) => `still${i}.png`);
+ const ready: Record<string, unknown>[] = [];
+ const transport = new FakeTransport()
+  // The newest rows first, as many as the lookup asks for.
+  .on("GET", "/api/media", req => response({ items: [...ready].reverse().slice(0, Number(req.query!.limit ?? 1000)), next_cursor: "older" }))
+  .on("POST", "/api/media/uploads", req => {
+   const body = req.body as { source_filename: string };
+   const id = sources.indexOf(body.source_filename);
+   ready.push({ ...body, id: `med_${id}`, operation_id: `op_${id}`, state: "ready", primitive: "image" });
+   return { status: 201, headers: { "cache-control": "private, no-store" }, body: {
+    id: `upload_${id}`, operation: { id: `op_${id}` }, method: "PUT", headers: {},
+    upload_url: `https://storage.example.invalid/upload/${id}`, expires_at: "2099-01-01T00:00:00Z",
+   } };
+  })
+  .on("POST", /^\/api\/media\/uploads\/upload_\d+\/commit$/, req =>
+   response({ id: req.path.split("/").at(-2)!.replace("upload_", "op_"), state: "queued" }))
+  .on("GET", /^\/api\/operations\/op_\d+$/, req => {
+   const id = req.path.split("/").at(-1)!;
+   return response({ id, state: "succeeded", result: { media_id: id.replace("op_", "med_") } });
+  })
+  .on("GET", /^\/api\/media\/med_\d+$/, req => response(ready.find(row => row.id === req.path.split("/").at(-1))));
+ const invoke = await prepareInputs(t, transport);
+ for (const reused of [false, true]) {
+  const { code, body, puts } = await invoke(...sources);
+  assert.equal(code, 0, JSON.stringify(body));
+  assert.deepEqual(transport.calls.filter(c => c.path === "/api/media").map(c => c.query), [{ limit: "128", primitive: "image" }]);
+  assert.equal(body.data.uploads.filter((upload: { reused: boolean }) => upload.reused === reused).length, 100);
+  assert.equal(puts, reused ? 0 : 100, "the rerun uploads nothing again");
+  // Other images uploaded since sit above the earlier run's rows.
+  for (let i = 0; i < 20; i += 1) ready.push({ id: `med_LATER${i}`, operation_id: `op_LATER${i}`, state: "ready", primitive: "image", sha256: "0".repeat(64) });
+ }
+});
+
 test("playlist init shares one library page across thirteen uploads and reads each ready record once", async t => {
  const sources = Array.from({ length: 13 }, (_, i) => `poster${i}.png`);
  const ready = new Map<string, Record<string, unknown>>();
@@ -571,7 +605,7 @@ test("playlist init shares one library page across thirteen uploads and reads ea
   assert.deepEqual(data.uploads.map(({ timing, ...upload }: any) => upload), sources.map((source, i) => ({ source, media_id: ids[i], reused })));
   assert.deepEqual(JSON.parse(await readFile(output, "utf8")).pages.map((page: any) => page.primitives[0].selector.media_id), ids);
   assert.equal(puts, reused ? 0 : 13);
-  assert.deepEqual(transport.calls.filter(c => c.path === "/api/media").map(c => c.query), [{ primitive: "image" }]);
+  assert.deepEqual(transport.calls.filter(c => c.path === "/api/media").map(c => c.query), [{ limit: "128", primitive: "image" }]);
   assert.equal(transport.calls.filter(c => c.path.startsWith("/api/operations/")).length, 13);
   assert.deepEqual(transport.calls.filter(c => c.path.startsWith("/api/media/med_")).map(c => c.path).sort(), ids.map(id => `/api/media/${id}`).sort());
   assert.equal(transport.calls.filter(c => !c.path.startsWith("/api/operations/")).length, reused ? 14 : 40);

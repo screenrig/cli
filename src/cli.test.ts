@@ -5607,42 +5607,57 @@ const SAMPLE_OBSERVATION = {
   ],
 };
 
-function aspectMismatchTransport(): FakeTransport {
+/** With `answers`, the playlist read answers only once the screen write has been sent (or after a second, so a regression fails instead of hanging), and each answer is recorded in order. */
+function aspectMismatchTransport(answers?: string[]): FakeTransport {
   const transport = new FakeTransport();
-  transport.on("GET", "/api/playlists/pl_ASPECT", () => ({
-    status: 200,
-    headers: { "x-request-id": "req_playlist_aspect" },
-    body: {
-      id: "pl_ASPECT",
-      name: "Portrait",
-      revision: 1,
-      pages: [{
-        id: "page_portrait",
-        primitives: [{
-          primitive: "image",
-          resolved_media: [{
-            media_id: "med_PORTRAIT",
-            intrinsic_size: { width: 1080, height: 1920 },
+  let patched!: () => void;
+  const patchSent = new Promise<void>((resolve) => { patched = resolve; });
+  transport.on("GET", "/api/playlists/pl_ASPECT", async () => {
+    if (answers) {
+      await Promise.race([patchSent, new Promise((resolve) => setTimeout(resolve, 1000))]);
+      answers.push("GET");
+    }
+    return {
+      status: 200,
+      headers: { "x-request-id": "req_playlist_aspect" },
+      body: {
+        id: "pl_ASPECT",
+        name: "Portrait",
+        revision: 1,
+        pages: [{
+          id: "page_portrait",
+          primitives: [{
+            primitive: "image",
+            resolved_media: [{
+              media_id: "med_PORTRAIT",
+              intrinsic_size: { width: 1080, height: 1920 },
+            }],
           }],
         }],
-      }],
-    },
-  }));
-  transport.on("PATCH", "/api/screens/scr_ASPECT", (request) => ({
-    status: 200,
-    headers: { "x-request-id": "req_screen_aspect" },
-    body: {
-      id: "scr_ASPECT",
-      ...(request.body as object),
-      observation: SAMPLE_OBSERVATION,
-    },
-  }));
+      },
+    };
+  });
+  transport.on("PATCH", "/api/screens/scr_ASPECT", (request) => {
+    patched();
+    answers?.push("PATCH");
+    return {
+      status: 200,
+      headers: { "x-request-id": "req_screen_aspect" },
+      body: {
+        id: "scr_ASPECT",
+        ...(request.body as object),
+        observation: SAMPLE_OBSERVATION,
+      },
+    };
+  });
   return transport;
 }
 
 test("screen assign emits aspect_mismatch from resolved playlist media and ignores credit headers", async () => {
-  const transport = aspectMismatchTransport();
+  const answers: string[] = [];
+  const transport = aspectMismatchTransport(answers);
   transport.extraResponseHeaders = { "screenrig-credits-remaining": "999", "screenrig-credits-low": "true" };
+
   const result = await withAuthenticatedRuntime(
     ["--json", "screen", "assign", "scr_ASPECT", "--playlist-id", "pl_ASPECT", "--expect-rev", "1"],
     transport,
@@ -5657,15 +5672,17 @@ test("screen assign emits aspect_mismatch from resolved playlist media and ignor
     code: "aspect_mismatch",
     message: "Page page_portrait uses portrait media med_PORTRAIT on screen scr_ASPECT, whose player reported a landscape 1920x1080 surface.",
   }]);
-  assert.deepEqual(transport.calls.map((call) => `${call.method} ${call.path}`), [
+  assert.deepEqual(transport.calls.map((call) => `${call.method} ${call.path}`).sort(), [
     "GET /api/playlists/pl_ASPECT",
     "PATCH /api/screens/scr_ASPECT",
   ]);
+  assert.deepEqual(answers, ["PATCH", "GET"], "the write is sent without waiting for the advisory read");
   await rm(result.configDir, { recursive: true, force: true });
 });
 
 test("screen update --playlist-id emits aspect_mismatch without media lookups", async () => {
-  const transport = aspectMismatchTransport();
+  const answers: string[] = [];
+  const transport = aspectMismatchTransport(answers);
   const result = await withAuthenticatedRuntime(
     ["--json", "screen", "update", "scr_ASPECT", "--playlist-id", "pl_ASPECT", "--expect-rev", "1"],
     transport,
@@ -5677,6 +5694,7 @@ test("screen update --playlist-id emits aspect_mismatch without media lookups", 
     message: "Page page_portrait uses portrait media med_PORTRAIT on screen scr_ASPECT, whose player reported a landscape 1920x1080 surface.",
   }]);
   assert.equal(transport.calls.some((call) => call.path.startsWith("/api/media/")), false);
+  assert.deepEqual(answers, ["PATCH", "GET"], "the write is sent without waiting for the advisory read");
   await rm(result.configDir, { recursive: true, force: true });
 });
 

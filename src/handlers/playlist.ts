@@ -56,7 +56,8 @@ export const handlePlaylistValidate = commandHandler(async (args, runtime) => {
 
 export const handlePlaylistList = commandHandler(async (args, runtime, resolved) => {
 
-  const result = await simpleList(args, runtime, resolved, "/api/playlists", "Playlists", libraryQuery(args));
+  // A project's playlists are read whole, however many pages they take.
+  const result = await simpleList(args, runtime, resolved, "/api/playlists", "Playlists", libraryQuery(args), { uncapped: true });
   if (result.envelope.ok) {
     const data = result.envelope.data as { items?: Array<{ id: string; name: string; revision: number; updated_at?: string; fields?: unknown[]; library?: boolean }> };
     if (Array.isArray(data.items) && flagBool(args.flags, "templates")) {

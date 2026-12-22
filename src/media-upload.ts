@@ -838,6 +838,13 @@ async function storedMedia(client: ApiClient, mediaId: string, required: boolean
 type UploadCandidate = Record<string, unknown> & { id: string; operation_id: string };
 /** Each entry holds the newest library page for one kind, tag and folder. */
 export type MediaUploadPages = Map<string, Promise<UploadCandidate[]>>;
+/**
+ * The reuse lookup reads only the newest rows of a kind, never a whole
+ * library page: enough for a rerun of the same command. A playlist holds at
+ * most 100 pages and 128 soundtrack tracks, so this many rows hold every file
+ * of one kind an earlier `playlist init` uploaded.
+ */
+const REUSE_LOOKUP_ROWS = "128";
 
 function isUploadCandidate(row: unknown): row is UploadCandidate {
   const item = asRecord(row);
@@ -846,6 +853,7 @@ function isUploadCandidate(row: unknown): row is UploadCandidate {
 
 function uploadPage(client: ApiClient, declaration: MediaUploadDeclaration, pages?: MediaUploadPages): Promise<UploadCandidate[]> {
   const query = {
+    limit: REUSE_LOOKUP_ROWS,
     primitive: declaration.content_type.split("/")[0],
     ...(declaration.tag === undefined ? {} : { tag: declaration.tag }),
     ...(declaration.folder_id === undefined ? {} : { folder: declaration.folder_id }),

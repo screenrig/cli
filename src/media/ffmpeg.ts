@@ -151,42 +151,22 @@ async function probeToolchain(runtime: CliRuntime): Promise<FfmpegToolchain> {
   const run = runProcessFor(runtime);
   const lookup = ffmpegLookup(runtime.settings);
 
-  const ffmpegVersionResult = await run({
-    command: lookup.ffmpeg,
-    args: ["-hide_banner", "-version"],
-    timeoutMs: VERSION_TIMEOUT_MS,
-  });
-  if (ffmpegVersionResult.spawnError || ffmpegVersionResult.code !== 0) {
-    missingToolError(lookup.ffmpeg, ffmpegVersionResult);
-  }
-
-  const ffprobeVersionResult = await run({
-    command: lookup.ffprobe,
-    args: ["-hide_banner", "-version"],
-    timeoutMs: VERSION_TIMEOUT_MS,
-  });
-  if (ffprobeVersionResult.spawnError || ffprobeVersionResult.code !== 0) {
-    missingToolError(lookup.ffprobe, ffprobeVersionResult);
-  }
-
+  // The four probes are independent: run them at once, then judge them in
+  // the order they always were, so the first missing piece is named first.
+  const probe = (command: string, flag: string) => run({ command, args: ["-hide_banner", flag], timeoutMs: VERSION_TIMEOUT_MS });
+  const [ffmpegVersionResult, ffprobeVersionResult, encodersResult, filtersResult] = await Promise.all([
+    probe(lookup.ffmpeg, "-version"),
+    probe(lookup.ffprobe, "-version"),
+    probe(lookup.ffmpeg, "-encoders"),
+    probe(lookup.ffmpeg, "-filters"),
+  ]);
   // A build that answered -version but cannot list its own capabilities is
   // unusable. Failing here keeps the diagnosis honest, because an empty
   // capability set would otherwise be reported as "no libx265 encoder".
-  const encodersResult = await run({
-    command: lookup.ffmpeg,
-    args: ["-hide_banner", "-encoders"],
-    timeoutMs: VERSION_TIMEOUT_MS,
-  });
-  if (encodersResult.spawnError || encodersResult.code !== 0) {
-    missingToolError(lookup.ffmpeg, encodersResult);
-  }
-  const filtersResult = await run({
-    command: lookup.ffmpeg,
-    args: ["-hide_banner", "-filters"],
-    timeoutMs: VERSION_TIMEOUT_MS,
-  });
-  if (filtersResult.spawnError || filtersResult.code !== 0) {
-    missingToolError(lookup.ffmpeg, filtersResult);
+  for (const [binary, result] of [
+    [lookup.ffmpeg, ffmpegVersionResult], [lookup.ffprobe, ffprobeVersionResult], [lookup.ffmpeg, encodersResult], [lookup.ffmpeg, filtersResult],
+  ] as const) {
+    if (result.spawnError || result.code !== 0) missingToolError(binary, result);
   }
 
   return {

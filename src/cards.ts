@@ -147,40 +147,37 @@ function screenFactParams(card: CardDetails, params: unknown, field: string): un
 /** One catalogue read per card, before uploading a playlist. Older pinned majors are server-validated. */
 export async function validatePlaylistCards(client: ApiClient, playlist: { pages: any[] }): Promise<void> {
   type Check = ReturnType<typeof compileParams>;
-  const cards = new Map<string, { card: CardDetails; inline?: Check; bound?: Check; dynamic?: string[] }>();
-  for (const [pageIndex, page] of playlist.pages.entries()) {
-    // A container's card items are checked as card primitives are.
-    for (const { primitive, at } of flatPrimitives(page.primitives)) {
-      const item: any = primitive;
-      if (item.primitive !== "card") continue;
-      if (typeof item.card === "string" && /^(?:(?:stage|qa|development)_)?crd_/.test(item.card)) continue;
-      const id = cardId(item.card);
-      let entry = cards.get(id);
-      if (!entry) {
-        const card = (await client.call({ method: "GET", path: `/api/card-types/${id}` })).body as CardDetails;
-        entry = { card };
-        cards.set(id, entry);
-      }
-      const { card } = entry;
-      if (item.major !== undefined && item.major !== card.major) continue;
-      if (typeof item.layout === "string" && Array.isArray(card.layouts) && !card.layouts.includes(item.layout)) {
-        throw usageError(`pages[${pageIndex}].${at}.layout: card ${id} (${card.tier} tier) takes ${card.layouts.length ? card.layouts.join(", ") : "no layout"}, not ${item.layout}.`);
-      }
-      const field = `pages[${pageIndex}].${at}.params`;
-      if (item.data !== undefined) {
-        // {page.video} is the page video's now-playing record, which names no stored document.
-        if (item.data !== PAGE_VIDEO_DATA_KEY) cardDataKeyTemplate(item.data);
-        const dynamic = entry.dynamic ??= Object.keys(cardProperties(card).dynamic);
-        for (const name of dynamic) {
-          if (Object.hasOwn(item.params ?? {}, name)) throw usageError(`${field}.${name} is dynamic and comes from the bound data document; leave it out of params, or use a card instance (card create, then card data put crd_ID).`);
-        }
-      }
-      const params = screenFactParams(card, item.params ?? {}, field);
-      const check = item.data === undefined
-        ? entry.inline ??= compileParams(card)
-        : entry.bound ??= compileParams(card, entry.dynamic);
-      check(params, field);
+  // A container's card items are checked as card primitives are; saved cards are the server's to check.
+  const placements = playlist.pages.flatMap((page, pageIndex) => flatPrimitives(page.primitives).flatMap(({ primitive, at }) => {
+    const item: any = primitive;
+    if (item.primitive !== "card" || (typeof item.card === "string" && /^(?:(?:stage|qa|development)_)?crd_/.test(item.card))) return [];
+    return [{ item, at, pageIndex, id: cardId(item.card) }];
+  }));
+  // Every distinct card type is read at once, before any placement is checked.
+  const ids = [...new Set(placements.map(({ id }) => id))];
+  const read = await Promise.all(ids.map(async (id) => (await client.call({ method: "GET", path: `/api/card-types/${id}` })).body as CardDetails));
+  const cards = new Map<string, { card: CardDetails; inline?: Check; bound?: Check; dynamic?: string[] }>(ids.map((id, index) => [id, { card: read[index]! }]));
+  for (const { item, at, pageIndex, id } of placements) {
+    const entry = cards.get(id)!;
+    const { card } = entry;
+    if (item.major !== undefined && item.major !== card.major) continue;
+    if (typeof item.layout === "string" && Array.isArray(card.layouts) && !card.layouts.includes(item.layout)) {
+      throw usageError(`pages[${pageIndex}].${at}.layout: card ${id} (${card.tier} tier) takes ${card.layouts.length ? card.layouts.join(", ") : "no layout"}, not ${item.layout}.`);
     }
+    const field = `pages[${pageIndex}].${at}.params`;
+    if (item.data !== undefined) {
+      // {page.video} is the page video's now-playing record, which names no stored document.
+      if (item.data !== PAGE_VIDEO_DATA_KEY) cardDataKeyTemplate(item.data);
+      const dynamic = entry.dynamic ??= Object.keys(cardProperties(card).dynamic);
+      for (const name of dynamic) {
+        if (Object.hasOwn(item.params ?? {}, name)) throw usageError(`${field}.${name} is dynamic and comes from the bound data document; leave it out of params, or use a card instance (card create, then card data put crd_ID).`);
+      }
+    }
+    const params = screenFactParams(card, item.params ?? {}, field);
+    const check = item.data === undefined
+      ? entry.inline ??= compileParams(card)
+      : entry.bound ??= compileParams(card, entry.dynamic);
+    check(params, field);
   }
 }
 

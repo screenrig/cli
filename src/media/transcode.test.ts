@@ -1264,6 +1264,41 @@ test("a capability listing that fails is reported as an unusable ffmpeg build", 
   }
 });
 
+test("the four toolchain probes start together and the first missing piece is still named first", async () => {
+  const { runtime } = fakeRuntime({ probe: probeJson() });
+  const started: string[] = [];
+  let release!: () => void, waited = false;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  // No probe answers until all four have started, or a second has passed: a probe that waited means they ran one after another.
+  const gated = (fail: (request: RunProcessRequest) => boolean) => ({
+    ...runtime,
+    runProcess: async (request: RunProcessRequest): Promise<RunProcessResult> => {
+      started.push(`${path.basename(request.command)} ${request.args.at(-1)}`);
+      if (started.length === 4) release();
+      waited ||= await Promise.race([gate.then(() => false), new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 1000))]);
+      return fail(request) ? { code: null, signal: null, stdout: "", stderrTail: "", spawnError: `spawn ${request.command} ENOENT` } : runtime.runProcess!(request);
+    },
+  } as CliRuntime);
+
+  resetFfmpegToolchainCache();
+  const toolchain = await resolveFfmpegToolchain(gated(() => false));
+  assert.deepEqual(started.sort(), ["ffmpeg -encoders", "ffmpeg -filters", "ffmpeg -version", "ffprobe -version"]);
+  assert.equal(waited, false, "all four probes started before any answered");
+  assert.equal(toolchain.ffprobeVersion, "n8.1.2");
+  assert.ok(toolchain.encoders.has("libx264") && toolchain.filters.size > 0);
+
+  for (const [missing, named] of [[() => true, /Cannot run ffmpeg:/], [(request: RunProcessRequest) => request.command.endsWith("ffprobe"), /Cannot run ffprobe:/]] as const) {
+    started.length = 0;
+    resetFfmpegToolchainCache();
+    await assert.rejects(() => resolveFfmpegToolchain(gated(missing)), (error: unknown) => {
+      assert.ok(error instanceof CliError);
+      assert.match(error.problem.detail, named);
+      return true;
+    });
+  }
+  resetFfmpegToolchainCache();
+});
+
 test("reported dimensions are measured from the output, not predicted from the plan", async () => {
   resetFfmpegToolchainCache();
   const dir = await testTemp("transcode-measured-");

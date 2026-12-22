@@ -195,6 +195,23 @@ test("screen, media, app, playlist, and kv list return every page as one list", 
   for (const row of screens) assert.match(human.stdout, new RegExp(row.id), "the table lists screens from every page");
 });
 
+test("screen list and playlist list read a project past LIST_MAX_PAGES pages instead of refusing it", async (t) => {
+  const env = await enrolled(t);
+  const count = LIST_MAX_PAGES + 2;
+  const screens = Array.from({ length: count }, (_, index) => screen(`scr_${String(index).padStart(24, "A")}`));
+  const playlists = rows(count, "pl");
+  const transport = new FakeTransport()
+    .on("GET", "/api/screens", (req) => listPage(req, screens, 1))
+    .on("GET", "/api/playlists", (req) => listPage(req, playlists, 1));
+  for (const [argv, route, all] of [[["screen", "list"], "/api/screens", screens], [["playlist", "list"], "/api/playlists", playlists]] as const) {
+    transport.calls.length = 0;
+    const result = await cli(["--json", ...argv], transport, env);
+    assert.equal(result.code, ExitCode.Success, result.stdout);
+    assert.equal(result.envelope.data.items.length, count, route);
+    assert.equal(transport.calls.filter((call) => call.path === route).length, count, `${route}: every page read`);
+  }
+});
+
 test("screen screenshot --tag finds the tagged screens on later pages", async (t) => {
   const env = await enrolled(t);
   const transport = memoryBackend({ listPageSize: 2 });
@@ -233,10 +250,10 @@ test("media upload reuses its earlier upload with one request for the media list
   assert.equal(result.envelope.data.media_id, earlier.id);
   assert.equal(transport.calls.some((call) => call.path === "/api/media/uploads"), false, "nothing was uploaded again");
   const lists = transport.calls.filter((call) => call.path === "/api/media");
-  assert.deepEqual(lists.map((call) => call.query), [{ primitive: "video" }]);
+  assert.deepEqual(lists.map((call) => call.query), [{ limit: "128", primitive: "video" }], "the newest 128 rows of the kind, not a whole library page");
 });
 
-test("media upload looks at the first page of the library only, whatever its size", async (t) => {
+test("media upload looks at the newest 128 rows of the library only, whatever its size", async (t) => {
   const env = await enrolled(t);
   const bytes = Buffer.from([0, 0, 0, 24, 102, 116, 121, 112]);
   const file = path.join(env.cwd, "lobby-loop.mp4");
@@ -252,7 +269,7 @@ test("media upload looks at the first page of the library only, whatever its siz
   await cli(["--json", "media", "upload", "--context", "Test context.", file, "--no-transcode", "--tag", "Lobby"], transport, env);
   const lists = transport.calls.filter((call) => call.method === "GET" && call.path === "/api/media");
   assert.equal(lists.length, 1, "five pages in the library, one request made");
-  assert.deepEqual(lists[0]?.query, { primitive: "video", tag: "Lobby" }, "the lookup is narrowed by what the upload names");
+  assert.deepEqual(lists[0]?.query, { limit: "128", primitive: "video", tag: "Lobby" }, "the lookup is narrowed by what the upload names");
   assert.equal(transport.calls.some((call) => call.method === "POST" && call.path === "/api/media/uploads"), true, "no copy on the first page, so the upload goes on");
 });
 
@@ -279,5 +296,5 @@ test("media upload reuses normalized media by its original upload identity", asy
   assert.equal(result.envelope.data.media_id, earlier.id);
   assert.equal(transport.calls.some((call) => call.path === "/api/media/uploads"), false, "nothing was uploaded again");
   const lists = transport.calls.filter((call) => call.path === "/api/media");
-  assert.deepEqual(lists.map((call) => call.query), [{ primitive: "image" }]);
+  assert.deepEqual(lists.map((call) => call.query), [{ limit: "128", primitive: "image" }]);
 });

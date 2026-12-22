@@ -56,17 +56,16 @@ async function savedCardRevisions(
       revisions.set(item.id, valid ? item.revision : undefined);
     }
   }
-  const cards: Pick<Resource, "id" | "revision">[] = [];
-  for (const id of [...ids].sort()) {
+  // The remaining cards are read at once; the list keeps id order.
+  return Promise.all([...ids].sort().map(async (id) => {
     let revision = revisions.get(id);
     if (revision === undefined) {
       const card = await read(`/api/cards/${id}`) as Resource | undefined;
       if (card?.id !== id || !Number.isSafeInteger(card.revision) || card.revision < 1) throw usageError("Server response has invalid card identity or revision.");
       revision = card.revision;
     }
-    cards.push({ id, revision });
-  }
-  return cards;
+    return { id, revision };
+  }));
 }
 function resource(value: unknown, kind: ResourceIDKind): Resource {
   const item = value as Resource;
@@ -228,8 +227,9 @@ export async function publishScreen(options: {
   const read = async (path: string) => {
     const { headers, body } = await readWithRetryAfter(options, () => client.call({ method: "GET", path }));
     // After the saved-card reads, validation still fetches one schema per
-    // distinct inline type before create, assign and verify.
-    publishAfter = 0;
+    // distinct inline type before create, assign and verify. Reads run at
+    // once, so the latest deadline any of them reports holds; one already
+    // past delays nothing.
     for (const member of headers.ratelimit?.split(",") ?? []) {
       const window = rateLimitWindow(member);
       if (window && (window.scope === "api-request-org-minute" || window.scope === "api-request-org")

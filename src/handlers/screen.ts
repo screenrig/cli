@@ -203,7 +203,8 @@ export const handleScreenList = commandHandler(async (args, runtime, resolved) =
   requireFlagValue(args, "audience", `'{"tag":"lobby"}'`);
   const audience = flagString(args.flags, "audience");
   if (audience !== undefined) query.audience = JSON.stringify(await audienceRule(audience, runtime));
-  const response = await client.listAll("/api/screens", query, repeated ? { queryRepeated: repeated } : undefined);
+  // Never a fleet-page cap: every page of a big fleet is read.
+  const response = await client.listAll("/api/screens", query, { uncapped: true, ...(repeated ? { queryRepeated: repeated } : {}) });
   const items = (response.body as { items?: Screen[] } | undefined)?.items;
   const warnings = Array.isArray(items) ? items.flatMap((screen) => screenStorageWarnings(screen.id, screen, runtime.now())) : [];
   return {
@@ -664,7 +665,8 @@ export const handleScreenUpdate = commandHandler(async (args, runtime, resolved)
   if (!id || (!name && !playlistId && !clearPlaylist && !timezone && !clearTimezone && !changesFacts)) {
     throw usageError("screen update requires <id>, and --name, --playlist-id, --clear-playlist, --timezone, --clear-timezone, --field, --unset-field, --clear-fields, --location, or --clear-location.");
   }
-  const playlist = playlistId ? await playlistForWarnings(client, playlistId) : undefined;
+  // Read beside the write, never before it: the warnings wait for both answers.
+  const playlist = playlistId ? playlistForWarnings(client, playlistId) : undefined;
   const body: ScreenPatch = {
     ...(name ? { name } : {}),
     ...(clearPlaylist ? { playlist_id: null } : playlistId ? { playlist_id: playlistId } : {}),
@@ -677,7 +679,7 @@ export const handleScreenUpdate = commandHandler(async (args, runtime, resolved)
   if (pending) return pendingReviewResult(response, pending, client.requestId);
   // The answer's screen_fact_missing warning (a playlist the screen shows reads a value it lacks) moves into the envelope.
   const warnings = [
-    ...(playlistId ? aspectMismatchWarnings(id, response.body, playlist) : []),
+    ...(playlistId ? aspectMismatchWarnings(id, response.body, await playlist) : []),
     ...screenStorageWarnings(id, response.body as Screen | undefined, runtime.now()),
     ...playlistAnswerWarnings(response.body),
   ];
@@ -704,7 +706,8 @@ export const handleScreenAssign = commandHandler(async (args, runtime, resolved)
     return screenFleetAction(client, runtime, "Fleet assign", target.selector, { type: "assign", playlist_id: playlistId }, undefined, reviewNoteFrom(args));
   }
   const id = target.id;
-  const playlist = await playlistForWarnings(client, playlistId);
+  // Read beside the write, never before it: the warnings wait for both answers.
+  const playlist = playlistForWarnings(client, playlistId);
   const body: ScreenPatch = { playlist_id: playlistId };
   const response = await client.call({
     method: "PATCH",
@@ -716,7 +719,7 @@ export const handleScreenAssign = commandHandler(async (args, runtime, resolved)
   const pending = pendingReviewOf(response);
   if (pending) return pendingReviewResult(response, pending, client.requestId);
   const warnings = [
-    ...aspectMismatchWarnings(id, response.body, playlist),
+    ...aspectMismatchWarnings(id, response.body, await playlist),
     ...screenStorageWarnings(id, response.body as Screen | undefined, runtime.now()),
     ...playlistAnswerWarnings(response.body),
   ];

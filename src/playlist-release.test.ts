@@ -23,7 +23,11 @@ function fixture(pageSize?: number) {
   const transport = new FakeTransport()
     .on("GET", "/api/playlists/pl_BOARD", () => response({ ...document, id: "pl_BOARD", revision }))
     .on("GET", "/api/screens", req => {
-      const listed = screens.filter(s => (s.state === "archived") === (req.query?.state === "archived"));
+      // Like the server's playlist filter: the screens that hold it by default, schedule entry, takeover or what they show now.
+      const playlist = req.query?.playlist;
+      const holds = (s: ImpactScreen) => playlist === undefined || s.playlist_id === playlist || s.takeover?.playlist_id === playlist
+        || s.effective_playlist?.id === playlist || (s.playlist_schedule?.entries ?? []).some(entry => entry?.playlist_id === playlist);
+      const listed = screens.filter(s => (s.state === "archived") === (req.query?.state === "archived") && holds(s));
       return malformed ? response({}) : pageSize === undefined ? response({ items: listed }) : listPage(req, listed, pageSize);
     })
     .on("PUT", "/api/playlists/pl_BOARD", req => proposal ? { status: 202, headers: {}, body: { status: "pending_review",
@@ -63,7 +67,7 @@ for (const change of ["revision", "assignment", "release", "page", "malformed"] 
   assert.ok(f.transport.calls.every(c => c.method === "GET"));
 });
 
-test("the impact review reads every page of both screen lists", async () => {
+test("the impact review reads every page of both screen lists, filtered to the playlist by the server", async () => {
   const late: ImpactScreen = { id: "scr_D", label: "Late", state: "active", revision: 1, playlist_id: "pl_BOARD" };
   const whole = fixture(); whole.screens.push(late);
   const paged = fixture(1); paged.screens.push(late);
@@ -73,8 +77,17 @@ test("the impact review reads every page of both screen lists", async () => {
   assert.equal(preview.impact, expected.impact, "the impact token does not depend on the page size");
   assert.deepEqual(
     paged.transport.calls.filter(c => c.path === "/api/screens").map(c => c.query),
-    [undefined, { after: "pg_1" }, { after: "pg_2" }, { state: "archived" }],
+    [{ playlist: "pl_BOARD" }, { playlist: "pl_BOARD", after: "pg_1" }, { playlist: "pl_BOARD", state: "archived" }],
+    "scr_C holds another playlist, so no page carries it",
   );
+});
+
+test("the impact review reads a playlist held by more screens than 50 pages", async () => {
+  const f = fixture(1);
+  for (let index = 0; index < 60; index += 1) f.screens.push({ id: `scr_M${String(index).padStart(2, "0")}`, label: "Many", state: "active", revision: 1, playlist_id: "pl_BOARD" });
+  const preview = await replacePlaylistRelease(f.options);
+  assert.equal(preview.affected_screens!.length, 62);
+  assert.equal(f.transport.calls.filter(c => c.path === "/api/screens").length, 62, "one page per holder, past the default 50-page cap");
 });
 
 const takeover = { playlist_id: "pl_BOARD", until: null, set_at: "2026-10-30T00:00:00Z" };
@@ -139,7 +152,8 @@ test("reference object member order does not invalidate a reviewed replacement",
 for (const malformed of [{ playlist_schedule: { entries: null } }, { takeover: {} }, { effective_playlist: {} }]) {
   test(`malformed indirect reference fails closed: ${Object.keys(malformed)[0]}`, async () => {
     const f = fixture();
-    Object.assign(f.screens[2]!, malformed);
+    // A screen the server lists as holding the playlist (by its default) whose other references are unreadable.
+    Object.assign(f.screens[0]!, malformed);
     await assert.rejects(() => replacePlaylistRelease(f.options), /Cannot determine affected screens/);
     assert.ok(f.transport.calls.every(c => c.method === "GET"));
   });
