@@ -232,6 +232,31 @@ test("card reads leave room for publish without replaying writes or bypassing a 
   }
 });
 
+test("publish pacing keeps a near-empty budget that answers before the other card reads", async t => {
+  const f = await fixture(t, "", undefined, 8);
+  f.transport.on("GET", "/api/cards", () => response({ items: [], next_cursor: "unrelated" }));
+  const request = f.transport.request.bind(f.transport);
+  const waits: number[] = [];
+  let now = Date.now();
+  f.options.runtime.now = () => new Date(now);
+  f.options.runtime.sleep = async ms => { waits.push(ms); now += ms; };
+  // The other card reads answer only after the low-budget answer has been handled.
+  let release!: () => void;
+  const lowAnswered = new Promise<void>(resolve => { release = resolve; });
+  f.transport.request = async req => {
+    if (req.path === "/api/cards/crd_000") {
+      const result = await request(req);
+      result.headers.ratelimit = '"api-request-org-minute";r=2;t=3';
+      setTimeout(release, 20);
+      return result;
+    }
+    if (req.path.startsWith("/api/cards/")) await lowAnswered;
+    return request(req);
+  };
+  assert.equal((await publishScreen(f.options)).assignment_verified, true);
+  assert.deepEqual(waits, [3000]);
+});
+
 test("playback polling retries a short refusal once within the remaining wait, without replaying writes", async t => {
   for (const mode of ["ready", "at deadline", "last poll", "repeated", "long"]) {
     const f = await fixture(t);
