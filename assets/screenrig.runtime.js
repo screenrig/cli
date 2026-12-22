@@ -1684,8 +1684,11 @@
         async render() {
           if (!bound()) return null;
           const canvas = await captureDOM(win.document.documentElement, controller.signal, options);
-          if (!bound()) return null;
-          return new Promise((resolve) => canvas.toBlob(resolve, "image/webp", 1));
+          if (controller.signal.aborted || !bound()) return null;
+          return new Promise((resolve) => {
+            controller.signal.addEventListener("abort", () => resolve(null), { once: true });
+            canvas.toBlob(resolve, "image/webp", 1);
+          });
         },
         finish(blob) {
           var _a3;
