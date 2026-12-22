@@ -15,7 +15,7 @@ import { run } from "../main.js";
 import { type CliRuntime } from "../runtime.js";
 import { packDirectory } from "../pack/index.js";
 import { CliError } from "../problems.js";
-import { testTemp } from "../test-temp.js";
+import { testSocketDir, testTemp } from "../test-temp.js";
 import { FakeTransport, memoryBackend } from "../transport/fake.js";
 import { createMemoryLogger } from "./logger.js";
 import type { LogEvent } from "./types.js";
@@ -393,7 +393,8 @@ test("no log_socket leaves commands working without a socket connect", async () 
 test("log_socket without a listener keeps the command and warns once", async () => {
   const transport = memoryBackend();
   const home = await testTemp("log-missing-");
-  const socketPath = path.join(home, "screenrig.sock");
+  const socketDir = await testSocketDir("srl-");
+  const socketPath = path.join(socketDir, "screenrig.sock");
   const fsLike = realFs(home);
   await writeConfigAtomic(
     path.join(home, "screenrig", "config.json"),
@@ -415,13 +416,16 @@ test("log_socket without a listener keeps the command and warns once", async () 
   assert.ok((envelope.warnings[0]?.dropped ?? 0) >= 1);
   assert.doesNotMatch(result.stdout, /eyJhbGciOiJub25lIn0.eyJ0ZXN0Ijp0cnVlfQ.signature_/);
   await rm(home, { recursive: true, force: true });
+  await rm(socketDir, { recursive: true, force: true });
 });
 
 test("log_socket writes one NDJSON object per line with v 1", async () => {
   const home = await testTemp("log-ndjson-");
-  const socketPath = path.join(home, "screenrig.sock");
-  const listener = await listenUnix(socketPath);
+  const socketDir = await testSocketDir("srl-");
+  const socketPath = path.join(socketDir, "screenrig.sock");
+  let listener: Awaited<ReturnType<typeof listenUnix>> | undefined;
   try {
+    listener = await listenUnix(socketPath);
     const transport = memoryBackend();
     const fsLike = realFs(home);
     await writeConfigAtomic(
@@ -454,8 +458,9 @@ test("log_socket writes one NDJSON object per line with v 1", async () => {
     const serialized = listener.events.map((event) => JSON.stringify(event)).join("\n");
     assert.doesNotMatch(serialized, /eyJhbGciOiJub25lIn0.eyJ0ZXN0Ijp0cnVlfQ.signature_tokidAAAAAAAAAAAAAAAA_AAAA/);
   } finally {
-    await listener.close();
+    await listener?.close();
     await rm(home, { recursive: true, force: true });
+    await rm(socketDir, { recursive: true, force: true });
   }
 });
 
