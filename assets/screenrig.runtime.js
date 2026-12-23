@@ -2899,6 +2899,7 @@
     soundHandlers = /* @__PURE__ */ new Set();
     ports = /* @__PURE__ */ new Map();
     pendingPorts = 0;
+    serialGeneration = 0;
     /** Per watched line, its handlers and the pull each asked for (a pin's handlers all ask for the same). */
     gpioHandlers = /* @__PURE__ */ new Map();
     /** The context and pins (with the pull each carried) device.gpio.watch last carried; a new context sends it again. */
@@ -3136,15 +3137,21 @@
       if (this.ports.size + this.pendingPorts >= MAX_SERIAL_PORTS) {
         throw new SdkValidationError("port_limit", `At most ${MAX_SERIAL_PORTS} serial ports are open at once`);
       }
+      const generation = this.serialGeneration;
       this.pendingPorts += 1;
       this.bridge.watchChanged();
       let handle;
       try {
         handle = parseHandleResult(await this.bridge.send("device.serial.open", { port: id, ...line }), "handle");
       } catch (err) {
-        this.pendingPorts -= 1;
-        this.bridge.watchChanged();
+        if (generation === this.serialGeneration) {
+          this.pendingPorts -= 1;
+          this.bridge.watchChanged();
+        }
         throw err;
+      }
+      if (generation !== this.serialGeneration) {
+        throw new SdkValidationError("invalid_handle", "The serial port is closed");
       }
       this.pendingPorts -= 1;
       const state = { id, handle, open: true, writing: { tail: null, active: 0 }, data: /* @__PURE__ */ new Set(), close: /* @__PURE__ */ new Set(), buffered: [], bufferedBytes: 0 };
@@ -3423,15 +3430,7 @@
      * the new context's watch.
      */
     reset(notify) {
-      const ports = [...this.ports.values()];
-      this.ports.clear();
-      for (const state of ports) {
-        state.open = false;
-        const handlers = [...state.close];
-        state.data.clear();
-        state.close.clear();
-        if (notify) for (const handler of handlers) this.callPort(() => handler("context"));
-      }
+      this.resetSerial(notify);
       this.bleSubscriptions.clear();
       for (const state of this.sockets.values()) {
         state.open = false;
@@ -3443,6 +3442,22 @@
       this.sockets.clear();
       this.gpioSent = null;
       this.gpioPullWarned = null;
+    }
+    /** Release just the serial handles when the paired permission ends. */
+    resetSerial(notify, reason = "context") {
+      this.serialGeneration += 1;
+      this.pendingPorts = 0;
+      const ports = [...this.ports.values()];
+      this.ports.clear();
+      for (const state of ports) {
+        state.open = false;
+        const handlers = [...state.close];
+        state.data.clear();
+        state.close.clear();
+        state.buffered = [];
+        state.bufferedBytes = 0;
+        if (notify) for (const handler of handlers) this.callPort(() => handler(reason));
+      }
     }
     /** The SDK was destroyed: drop every handler. */
     destroy() {
@@ -3760,6 +3775,7 @@
       if (message.primitive_id !== context.primitive_id) {
         throw new SdkValidationError("invalid_primitive", "Envelope primitive_id does not match payload");
       }
+      const hadSerial = this.capabilities["device.serial"] && this.supports("device.serial");
       this.context = context;
       this.capabilities = negotiateCapabilities(context.capabilities);
       this.readyState = "active";
@@ -3775,6 +3791,8 @@
         this.activeBinding = binding;
         this.forwardedErrors = 0;
         this.hardware.reset(true);
+      } else if (hadSerial && (!this.capabilities["device.serial"] || !this.supports("device.serial"))) {
+        this.hardware.resetSerial(true, "error");
       }
       for (const note of notes) {
         this.report("debug", note, note === "invalid_params" ? "Dropped invalid launch params from the context" : "Dropped an invalid screen from the context");

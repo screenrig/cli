@@ -319,7 +319,7 @@ paths:
     post:
       operationId: submitWebsiteDemoRequest
       security: []
-      description: Same-origin anonymous website intake. Saves the request and independent delivery jobs before classification. Idempotency-Key is an independently random private retry UUID, retained only in browser memory. It is not the public flow_id. Matching retries set the same HttpOnly screenrig_demo cookie and return the saved request without another submission. Requests and responses are excluded from payload logging. Country does not select a timezone. No project or dashboard login is created.
+      description: Same-origin anonymous website intake. Saves the request and independent delivery jobs before classification. Idempotency-Key is an independently random private retry UUID, retained only in browser memory. It is not the public flow_id. Matching retries set the same HttpOnly screenrig_demo cookie and return the saved request without another submission. Requests and responses are excluded from payload logging. Country does not select a timezone. No project or dashboard login is created. Demos are for teams in the United States, its territories and Canada. A request sent from another country or from Tor, or one that names another country, returns 403 country_not_supported and is not saved. A saved request, its booking and an invitation from staff work from anywhere.
       parameters:
         - name: Origin
           in: header
@@ -1586,6 +1586,54 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/NotificationPreferences'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/me/review-invitation:
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned project dashboard origin
+    get:
+      operationId: getReviewInvitation
+      description: Returns whether to offer an optional product review to this person in Summary. Requires a current project with seven distinct UTC playback days. A previous choice applies across projects and devices. This read does not count as a displayed invitation.
+      security:
+        - dashboardSession: []
+      responses:
+        '200':
+          description: Whether to display the invitation.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [show]
+                properties:
+                  show: {type: boolean}
+        default:
+          $ref: '#/components/responses/Problem'
+    post:
+      operationId: recordReviewInvitation
+      description: Records a displayed invitation (shown), defers it for 30 days (later) or closes it permanently (decline, open from Summary or help from Documentation). Opening a link gives no evidence that the person submitted a review. Requires the signed-in person's current project.
+      security:
+        - dashboardSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              additionalProperties: false
+              properties:
+                action: {type: string, enum: [shown, later, decline, open, help]}
+      responses:
+        '200':
+          description: Whether this request changed the saved state. A stale display or a delayed request after a permanent choice changes nothing.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recorded]
+                properties:
+                  recorded: {type: boolean}
         default:
           $ref: '#/components/responses/Problem'
   /api/me/email:
@@ -10872,6 +10920,112 @@ paths:
     servers:
       - url: https://screenrig.ai
         description: Backend-owned project dashboard origin
+  /api/advertising/network-orders:
+    parameters:
+      - $ref: '#/components/parameters/ProjectTarget'
+    get:
+      x-screenrig-access: read
+      operationId: listAdvertisingNetworkOrders
+      description: Network orders linked to this seller’s direct campaigns.
+      security:
+        - projectBearer: []
+        - dashboardSession: []
+      responses:
+        '200':
+          description: Orders visible to this project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdvertisingNetworkOrderList'
+        default:
+          $ref: '#/components/responses/Problem'
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned project dashboard origin
+  /api/advertising/advertiser-reports:
+    parameters:
+      - $ref: '#/components/parameters/ProjectTarget'
+    get:
+      x-screenrig-access: read
+      operationId: listAdvertiserReports
+      description: Aggregate delivery for direct campaigns shared with the signed-in buyer project. Revoking an invitation ends report access.
+      security:
+        - projectBearer: []
+        - dashboardSession: []
+      responses:
+        '200':
+          description: Orders visible to this project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdvertisingNetworkOrderList'
+        default:
+          $ref: '#/components/responses/Problem'
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned project dashboard origin
+  /api/advertising/direct-campaigns/{id}/order:
+    parameters:
+      - $ref: '#/components/parameters/ProjectTarget'
+    post:
+      x-screenrig-access: write
+      operationId: setAdvertisingNetworkOrder
+      description: Attach a CRM order and optionally share delivery with one active invited advertiser. An empty order_id unlinks it.
+      security:
+        - projectBearer: []
+        - dashboardSession: []
+      parameters:
+        - $ref: '#/components/parameters/ResourceID'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdvertisingNetworkOrderInput'
+      responses:
+        '200':
+          description: Direct campaign after the change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdvertisingDirectCampaign'
+        default:
+          $ref: '#/components/responses/Problem'
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned project dashboard origin
+  /api/advertising/direct-campaigns/{id}/replacement:
+    parameters:
+      - $ref: '#/components/parameters/ProjectTarget'
+    post:
+      x-screenrig-access: write
+      operationId: replaceAdvertisingShortfall
+      description: Schedule a single unpriced replacement flight for the undelivered goal once reservations have settled.
+      security:
+        - projectBearer: []
+        - dashboardSession: []
+      parameters:
+        - $ref: '#/components/parameters/ResourceID'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdvertisingReplacementInput'
+      responses:
+        '200':
+          description: Direct campaign after the change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdvertisingDirectCampaign'
+        default:
+          $ref: '#/components/responses/Problem'
+    servers:
+      - url: https://screenrig.ai
+        description: Backend-owned project dashboard origin
   /api/advertising/direct-campaigns/{id}/pause:
     parameters:
       - $ref: '#/components/parameters/ProjectTarget'
@@ -11159,7 +11313,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: 'Per-play records: one row per accepted playback.media_started (or legacy playback.video_started) and one row per accepted playback.application_started (release_id set, media fields empty) of the calling project, oldest first by received_at, ties by insertion. from (inclusive) and to (exclusive) bound received_at; to defaults to now, from to 24 hours before to, and the range is at most 31 days (invalid_request otherwise). The newest 5 seconds are not returned yet: the effective to is at most now minus 5 seconds (settle lag), so a live tail never skips a row that commits behind its cursor. screen_id, media_id, playlist_id (the playlist the start was shown from), and tag (a screen tag the screen carried when the play was received) filter. A playlist_id page may hold fewer than limit rows, even none, with a next_cursor when a long stretch of plays of other playlists was scanned; null still ends the range. JSON is a page of at most limit rows (default 200, at most 1000) with next_cursor, null at the end of the range; pass it back as cursor with the same filters. order=desc (or before) pages newest first within the same range: next_cursor is then the cursor of the oldest returned row, null at the start of the range, and is passed back as before (exclusive) with the same filters; order=asc with before is refused with invalid_request naming order, and cursor with a newest-first page naming cursor. A newest-first page may hold fewer than limit rows, even none, with a next_cursor; null still ends it. A later page never skips a row that existed when the earlier page was read and does not repeat one, except that a start the Player re-sent after an unacknowledged report (the same play_id, received a moment later) can appear again on a later page. CSV exports are built client-side by paginating JSON pages. Every JSON page counts as one of the hourly agent requests of the organization and spends the playback-export-org (30 per minute) and playback-export-ip (60 per minute) budgets (condition export). The first page and newer-plays tail of a dashboard session (no cursor or before, and not a file) spend playback-view-session (60 per minute) and playback-view-org (300 per minute) instead (condition dashboard_view). Part of proof of play (play_totals, Solo or Plus; feature_not_in_plan, 402, otherwise); a file (format pdf) is log exports, part of the Premium plan (log_exports) too. Individual plays are kept for 72 hours on Solo, Plus, Premium and Education, or 90 days on Enterprise. Older receipts keep their original expiry. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise).'
+      description: 'Per-play records: one row per accepted playback.media_started (or legacy playback.video_started) and one row per accepted playback.application_started (release_id set, media fields empty) of the calling project, oldest first by received_at, ties in the order played (started_at, then play_seq) for plays that carry a play_id from a Player report and by insertion otherwise. from (inclusive) and to (exclusive) bound received_at; to defaults to now, from to 24 hours before to, and the range is at most 31 days (invalid_request otherwise). The newest 5 seconds are not returned yet: the effective to is at most now minus 5 seconds (settle lag), so a live tail never skips a row that commits behind its cursor. screen_id, media_id, playlist_id (the playlist the start was shown from), and tag (a screen tag the screen carried when the play was received) filter. A playlist_id page may hold fewer than limit rows, even none, with a next_cursor when a long stretch of plays of other playlists was scanned; null still ends the range. JSON is a page of at most limit rows (default 200, at most 1000) with next_cursor, null at the end of the range; pass it back as cursor with the same filters. order=desc (or before) pages newest first within the same range: next_cursor is then the cursor of the oldest returned row, null at the start of the range, and is passed back as before (exclusive) with the same filters; order=asc with before is refused with invalid_request naming order, and cursor with a newest-first page naming cursor. A newest-first page may hold fewer than limit rows, even none, with a next_cursor; null still ends it. A later page never skips a row that existed when the earlier page was read and does not repeat one, except that a start the Player re-sent after an unacknowledged report (the same play_id, received a moment later) can appear again on a later page. CSV exports are built client-side by paginating JSON pages. Every JSON page counts as one of the hourly agent requests of the organization and spends the playback-export-org (30 per minute) and playback-export-ip (60 per minute) budgets (condition export). The first page and newer-plays tail of a dashboard session (no cursor or before, and not a file) spend playback-view-session (60 per minute) and playback-view-org (300 per minute) instead (condition dashboard_view). Part of proof of play (play_totals, Solo or Plus; feature_not_in_plan, 402, otherwise); a file (format pdf) is log exports, part of the Premium plan (log_exports) too. Individual plays are kept for 72 hours on Solo, Plus, Premium and Education, or 90 days on Enterprise. Older receipts keep their original expiry. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise).'
       security:
         - projectBearer: []
         - dashboardSession: []
@@ -24318,6 +24472,55 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
+  /api/organizations/{org_id}/provider/clients:
+    servers:
+      - url: https://screenrig.ai
+    parameters:
+      - {name: org_id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 200}}
+    get:
+      operationId: dashboardProviderClients
+      description: >-
+        A designated Provider admin reads client workspaces, storage and the last reported presence of active screens. The Library and each client require unrestricted approval access before content can be released. Clients and approved Library playlists page independently, 100 at a time.
+      security:
+        - dashboardSession: []
+      parameters:
+        - {name: cursor, in: query, schema: {type: string, maxLength: 200}}
+        - {name: playlist_cursor, in: query, schema: {type: string, maxLength: 200}}
+      responses:
+        '200':
+          description: A page of client projects and release options.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DashboardProviderPage'}
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/organizations/{org_id}/provider/clients/{project_id}/release:
+    servers:
+      - url: https://screenrig.ai
+    parameters:
+      - {name: org_id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 200}}
+      - {name: project_id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 200}}
+    post:
+      operationId: dashboardProviderRelease
+      description: >-
+        A Provider admin with unrestricted approval access to both projects publishes a distinct approved Library playlist as the client default, or restores its recorded predecessor. Use an empty playlist_id and revision zero to restore a previously empty default. A changed project or playlist prevents rollback. A protected target needs review from the client project. Each selected client has its own idempotent request and result.
+      security:
+        - dashboardSession: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DashboardProviderReleaseInput'}
+      responses:
+        '200':
+          description: The default set by this release.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DashboardProviderReleaseResult'}
+        default:
+          $ref: '#/components/responses/Problem'
   /api/organizations/{org_id}/player-releases:
     servers:
       - url: https://screenrig.ai
@@ -28931,7 +29134,7 @@ paths:
       x-rate-limit-admitted-response-headers:
         - RateLimit-Policy
         - RateLimit
-      description: 'Per-play records: one row per accepted playback.media_started (or legacy playback.video_started) and one row per accepted playback.application_started (release_id set, media fields empty) of the calling project, oldest first by received_at, ties by insertion. from (inclusive) and to (exclusive) bound received_at; to defaults to now, from to 24 hours before to, and the range is at most 31 days (invalid_request otherwise). The newest 5 seconds are not returned yet: the effective to is at most now minus 5 seconds (settle lag), so a live tail never skips a row that commits behind its cursor. screen_id, media_id, playlist_id (the playlist the start was shown from), and tag (a screen tag the screen carried when the play was received) filter. A playlist_id page may hold fewer than limit rows, even none, with a next_cursor when a long stretch of plays of other playlists was scanned; null still ends the range. JSON is a page of at most limit rows (default 200, at most 1000) with next_cursor, null at the end of the range; pass it back as cursor with the same filters. order=desc (or before) pages newest first within the same range: next_cursor is then the cursor of the oldest returned row, null at the start of the range, and is passed back as before (exclusive) with the same filters; order=asc with before is refused with invalid_request naming order, and cursor with a newest-first page naming cursor. A newest-first page may hold fewer than limit rows, even none, with a next_cursor; null still ends it. A later page never skips a row that existed when the earlier page was read and does not repeat one, except that a start the Player re-sent after an unacknowledged report (the same play_id, received a moment later) can appear again on a later page. CSV exports are built client-side by paginating JSON pages. Every JSON page counts as one of the hourly agent requests of the organization and spends the playback-export-org (30 per minute) and playback-export-ip (60 per minute) budgets (condition export). The first page and newer-plays tail of a dashboard session (no cursor or before, and not a file) spend playback-view-session (60 per minute) and playback-view-org (300 per minute) instead (condition dashboard_view). Part of proof of play (play_totals, Solo or Plus; feature_not_in_plan, 402, otherwise). Individual plays are kept for 72 hours on Solo, Plus, Premium and Education, or 90 days on Enterprise. Older receipts keep their original expiry. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise).'
+      description: 'Per-play records: one row per accepted playback.media_started (or legacy playback.video_started) and one row per accepted playback.application_started (release_id set, media fields empty) of the calling project, oldest first by received_at, ties in the order played (started_at, then play_seq) for plays that carry a play_id from a Player report and by insertion otherwise. from (inclusive) and to (exclusive) bound received_at; to defaults to now, from to 24 hours before to, and the range is at most 31 days (invalid_request otherwise). The newest 5 seconds are not returned yet: the effective to is at most now minus 5 seconds (settle lag), so a live tail never skips a row that commits behind its cursor. screen_id, media_id, playlist_id (the playlist the start was shown from), and tag (a screen tag the screen carried when the play was received) filter. A playlist_id page may hold fewer than limit rows, even none, with a next_cursor when a long stretch of plays of other playlists was scanned; null still ends the range. JSON is a page of at most limit rows (default 200, at most 1000) with next_cursor, null at the end of the range; pass it back as cursor with the same filters. order=desc (or before) pages newest first within the same range: next_cursor is then the cursor of the oldest returned row, null at the start of the range, and is passed back as before (exclusive) with the same filters; order=asc with before is refused with invalid_request naming order, and cursor with a newest-first page naming cursor. A newest-first page may hold fewer than limit rows, even none, with a next_cursor; null still ends it. A later page never skips a row that existed when the earlier page was read and does not repeat one, except that a start the Player re-sent after an unacknowledged report (the same play_id, received a moment later) can appear again on a later page. CSV exports are built client-side by paginating JSON pages. Every JSON page counts as one of the hourly agent requests of the organization and spends the playback-export-org (30 per minute) and playback-export-ip (60 per minute) budgets (condition export). The first page and newer-plays tail of a dashboard session (no cursor or before, and not a file) spend playback-view-session (60 per minute) and playback-view-org (300 per minute) instead (condition dashboard_view). Part of proof of play (play_totals, Solo or Plus; feature_not_in_plan, 402, otherwise). Individual plays are kept for 72 hours on Solo, Plus, Premium and Education, or 90 days on Enterprise. Older receipts keep their original expiry. A caller limited to screens (docs/screen-scope.md) must send screen_id and it must be a screen inside its scope (outside_screen_scope otherwise).'
       security:
         - projectBearer: []
       parameters:
@@ -32593,6 +32796,8 @@ components:
         - education_eligible
         - education_eligibility_source
       properties:
+        enterprise_bundle: {type: string, enum: [company, network, provider]}
+        enterprise_scale: {type: string}
         id:
           type: string
         name:
@@ -33517,6 +33722,7 @@ components:
         api_events: {type: integer, minimum: 0, description: Agent requests recorded in the month's usage pool.}
         plan_annual_list_cents: {type: integer, minimum: 0, description: "0 for a customer on Legacy, which is billed outside screenRIG."}
         plan_annual_wholesale_cents: {type: integer, minimum: 0, description: "0 for a customer on Legacy."}
+        invoice_amount_cents: {type: integer, format: int64, minimum: 0, description: "Monthly charge after the partner spread and partial-month proration."}
     ResellerStatement:
       type: object
       additionalProperties: false
@@ -33529,6 +33735,9 @@ components:
         lines: {type: array, maxItems: 1000, items: {$ref: '#/components/schemas/ResellerStatementLine'}}
         plan_annual_list_cents: {type: integer, minimum: 0}
         plan_annual_wholesale_cents: {type: integer, minimum: 0}
+        invoice_amount_cents: {type: integer, format: int64, minimum: 0}
+        invoice_id: {type: string}
+        invoice_status: {type: string, enum: [scheduled, pending, sent, empty, attention]}
     OrganizationProject:
       type: object
       additionalProperties: false
@@ -34215,16 +34424,26 @@ components:
       required: [runs]
       properties:
         runs: {type: array, items: {$ref: "#/components/schemas/WarehouseExportRun"}}
+    NetworkFirehoseConnection:
+      type: object
+      additionalProperties: false
+      required: [region, stream, access_key_id, secret_access_key]
+      properties:
+        region: {type: string, minLength: 5, maxLength: 32}
+        stream: {type: string, pattern: '^[A-Za-z0-9_.-]{1,64}$'}
+        access_key_id: {type: string, pattern: '^[A-Za-z0-9._-]{12,128}$', writeOnly: true}
+        secret_access_key: {type: string, minLength: 16, maxLength: 256, writeOnly: true}
     AuditStreamCreate:
       type: object
       additionalProperties: false
       required: [name, kind, proof]
       properties:
         name: {type: string, minLength: 1, maxLength: 80}
-        kind: {type: string, enum: [splunk_hec, datadog, s3]}
+        kind: {type: string, enum: [splunk_hec, datadog, s3, firehose_plays]}
         endpoint: {type: string, maxLength: 512, description: "splunk_hec and datadog: the receiver's https address with the path of its collector (for example https://splunk.example.com/services/collector/event), port 443 or 8443 on a public host."}
         token: {type: string, minLength: 8, maxLength: 512, writeOnly: true, description: "splunk_hec: the HEC token. datadog: the API key. Sealed; never returned."}
         s3: {$ref: "#/components/schemas/DataExportConnection", description: "s3 only."}
+        firehose: {$ref: "#/components/schemas/NetworkFirehoseConnection", description: "Network only. Stream play starts to Amazon Data Firehose once a person approves the destination."}
         enabled: {type: boolean, description: "Default true."}
         proof: {$ref: "#/components/schemas/DashboardProof"}
     AuditStreamPatch:
@@ -34255,7 +34474,8 @@ components:
         id: {type: string}
         organization_id: {type: string}
         name: {type: string}
-        kind: {type: string, enum: [splunk_hec, datadog, s3]}
+        kind: {type: string, enum: [splunk_hec, datadog, s3, firehose_plays]}
+        stream_name: {type: string}
         enabled: {type: boolean}
         endpoint: {type: string, description: "The receiver's address, or the bucket endpoint's scheme and host."}
         region: {type: string}
@@ -34396,13 +34616,14 @@ components:
       required: [email, country, screen_range, organization, budget, timezone, source, flow_id]
       properties:
         email: {type: string, format: email, maxLength: 254}
-        country: {type: string, pattern: "^[A-Z]{2}$", description: "ISO 3166-1 country code; retained separately from timezone."}
+        country: {type: string, enum: [CA, US, AS, GU, MP, PR, UM, VI], description: "ISO 3166-1 country code of Canada, the United States or one of its territories; retained separately from timezone."}
         screen_range: {type: string, enum: ["1_10", "11_50", "51_250", "251_plus", unknown]}
         organization: {type: string, enum: [small_mid, large_corporation, agency_network]}
-        budget: {type: string, enum: [under_2995, "2995_20000", "over_20000", unknown], description: "Self-reported annual signage budget in USD."}
+        budget: {type: string, enum: [under_4995, "4995_20000", "over_20000", unknown], description: "Self-reported annual signage budget in USD."}
         timezone: {type: string, maxLength: 100, description: "IANA timezone, or empty when browser detection is unavailable; scheduling requires explicit timezone."}
         source: {$ref: "#/components/schemas/DemoSource"}
         flow_id: {type: string, pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", description: "Random nonsecret analytics attempt ID, never authorization."}
+        website: {type: string, description: "Anti-spam field; leave empty."}
     DemoResult:
       type: object
       required: [route, booking, review_requested, video_url, email, country, timezone, flow_id, source]
@@ -34676,6 +34897,17 @@ components:
         viewer_can_approve:
           type: boolean
           description: The signed-in person may decide reviews.
+    BillingEnterpriseAgreement:
+      type: object
+      additionalProperties: false
+      required: [agreement_id, bundle, scale, list_amount_cents, pricing, discount_ppm]
+      properties:
+        agreement_id: {type: string}
+        bundle: {type: string, enum: [company, network, provider]}
+        scale: {type: string, minLength: 1, maxLength: 24}
+        list_amount_cents: {type: integer, format: int64, minimum: 100000, maximum: 99999900, multipleOf: 100}
+        pricing: {type: string, enum: [list, quote]}
+        discount_ppm: {type: integer, minimum: 0, maximum: 999999, description: "For list pricing, parts per million deducted before rounding the net amount to the nearest whole dollar. Zero for a negotiated quote."}
     DashboardStaffWriteMode:
       type: object
       additionalProperties: false
@@ -36990,10 +37222,10 @@ components:
       properties:
         id:
           type: string
-          enum: [video_walls, alert_routing, reports, media_sync, uploaders, api_keys, campaigns, weighted_rotation, takeover, play_totals, health_history, intelligent_setup, fleet_intelligence, ad_network, review_decisions, activity, connectors, screen_scope, data_conditions, cap_alerts, log_exports, direct_campaigns, library, playlist_templates, sso, audit_log, schedule_calendar, playlist_revisions, screen_map, tags, approvals, scim, bi_dashboards, alert_paging, live_view, schedule_import, keyed_data, agent_controls, security_controls, data_export, player_releases, protected_folders, change_control, momentus, large_walls]
+          enum: [video_walls, alert_routing, reports, media_sync, uploaders, api_keys, campaigns, weighted_rotation, takeover, play_totals, health_history, intelligent_setup, fleet_intelligence, ad_network, review_decisions, activity, connectors, screen_scope, data_conditions, cap_alerts, log_exports, direct_campaigns, library, playlist_templates, sso, audit_log, schedule_calendar, playlist_revisions, screen_map, tags, approvals, scim, bi_dashboards, alert_paging, live_view, schedule_import, keyed_data, agent_controls, security_controls, data_export, player_releases, protected_folders, change_control, momentus, large_walls, serial_ports, network_delivery, network_orders, provider_clients]
         enabled: {type: boolean, description: "Whether the project has the feature now."}
         required_plan: {type: string, enum: [plus, premium, enterprise], description: "The lowest generally sold plan that includes the feature, whether or not the project has it. Education, a plan staff assign to verified K-12 schools, is never named."}
-        pack: {type: string, enum: [enterprise_governance, enterprise_venue], description: "Present on the four features sold in an Enterprise pack (change_control and protected_folders in enterprise_governance; large_walls and momentus in enterprise_venue): the pack the feature needs beside required_plan, so an Enterprise organization without the pack does not have it. Absent on every other feature."}
+        pack: {type: string, enum: [enterprise_governance, enterprise_venue, enterprise_network, enterprise_provider], description: "The Enterprise pack or bundle required in addition to the base plan. Network and Provider rights follow the paid agreement."}
     ProjectPlanLimits:
       type: object
       additionalProperties: false
@@ -37242,6 +37474,8 @@ components:
       required: [subscription_id, plan, status, entitlement, cancel_at_period_end]
       properties:
         subscription_id: {type: string}
+        annual_amount_cents: {type: integer, format: int64}
+        enterprise: {$ref: '#/components/schemas/BillingEnterpriseAgreement'}
         plan: {type: string, enum: [plus, education, premium, enterprise, legacy]}
         status: {type: string}
         entitlement: {type: string, enum: [awaiting_payment, pending_application, accepted, refused]}
@@ -37257,6 +37491,7 @@ components:
         plan:
           allOf: [{$ref: '#/components/schemas/BillingPlanSubscription'}]
           nullable: true
+        invoice_only: {type: boolean, description: Card checkout and new App Store purchases are unavailable under this billing agreement.}
         billing_account: {type: boolean}
         payment_method:
           allOf: [{$ref: '#/components/schemas/BillingPaymentMethod'}]
@@ -37784,6 +38019,49 @@ components:
       properties:
         status: {type: string, enum: [no_goal, not_started, on_pace, behind, complete, ended], description: "on_pace is delivery within ten percent of expected_plays."}
         expected_plays: {type: integer, minimum: 0, description: "The share of the goal the elapsed flight accounts for."}
+    AdvertisingNetworkOrderInput:
+      type: object
+      additionalProperties: false
+      required: [order_id]
+      properties:
+        order_id: {type: string, maxLength: 100}
+        membership_id: {type: string}
+    AdvertisingReplacementInput:
+      type: object
+      additionalProperties: false
+      required: [flight_start, flight_end]
+      properties:
+        flight_start: {type: string, format: date-time}
+        flight_end: {type: string, format: date-time}
+        overbook: {type: boolean}
+    AdvertisingNetworkOrder:
+      type: object
+      additionalProperties: false
+      required: [campaign_id, name, advertiser, order_id, flight_start, flight_end, goal_plays, delivered_plays, reserved_plays, replacement_plays, remaining_plays, can_replace]
+      properties:
+        campaign_id: {type: string}
+        name: {type: string}
+        advertiser: {type: string}
+        order_id: {type: string}
+        flight_start: {type: string, format: date-time}
+        flight_end: {type: string, format: date-time}
+        goal_plays: {type: integer, format: int64, minimum: 0}
+        delivered_plays: {type: integer, format: int64, minimum: 0}
+        reserved_plays: {type: integer, format: int64, minimum: 0}
+        replacement_plays: {type: integer, format: int64, minimum: 0}
+        remaining_plays: {type: integer, format: int64, minimum: 0}
+        can_replace: {type: boolean}
+        membership_id: {type: string}
+        replacement_id: {type: string}
+        revision: {type: integer, format: int64}
+    AdvertisingNetworkOrderList:
+      type: object
+      additionalProperties: false
+      required: [orders]
+      properties:
+        orders:
+          type: array
+          items: {$ref: '#/components/schemas/AdvertisingNetworkOrder'}
     AdvertisingDirectCampaignDraft:
       type: object
       additionalProperties: false
@@ -37820,6 +38098,7 @@ components:
         flight_start: {type: string, format: date-time}
         flight_end: {type: string, format: date-time}
         goal_plays: {type: integer, minimum: 1}
+        replacement_of: {type: string, description: "Original direct campaign for an unpriced replacement flight."}
         reserved_plays: {type: integer, minimum: 0, description: "Plays issued and not yet resolved."}
         delivered_plays: {type: integer, minimum: 0, description: "Plays completed. Pause and edit keep them."}
         price: {$ref: "#/components/schemas/AdvertisingDirectPrice"}
@@ -38818,6 +39097,7 @@ components:
       required: [jobs, poll_after_ms]
       properties:
         poll_after_ms: {type: integer, minimum: 1000, maximum: 900000}
+        app_access_ms: {type: integer, minimum: 1, maximum: 360000, description: "Network only. Milliseconds from this poll for the paired session to allow device.serial. Absent revokes access."}
         connection: {$ref: '#/components/schemas/SerialConnection'}
         jobs:
           type: array
@@ -40448,6 +40728,70 @@ components:
             id: {type: string, pattern: "^[a-z][a-z0-9_-]{0,31}$", description: "Unique in the policy; default is reserved for default_ring."}
             name: {type: string, minLength: 1, maxLength: 60}
             members: {type: array, items: {$ref: "#/components/schemas/PlayerReleaseMember"}}
+    DashboardProviderPage:
+      type: object
+      additionalProperties: false
+      required: [clients, next_cursor, library_access, library_joined, playlists, next_playlist_cursor]
+      properties:
+        clients: {type: array, items: {$ref: '#/components/schemas/DashboardProviderClient'}}
+        next_cursor: {type: string}
+        library_project_id: {type: string}
+        library_access: {type: boolean}
+        library_joined: {type: boolean}
+        playlists: {type: array, items: {$ref: '#/components/schemas/DashboardProviderPlaylist'}}
+        next_playlist_cursor: {type: string}
+    DashboardProviderPlaylist:
+      type: object
+      additionalProperties: false
+      required: [id, name, revision]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        revision: {type: integer, minimum: 0}
+    DashboardProviderClient:
+      type: object
+      additionalProperties: false
+      required: [project_id, name, status, revision, screens, screens_enabled, active, online, used_bytes, can_release, joined]
+      properties:
+        project_id: {type: string}
+        name: {type: string}
+        owner_user_id: {type: string}
+        status: {type: string}
+        revision: {type: integer, minimum: 0}
+        screens: {type: integer, minimum: 0}
+        active: {type: integer, minimum: 0}
+        online: {type: integer, minimum: 0, description: Active screens whose last presence transition was online.}
+        used_bytes: {type: integer, minimum: 0}
+        can_release: {type: boolean}
+        screens_enabled: {type: boolean}
+        joined: {type: boolean}
+        default_playlist_id: {type: string}
+        rollback: {$ref: '#/components/schemas/DashboardProviderRollback'}
+    DashboardProviderRollback:
+      type: object
+      additionalProperties: false
+      required: [playlist_id, playlist_revision, published_at]
+      properties:
+        playlist_id: {type: string}
+        playlist_revision: {type: integer, minimum: 0}
+        published_at: {type: string, format: date-time}
+    DashboardProviderReleaseInput:
+      type: object
+      additionalProperties: false
+      required: [action, project_revision, playlist_id, playlist_revision]
+      properties:
+        action: {type: string, enum: [publish, rollback]}
+        project_revision: {type: integer, minimum: 0}
+        playlist_id: {type: string, maxLength: 200}
+        playlist_revision: {type: integer, minimum: 0}
+    DashboardProviderReleaseResult:
+      type: object
+      additionalProperties: false
+      required: [project_id, revision, default_playlist_id]
+      properties:
+        project_id: {type: string}
+        revision: {type: integer, minimum: 1}
+        default_playlist_id: {type: string}
     PlayerReleasePolicy:
       type: object
       additionalProperties: false
@@ -45987,7 +46331,7 @@ components:
         application_id: {type: string, description: "On outside_application_scope: the one application this GitHub trust works on (docs/github-trusts.md). An id of another application and an id that does not exist get the same answer."}
         screen_scope: {$ref: "#/components/schemas/ScreenScope", description: "On outside_screen_scope: the screen folders and screens the caller does work on (docs/screen-scope.md). An id outside them and an id that does not exist get the same answer."}
         display: {$ref: "#/components/schemas/ScreenDisplayReported", description: "On screenshot_unavailable for an unavailable or timed-out named capture: latest reported health display, when present. Context at read time, not proof of the capture failure's cause."}
-        pack: {type: string, enum: [enterprise_governance, enterprise_venue], description: "On feature_not_in_plan for a feature sold in an Enterprise pack: the pack the feature needs beside required_plan, which is enterprise. The refusal applies to an Enterprise organization that lacks the pack. Absent for every other feature."}
+        pack: {type: string, enum: [enterprise_governance, enterprise_venue, enterprise_network, enterprise_provider], description: "On feature_not_in_plan for a feature sold in an Enterprise pack: the pack the feature needs beside required_plan, which is enterprise. The refusal applies to an Enterprise organization that lacks the pack. Absent for every other feature."}
         access_limited_by: {type: string, enum: [project, person, agent], description: "On insufficient_access when a cap lowered the credential (docs/reviews.md): project (the project requires review for agent changes), person (the agent's responsible person cannot approve reviews) or agent (the organization's agent controls hold this agent or service client to an access ceiling, or hold its fleet changes for review). Absent when the credential's own level refused the request."}
         next: {$ref: "#/components/schemas/NextAction"}
         next_window_at: {type: string, format: date-time, description: "On update_held: when the next maintenance window of the screen's release ring opens (RFC 3339 UTC)."}
