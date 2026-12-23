@@ -62,7 +62,7 @@ function planProblem(error: Record<string, unknown>): unknown {
   };
 }
 
-const SERVER_HINT = "This feature is part of a higher plan (required_plan names it); credit does not unlock it, so do not retry. Tell the user which plan includes it and continue without it; screenrig project capabilities lists the features this project has.";
+const SERVER_HINT = "This feature is unavailable to this project. Credit does not unlock it. Do not retry. Use screenrig project capabilities to check which features are enabled.";
 
 const CAPABILITIES = {
   project_id: "prj_AAAAAAAAAAAAAAAAAAAAAAAA",
@@ -190,6 +190,19 @@ for (const gated of GATED) {
     assert.match(error.hint, new RegExp(gated.required_plan === "plus" ? "Plus" : gated.required_plan === "premium" ? "Premium" : "Enterprise"));
   });
 }
+
+test("help distinguishes the minimum plan from actual access on the project and Player", async () => {
+  for (const [command, pattern] of [
+    ["project capabilities", /Check enabled for actual access.*Enterprise agreement/],
+    ["app dev", /Real serial ports require an Enterprise agreement.*permission from the paired Player/],
+    ["playlist create", /4 to 12 displays needs Enterprise\./],
+    ["support submit", /human_available is true/],
+  ] as const) {
+    const result = await invoke(["help", ...command.split(" "), "--json"], new FakeTransport());
+    assert.equal(result.code, ExitCode.Success, result.stderr);
+    assert.match(JSON.parse(result.stdout).data.usage, pattern, command);
+  }
+});
 
 test("project capabilities passes plan_features and limits through untouched in JSON", async () => {
   const transport = new FakeTransport().on("GET", "/api/project/capabilities", () => ({ status: 200, headers: NO_STORE, body: CAPABILITIES }));

@@ -185,6 +185,17 @@ test("feature_not_in_plan points at the plan's features and names the plan the s
   assert.equal(problem.next?.command, "screenrig project capabilities");
 });
 
+test("Enterprise feature refusals point to enabled features and the agreement even on Enterprise", () => {
+  const denied = { ...PLAN_BASE, plan: "enterprise", required_plan: "enterprise", detail: "Serial control is unavailable." };
+  const guidance = "Check whether the organization's Enterprise agreement includes this feature.";
+  assert.equal(withPlanGuidance(denied).hint, guidance);
+  const guided = withPlanGuidance({ ...denied, hint: "Do not retry." });
+  assert.equal(guided.hint, `Do not retry. ${guidance}`);
+  assert.equal(guided.next?.command, "screenrig project capabilities");
+  assert.match(guided.next?.reason ?? "", /features are enabled/);
+  assert.deepEqual(withPlanGuidance(guided), guided);
+});
+
 test("feature_not_in_plan without a required_plan still points at the plan's features", () => {
   const { required_plan: _omitted, ...bare } = PLAN_BASE;
   const guided = withPlanGuidance({ ...bare, hint: "Server hint." });
@@ -248,7 +259,7 @@ test("normalizeProblem carries feature, plan and required_plan from errors[0]", 
   const packed = normalizeProblem({
     errors: [{
       status: 402, code: "feature_not_in_plan", type: "https://screenrig.ai/problems/feature-not-in-plan",
-      title: "This feature is not in the project's plan", detail: "Change control requires Enterprise with the Governance pack.",
+      title: "This feature is not in the project's plan", detail: "Schedule change control requires Enterprise.",
       feature: "change_control", plan: "enterprise", required_plan: "enterprise", pack: "enterprise_governance",
     }],
     request_id: "req_pack",

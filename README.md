@@ -96,6 +96,11 @@ Help runs without configuration or authentication. `screenrig status` reads
 production availability from the independent monitor without credentials
 (`--environment stage` for stage).
 
+Use `screenrig project capabilities` to check each feature's `enabled` flag.
+`required_plan` names the minimum plan. Your Enterprise agreement determines
+which specialized features are available. Enterprise includes unlimited screens
+and is quoted annually in USD for the agreed scope, payable by invoice only.
+
 ## Choose a content path
 
 - Existing file: `media upload`, then a playlist and `screen assign`.
@@ -109,6 +114,9 @@ production availability from the independent monitor without credentials
   (capabilities, device events, stored values, the page timer, and simulated GPIO with pull and idle
   levels, infrared, loopback UDP sockets, serial, Bluetooth, printers and the HDMI input permission),
   reloading on every change and printing `emit` and `log`, before `app upload`.
+  On a paired Player, serial ports require an Enterprise agreement that includes
+  serial control and permission from the Player. Check `capabilities["device.serial"]`
+  before opening a port.
 - A backdrop behind cards and primitives: a catalog image (`screenrig background sets`, then `background apply`).
 
 Videos play silent by default. A video plays its audio when its page sets sound

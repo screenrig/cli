@@ -33,7 +33,7 @@ export interface NormalizedProblem {
   plan?: string;
   /** feature_not_in_plan and the limit problems (member, agent, API key and project): the lowest sold plan that lifts the refusal (plus, premium or enterprise). */
   required_plan?: string;
-  /** feature_not_in_plan only: the Enterprise pack the feature also needs (enterprise_governance or enterprise_venue). */
+  /** Optional technical feature group identifier on feature_not_in_plan. */
   pack?: string;
   /** Server 5xx only: whether retrying the unchanged request may succeed. */
   retryable?: boolean;

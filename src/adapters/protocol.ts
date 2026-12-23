@@ -127,9 +127,9 @@ export interface ProjectPlanFeature {
     | "direct_campaigns" | "library" | "playlist_templates" | "sso" | "audit_log" | "schedule_import" | "schedule_calendar" | "playlist_revisions" | "keyed_data" | "screen_map" | "tags"
     | "protected_folders" | "scim" | "change_control" | "momentus" | "large_walls"
     | "agent_controls" | "security_controls" | "data_export" | "player_releases";
-  /** The lowest sold plan that includes the feature. */
+  /** Minimum plan for this feature. Check enabled for actual access. */
   required_plan: "plus" | "premium" | "enterprise";
-  /** The Enterprise pack that also sells the feature, when it is sold in one. */
+  /** Optional technical feature group identifier. */
   pack?: "enterprise_governance" | "enterprise_venue";
 }
 

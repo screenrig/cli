@@ -25,7 +25,7 @@ const LIMIT_KEYS = ["screens", "members", "video_bytes", "event_retention_days"]
 
 /**
  * The plan's featuresets, which plan features are on or off, and its limits,
- * as four human lines. Each off feature names the plan that includes it, and a
+ * as four human lines. Each off feature names the minimum plan, and a
  * limit of 0 reads as none (no plan cap).
  */
 export function planFeatureFields(capabilities: ProjectCapabilities): Array<[string, string | undefined]> {

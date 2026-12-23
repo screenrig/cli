@@ -555,9 +555,9 @@ function planTitle(id: string): string {
 }
 
 /**
- * Plan guidance. feature_not_in_plan is a 402 that only a larger plan lifts:
- * the feature belongs to the plan `required_plan` names, retrying is refused the same way, and the task goes on
- * without it. member_limit_reached, agent_limit_exceeded,
+ * On feature_not_in_plan, required_plan is a minimum. The agreement
+ * determines which specialized Enterprise features are enabled.
+ * member_limit_reached, agent_limit_exceeded,
  * service_client_limit_reached and project_limit_reached that carry
  * `required_plan` also name the plan that has room. Server guidance is kept;
  * the plan is added to a hint that does not already name it.
@@ -571,10 +571,13 @@ export function withPlanGuidance(problem: NormalizedProblem): NormalizedProblem 
     guided = withGuidance(problem, {
       next: {
         command: "screenrig project capabilities",
-        reason: "Lists the features this project's plan has and which plan includes each one, so you can tell the user what the refused feature needs.",
+        reason: "Check which features are enabled for this project. The plan name alone does not establish access.",
       },
     });
-    if (plan && guided.hint && !guided.hint.includes(plan)) {
+    if (plan === "Enterprise" && !guided.hint?.includes(plan)) {
+      const hint = "Check whether the organization's Enterprise agreement includes this feature.";
+      guided = { ...guided, hint: guided.hint ? `${guided.hint} ${hint}` : hint };
+    } else if (plan && guided.hint && !guided.hint.includes(plan)) {
       guided = { ...guided, hint: `${guided.hint} The ${plan} plan includes it.` };
     }
     return guided;
