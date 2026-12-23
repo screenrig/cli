@@ -275,30 +275,38 @@ export function archiveReason(screen: Screen | undefined): string | undefined {
 }
 
 export const ARCHIVE_REASON_TEXT: Record<string, string> = {
-  project: "An project or dashboard request archived it.",
-  device_reset: "The player was reset on the display. Its key is still bound to this screen. If the display now shows a pairing code, screen show may report recovery_pending: screen recover moves this screen to the display's new key and retires the old one, and the screen stays archived until screen unarchive.",
-  device_unpair: "The paired browser unpaired itself. Its device credential is still bound to this screen.",
-  replaced: "A screen replace moved this screen's device onto another screen, so this screen keeps no device binding.",
+  project: "The project archived this screen.",
+  device_reset: "The Player was reset on the device. Unarchiving alone cannot reconnect a Player that has a new key.",
+  device_unpair: "The paired browser unpaired itself. Unarchiving alone cannot reconnect it.",
 };
 
-/**
- * The archive block `screen show` prints. Every archive keeps the device
- * binding: the display stays dark, and unarchive re-admits the same key so a
- * display that still holds it resumes with no re-pairing.
- */
+// A replacement can leave a paired device on the archive. Only the server
+// knows whether this record is eligible for deletion.
 export function archivedLines(screen: Screen | undefined): string[] {
   if (screen?.state !== "archived") return [];
   const reason = archiveReason(screen);
   const at = serverInstant(screen.archived_at);
-  const id = typeof screen.id === "string" && screen.id ? screen.id : "<id>";
-  return [
-    `Archived${reason ? ` (${reason})` : ""}${at ? ` at ${at}` : ""}`,
-    ...(reason && ARCHIVE_REASON_TEXT[reason] ? [ARCHIVE_REASON_TEXT[reason]] : []),
-    // A replaced screen holds no key, so there is nothing for unarchive to re-admit.
-    reason === "replaced"
-      ? `screen unarchive cannot restore it; screen delete ${id} removes it.`
-      : `Restore with screen unarchive ${id}. It re-admits the same key, so a display that still holds it resumes without re-pairing.`,
-  ];
+  const id = typeof screen.id === "string" && isScreenId(screen.id) ? screen.id : "<id>";
+  const lines = [`Archived${reason ? ` (${reason})` : ""}${at ? ` at ${at}` : ""}`];
+  if (reason === "replaced") {
+    if (screen.deletable === true) {
+      return [...lines, `No device is paired to this archive. It cannot be restored. To remove it, use screen delete ${id}.`];
+    }
+    if (screen.deletable !== false) {
+      return [...lines, "Replacement or recovery can leave a device paired to this archive. Leave it archived unless screen show reports deletable: true."];
+    }
+    return [...lines,
+      "The previous device is still paired to this archive. Unarchiving it can resume playback on that device.",
+      "Leave it archived unless that device is reset or unpaired on the device itself. Resetting or deleting another screen cannot release this pairing.",
+    ];
+  }
+  if (reason && Object.hasOwn(ARCHIVE_REASON_TEXT, reason)) lines.push(ARCHIVE_REASON_TEXT[reason]!);
+  if (screen.deletable === true) {
+    lines.push(`To remove this record, use screen delete ${id}.`);
+  } else if (reason !== "device_reset" && reason !== "device_unpair") {
+    lines.push(`Restore with screen unarchive ${id}. A Player that still holds the pairing resumes without re-pairing.`);
+  }
+  return lines;
 }
 
 export function applicationsUnsupportedAt(screen: Screen | undefined): string | undefined {
@@ -848,12 +856,22 @@ export const handleScreenDelete = commandHandler(async (args, runtime, resolved)
   const id = args.positionals[2];
   const ifMatch = flagString(args.flags, "expect-rev");
   if (!id) throw usageError("screen delete requires <id>.");
-  const response = await client.call({
-    method: "DELETE",
-    path: `/api/screens/${id}`,
-    idempotent: true,
-    headers: ifMatch ? { "if-match": quotedRevision(ifMatch) } : undefined,
-  });
+  let response;
+  try {
+    response = await client.call({
+      method: "DELETE",
+      path: `/api/screens/${id}`,
+      idempotent: true,
+      headers: ifMatch ? { "if-match": quotedRevision(ifMatch) } : undefined,
+    });
+  } catch (error) {
+    if (!(error instanceof CliError) || error.problem.code !== "screen_archive_required" || error.problem.next) throw error;
+    const next = {
+      command: `screenrig screen show ${id}`,
+      reason: "Check this screen's archive_reason and deletable flag. Archive it if active. If already archived, leave it there unless its own Player is reset or its browser unpairs. Leave any replacement device alone.",
+    };
+    throw new CliError({ ...error.problem, next }, error.exitCode, error.warnings);
+  }
   return { envelope: jsonBody(response, client.requestId), exitCode: ExitCode.Success, human: `Deleted screen ${id}` };
 }, true);
 
@@ -928,7 +946,8 @@ export const handleScreenRecover = commandHandler(async (args, runtime, resolved
         ["public_id", screen?.public_id],
         ["platform", screen?.host?.platform],
       ]),
-      "The display now runs this screen with its new key; the previous key retires after a fifteen-minute grace window.",
+      "This screen now uses the new key. The previous key moved to a separate archived screen marked replaced.",
+      ...(screen?.state === "archived" ? ["This screen stays archived until you unarchive it."] : []),
     ].join("\n"),
   };
 }, true);
@@ -2400,8 +2419,7 @@ export const handleScreenResume = commandHandler(async (args, runtime, resolved)
   };
 }, true);
 
-// Move the device paired as another screen onto this one. Always carries an
-// idempotency key, like recovery confirm: it retires a key and archives a screen.
+// Swap devices and archive the other screen in one idempotent request.
 export const handleScreenReplace = commandHandler(async (args, runtime, resolved) => {
   const id = args.positionals[2];
   const withId = flagString(args.flags, "with");
@@ -2427,7 +2445,8 @@ export const handleScreenReplace = commandHandler(async (args, runtime, resolved
       humanLines(`Replaced the device of screen ${id} with the one paired as ${withId}`, [
         ["revision", screen?.revision === undefined ? undefined : String(screen.revision)],
       ]),
-      `${id} keeps its name, tags, playlist, schedules and history on the new device. ${withId} is archived as replaced, and any key ${id} held retires after a fifteen-minute grace window.`,
+      `${id} keeps its name, tags, playlist, schedules and history on the new device. ${withId} is archived as replaced and keeps the previous device, if any.`,
+      `Check screen show ${withId} before deleting the archive. If deletable is false, leave it archived.`,
     ].join("\n"),
   };
 }, true);

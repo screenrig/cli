@@ -1636,8 +1636,7 @@ export function memoryBackend(options: {
     screens.set(screen.id, next);
     return screenAnswer(next);
   });
-  // The device paired as `with` takes over the screen in the path, which keeps
-  // its settings and gets the device's host; `with` is archived as replaced.
+  // Swap the paired devices. The archived side holds the kept screen's former device.
   const DEVICE_READ_MODELS = ["health", "health_state", "status", "storage", "storage_forecast", "storage_shortfall", "observation", "manifest_report", "last_page_failure", "ads_unsupported", "applications_unsupported", "recovery_pending", "commands"];
   transport.on("POST", /^\/api\/screens\/[^/]+\/replace$/, (req): TransportResponse => {
     const kept = screenOf(req);
@@ -1652,13 +1651,14 @@ export function memoryBackend(options: {
     if (kept.state !== "active" || taker.state !== "active") return refusal(409, "resource_conflict", "The screen has no paired Player yet.");
     const wallCapability = kept.wall?.outputs.length === 1 ? "display.rotate" : "display.wall";
     if (kept.wall && !(taker.host?.capabilities ?? []).includes(wallCapability)) return refusal(409, "wall_unsupported", `The screen's Player did not declare the ${wallCapability} host capability.`);
-    const next: Record<string, unknown> = { ...kept, revision: kept.revision + 1, content_access_generation: kept.content_access_generation + 1 };
+    const next: Record<string, unknown> = { ...kept, deletable: false, revision: kept.revision + 1, content_access_generation: kept.content_access_generation + 1 };
     for (const key of DEVICE_READ_MODELS) delete next[key];
     if (taker.host) next.host = taker.host;
     else delete next.host;
     screens.set(kept.id, next as unknown as Screen);
     screens.set(taker.id, {
-      ...taker, state: "archived", archive_reason: "replaced", replaced_by: kept.id, archived_at: clock().toISOString(),
+      ...taker, host: kept.host, deletable: kept.deletable ?? false,
+      state: "archived", archive_reason: "replaced", replaced_by: kept.id, archived_at: clock().toISOString(),
       revision: taker.revision + 1, content_access_generation: taker.content_access_generation + 1,
     });
     return screenAnswer(next as unknown as Screen);

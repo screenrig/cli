@@ -278,12 +278,53 @@ test("screen replace: sends {with} under an idempotency key, the kept screen tak
   assert.equal(gone.envelope.data.state, "archived");
   assert.equal(gone.envelope.data.archive_reason, "replaced");
   assert.equal(gone.envelope.data.replaced_by, OLD);
+  assert.equal(gone.envelope.data.deletable, false);
+  assert.deepEqual(gone.envelope.data.host.capabilities, ["reboot"]);
   const human = await cli(["--human", "screen", "show", NEW], transport, env);
-  assert.match(human.stdout, /^Archived \(replaced\) at 2026-08-14T17:00:00\.000Z\nA screen replace moved this screen's device onto another screen, so this screen keeps no device binding\.\nscreen unarchive cannot restore it; screen delete scr_NEWAAAAAAAAAAAAAAAAAAAAA removes it\.\nReplaced by scr_OLDAAAAAAAAAAAAAAAAAAAAA: its device now opens that screen, and a browser that still opens this screen's public URL plays that screen\.$/m);
-  assert.doesNotMatch(human.stdout, /Restore with screen unarchive/);
+  assert.match(human.stdout, /^Archived \(replaced\) at 2026-08-14T17:00:00\.000Z\nThe previous device is still paired/m);
+  assert.match(human.stdout, /Unarchiving it can resume playback on that device/);
+  assert.ok(human.stdout.includes(`Screen kept at replacement or recovery: ${OLD}`));
+  assert.doesNotMatch(human.stdout, /screen delete|keeps no device binding|cannot be restored/);
+
+  const before = transport.calls.length;
+  const refused = await cli(["--json", "screen", "delete", NEW], transport, env);
+  assert.equal(refused.code, ExitCode.Conflict);
+  assert.equal(refused.envelope.error?.code, "screen_archive_required");
+  assert.equal(refused.envelope.error?.next?.command, `screenrig screen show ${NEW}`);
+  assert.match(refused.envelope.error!.next!.reason, /already archived[\s\S]*replacement device alone/);
+  assert.deepEqual(transport.calls.slice(before).map(req => [req.method, req.path]), [["DELETE", `/api/screens/${NEW}`]]);
 
   const unknown = await cli(["--human", "screen", "replace", OLD, "--with", "scr_OTHERAAAAAAAAAAAAAAAAAA"], transport, env);
   assert.equal(unknown.code, ExitCode.NotFound, "an unknown replacement is not_found");
+});
+
+test("only an explicitly deletable replacement archive offers removal of its own ID", async () => {
+  const env = await enrolled();
+  const transport = memoryBackend({ now: () => START });
+  const archived = { state: "archived", archive_reason: "replaced", replaced_by: OLD } as const;
+  transport.putScreen!(screen(NEW, { ...archived, deletable: true }));
+  const unbound = await cli(["--human", "screen", "show", NEW], transport, env);
+  assert.ok(unbound.stdout.includes(`screen delete ${NEW}`));
+  assert.ok(!unbound.stdout.includes(`screen delete ${OLD}`));
+  assert.match(unbound.stdout, /No device is paired[\s\S]*cannot be restored/);
+
+  transport.putScreen!(screen(NEW, archived));
+  const legacy = await cli(["--human", "screen", "show", NEW], transport, env);
+  assert.match(legacy.stdout, /Leave it archived unless screen show reports deletable: true/);
+  assert.doesNotMatch(legacy.stdout, /screen delete|screen unarchive|still paired|no device binding/);
+  assert.ok(transport.calls.every(req => req.method === "GET" && req.path === `/api/screens/${NEW}`));
+});
+
+test("screen replace reports the previous pairing and identifies the archive to check", async () => {
+  const env = await enrolled();
+  const transport = memoryBackend({ now: () => START });
+  transport.putScreen!(screen(OLD));
+  transport.putScreen!(screen(NEW));
+  const result = await cli(["--human", "screen", "replace", OLD, "--with", NEW], transport, env);
+  assert.equal(result.code, ExitCode.Success, result.stdout);
+  assert.ok(result.stdout.includes(`${NEW} is archived as replaced and keeps the previous device`));
+  assert.ok(result.stdout.includes(`screen show ${NEW}`));
+  assert.doesNotMatch(result.stdout, /retire|grace window|screen delete/);
 });
 
 test("screen replace: every refusal keeps its exit code and explains the next step; usage errors never reach the server", async () => {
@@ -299,12 +340,12 @@ test("screen replace: every refusal keeps its exit code and explains the next st
   assert.equal(pending.code, ExitCode.Conflict, pending.stdout);
   assert.equal(pending.envelope.error?.code, "resource_conflict");
   assert.equal(pending.envelope.error?.next?.command, "screenrig screen show scr_PENDINGAAAAAAAAAAAAAAAA");
-  assert.match(pending.envelope.error!.next!.reason, /Replace needs two active screens with a paired Player: scr_OLDAAAAAAAAAAAAAAAAAAAAA, which keeps its settings, and scr_PENDINGAAAAAAAAAAAAAAAA, whose device takes over\./);
+  assert.match(pending.envelope.error!.next!.reason, /Both screens must be active.*scr_PENDINGAAAAAAAAAAAAAAAA needs a paired Player/);
 
   const archived = await cli(["--json", "screen", "replace", OLD, "--with", "scr_ARCHIVEDAAAAAAAAAAAAAAAA"], transport, env);
   assert.equal(archived.code, ExitCode.Conflict, archived.stdout);
   assert.equal(archived.envelope.error?.code, "screen_archived");
-  assert.match(archived.envelope.error!.next!.reason, /one archived as replaced cannot be restored/);
+  assert.match(archived.envelope.error!.next!.reason, /Unarchiving a replaced screen can resume playback on the previous device/);
   const archivedKept = await cli(["--json", "screen", "replace", "scr_ARCHIVEDAAAAAAAAAAAAAAAA", "--with", NEW], transport, env);
   assert.equal(archivedKept.envelope.error?.code, "screen_archived");
 
@@ -741,7 +782,7 @@ test("commandLines, suspensionLines and replacedByLines print only well-formed s
   assert.deepEqual(replacedByLines(undefined), []);
   assert.deepEqual(replacedByLines(screen(OLD)), []);
   assert.deepEqual(replacedByLines(screen(NEW, { replaced_by: OLD })), [
-    `Replaced by ${OLD}: its device now opens that screen, and a browser that still opens this screen's public URL plays that screen.`,
+    `Screen kept at replacement or recovery: ${OLD}. Its pairing is independent of this record.`,
   ]);
   assert.deepEqual(replacedByLines(screen(NEW, { replaced_by: "scr_OLD\nforged" })), []);
   assert.deepEqual(replacedByLines(screen(NEW, { replaced_by: "not a screen" })), []);

@@ -6381,9 +6381,9 @@ test("screen list appends the platform column only when a screen reports a host"
   await rm(configDir, { recursive: true, force: true });
 });
 
-test("screen show explains an archived screen's reason and how unarchive resumes it", async () => {
+test("screen show distinguishes a released device from an ordinary archive", async () => {
   const transport = new FakeTransport();
-  let body: Record<string, unknown> = hostScreen({ state: "archived", archive_reason: "device_reset", archived_at: "2026-09-21T10:00:00Z" });
+  let body: Record<string, unknown> = hostScreen({ state: "archived", archive_reason: "device_reset", deletable: true, archived_at: "2026-09-21T10:00:00Z" });
   transport.on("GET", "/api/screens/scr_PAIRINGAAAAAAAAAAAAAAAA", () => ({ status: 200, headers: {}, body }));
   const { configDir, fsLike } = await hostConfigFs("screen-show-archived-");
   try {
@@ -6395,14 +6395,16 @@ test("screen show explains an archived screen's reason and how unarchive resumes
 
     const human = await withRuntime(["--human", "screen", "show", "scr_PAIRINGAAAAAAAAAAAAAAAA"], transport, { fs: fsLike });
     assert.equal(human.code, ExitCode.Success, human.stdout);
-    assert.match(
-      human.stdout,
-      /\nArchived \(device_reset\) at 2026-09-21T10:00:00Z\nThe player was reset on the display\. Its key is still bound to this screen\. If the display now shows a pairing code, screen show may report recovery_pending: screen recover moves this screen to the display's new key and retires the old one, and the screen stays archived until screen unarchive\.\nRestore with screen unarchive scr_PAIRINGAAAAAAAAAAAAAAAA\. It re-admits the same key, so a display that still holds it resumes without re-pairing\.\n?$/,
-    );
+    assert.match(human.stdout, /Archived \(device_reset\) at 2026-09-21T10:00:00Z\nThe Player was reset on the device\./);
+    assert.match(human.stdout, /screen delete scr_PAIRINGAAAAAAAAAAAAAAAA/);
+    assert.doesNotMatch(human.stdout, /Restore with|retires/);
 
-    body = hostScreen({ state: "archived", archive_reason: "device_unpair", archived_at: "2026-09-21T10:00:00Z" });
+    body = hostScreen({ state: "archived", archive_reason: "device_unpair", deletable: true, archived_at: "2026-09-21T10:00:00Z" });
     const unpaired = await withRuntime(["--human", "screen", "show", "scr_PAIRINGAAAAAAAAAAAAAAAA"], transport, { fs: fsLike });
     assert.match(unpaired.stdout, /\nArchived \(device_unpair\) at 2026-09-21T10:00:00Z\nThe paired browser unpaired itself\./);
+
+    assert.match(unpaired.stdout, /screen delete scr_PAIRINGAAAAAAAAAAAAAAAA/);
+    assert.doesNotMatch(unpaired.stdout, /Restore with/);
 
     // A reason this CLI does not know prints without an explanation; a
     // value that is not token-shaped is not printed at all.
@@ -6415,7 +6417,7 @@ test("screen show explains an archived screen's reason and how unarchive resumes
     // archived_at prints only when it is an RFC 3339 instant.
     body = hostScreen({ state: "archived", archive_reason: "project", archived_at: "2026-09-21T10:00:00Z\u001b[2Jspoof" });
     const hostileAt = await withRuntime(["--human", "screen", "show", "scr_PAIRINGAAAAAAAAAAAAAAAA"], transport, { fs: fsLike });
-    assert.match(hostileAt.stdout, /\nArchived \(project\)\nAn project or dashboard request archived it\.\n/);
+    assert.match(hostileAt.stdout, /\nArchived \(project\)\nThe project archived this screen\.\n/);
     assert.doesNotMatch(hostileAt.stdout, /\u001b\[2J/);
 
     // A screen archived before reasons were recorded still gets the recovery line.
@@ -6636,7 +6638,16 @@ test("screen help describes reload, archive recovery, and archive reasons", () =
   assert.match(unarchive, /device_reset/);
   assert.match(unarchive, /device_unpair/);
   assert.match(unarchive, /no re-pairing/);
-  assert.match(unarchive, /retired by a confirmed screen recover stays retired/);
+  assert.match(unarchive, /previous device/);
+  const remove = commandHelp(["screen", "delete"]).usage;
+  assert.match(remove, /screen_archive_required/);
+  assert.match(remove, /device_reset[\s\S]*device_unpair/);
+  assert.match(remove, /deletable[\s\S]*replacement device alone/);
+  assert.match(commandHelp(["screen", "replace"]).usage, /swap devices[\s\S]*keeps the previous device/);
+  assert.match(commandHelp(["screen", "recover"]).usage, /previous key moves to a separate archived screen/);
+  for (const command of ["list", "show", "archive", "unarchive", "delete", "replace", "recover"]) {
+    assert.doesNotMatch(commandHelp(["screen", command]).usage, /holds no key|keeps no binding|fifteen-minute grace|retire[s]? the old key/i, command);
+  }
   assert.match(commandHelp(["screen", "archive"]).usage, /resumes on screen unarchive/);
   assert.match(commandHelp(["screen", "show"]).usage, /archive_reason and archived_at[\s\S]*applications_unsupported/);
   assert.match(commandHelp(["screen", "list"]).usage, /REASON column/);
@@ -6669,7 +6680,7 @@ test("screen recover confirms a pending offer with a fresh idempotency key and p
   assert.notEqual(secondCall.headers?.["idempotency-key"], firstKey, "each invocation mints its own key");
   assert.equal(secondCall.headers?.["if-match"], '"3"');
   assert.match(projectHumanBody(second.stdout), /^Recovered screen scr_PAIRINGAAAAAAAAAAAAAAAA\nscreen_id: scr_PAIRINGAAAAAAAAAAAAAAAA\nlabel: Lobby\nstate: active\nrevision: 4\npublic_id: scr_public_pairing\nplatform: tizen\n/);
-  assert.match(second.stdout, /fifteen-minute grace window/);
+  assert.match(second.stdout, /previous key moved to a separate archived screen marked replaced/);
   await rm(configDir, { recursive: true, force: true });
 });
 

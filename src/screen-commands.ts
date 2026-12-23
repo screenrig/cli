@@ -213,11 +213,11 @@ export function suspensionLines(screen: Screen | undefined): string[] {
   ];
 }
 
-/** The screen a replaced screen's device moved to. Only a screen id is printed. */
+/** Historical reference. The other screen may itself have been deleted. */
 export function replacedByLines(screen: Screen | undefined): string[] {
   const target = screen?.replaced_by;
   if (typeof target !== "string" || !isResourceID(target, "screen")) return [];
-  return [`Replaced by ${target}: its device now opens that screen, and a browser that still opens this screen's public URL plays that screen.`];
+  return [`Screen kept at replacement or recovery: ${target}. Its pairing is independent of this record.`];
 }
 
 function guided(error: CliError, next: { command: string; reason: string }, detail?: string): CliError {
@@ -247,7 +247,7 @@ export function suspendProblem(error: unknown, id: string): unknown {
 }
 
 /**
- * The replace refusals: both screens must be active with a paired Player, a
+ * Both screens must be active and the replacement needs a paired Player. A
  * video wall needs a replacement that declares display.wall (display.rotate for one output), and neither id
  * may be another project's or the same screen.
  */
@@ -257,7 +257,7 @@ export function replaceProblem(error: unknown, id: string, withId: string): unkn
   if (error.problem.code === "resource_conflict" || error.problem.code === "screen_archived") {
     return guided(error, {
       command: `screenrig screen show ${withId}`,
-      reason: `Replace needs two active screens with a paired Player: ${id}, which keeps its settings, and ${withId}, whose device takes over. Check both with screen show; a screen still waiting to pair has no Player yet. An archived screen is refused, and one archived as replaced cannot be restored.`,
+      reason: `Both screens must be active. ${id} keeps its settings and ${withId} needs a paired Player. Check both with screen show. Unarchiving a replaced screen can resume playback on the previous device.`,
     });
   }
   return error;

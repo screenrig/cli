@@ -1183,18 +1183,17 @@ export interface Screen {
   public_id: string;
   /** Read-only recovery offer awaiting confirmation. Absent once confirmed, lapsed, or claimed as a new screen. */
   recovery_pending?: ScreenRecoveryPending;
+  /** Read-only deletion eligibility. An absent flag never establishes that a screen is safe to delete. */
+  deletable?: boolean;
   /**
-   * Present only while archived: what archived the screen. Known values are
-   * project, device_reset, device_unpair, and replaced; readers keep a value
-   * they do not know. Every reason but replaced keeps the device binding, so
-   * unarchive resumes the display with no re-pairing; a replaced screen keeps
-   * none and is deleted, not restored. Absent on screens archived before
-   * reasons were recorded. Read-only.
+   * Present while archived. A replacement or recovery can leave a device
+   * paired to the archive. Use deletable to decide whether to offer deletion.
+   * Older screens can lack a reason. Keep unknown values for JSON readers.
    */
   archive_reason?: string;
   /** Present only while archived with archive_reason. Instant the screen was archived. Read-only. */
   archived_at?: string;
-  /** Present when archive_reason is replaced: the screen this screen's device moved to (screen replace). Read-only. */
+  /** Screen kept during replacement or recovery. Its device pairing is independent of this one. Read-only. */
   replaced_by?: string;
   /** The reboots, reloads, cache clears, app restarts and updates asked of this screen, oldest first, at most 10. Absent when it has none. Read-only: screen reboot, reload, clear-cache, restart-app and update-software add to it, screen command cancel cancels a queued entry. */
   commands?: ScreenCommand[];
@@ -1270,7 +1269,7 @@ export interface Screen {
  * least one, which is why each command builds only the members it was asked
  * for rather than sending undefined placeholders. Observation, online,
  * last_online_at, last_ip, comments, host, host_updated_at,
- * recovery_pending, archive_reason, archived_at, and applications_unsupported,
+ * recovery_pending, deletable, archive_reason, archived_at, replaced_by, applications_unsupported,
  * storage, storage_forecast, and storage_shortfall are not patchable fields.
  */
 export interface ScreenPatch {

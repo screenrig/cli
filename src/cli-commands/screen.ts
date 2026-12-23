@@ -241,7 +241,7 @@ export function registerScreenCommands(root: Command, bind: CommandActionBinder)
     .option("--expect-rev <REVISION>", "Optionally require this resource revision", revision)
     .action(bind(handleScreenResume));
 
-  screen.command("delete").description("Delete a screen")
+  screen.command("delete").description("Delete an unpaired screen or one reset on the device")
     .argument("<id>", "Screen identifier")
     .option("--expect-rev <REVISION>", "Optionally require this resource revision", revision)
     .action(bind(handleScreenDelete));
@@ -269,10 +269,10 @@ export function registerScreenCommands(root: Command, bind: CommandActionBinder)
     .argument("<id>", "Screen identifier")
     .option("--expect-rev <REVISION>", "Require the current resource revision", revision)
     .action(bind(handleScreenRecover));
-  addCommandNotes(recover, "Recovery reconnects a display that lost its stored identity and now reports this screen's hardware identifiers while pairing. Nothing is rebound until this command confirms it: the screen keeps its label, playlist, timezone, schedules, and history; the display's new key replaces the previous one, which retires after a fifteen-minute grace window. screen show reports the offer as recovery_pending with its deadline and, when the server reports it, the platform, model, firmware, and manufacturer of the display asking to reconnect. Compare the reported model and firmware with the display you expect before confirming: a display's identifiers can be read by any application running on it, so the offer alone does not prove which display is asking. The service refuses offers while the screen's current player is still online and limits how many offers each screen receives. Recovery never crosses projects.");
+  addCommandNotes(recover, "Recovery reconnects a display that lost its stored identity and now reports this screen's hardware identifiers while pairing. On confirmation the screen keeps its label, playlist, timezone, schedules and history and uses the new key. The previous key moves to a separate archived screen marked replaced. An archived screen stays archived until screen unarchive. screen show reports the offer as recovery_pending with its deadline and, when the server reports it, the platform, model, firmware, and manufacturer of the display asking to reconnect. Compare the reported model and firmware with the display you expect before confirming: a display's identifiers can be read by any application running on it, so the offer alone does not prove which display is asking. The service refuses offers while the screen's current player is still online and limits how many offers each screen receives. Recovery never crosses projects.");
   addCommandExamples(recover, "screenrig screen show scr_LOBBY", "screenrig screen recover scr_LOBBY");
 
-  screen.command("replace").description("Move the device paired as another screen onto this screen, keeping its settings and history")
+  screen.command("replace").description("Swap devices, keep this screen's settings and history, and archive the other screen")
     .argument("<id>", "Screen to keep: it keeps its name, playlist, schedules and history")
     .requiredOption("--with <ID>", "Screen whose paired device takes over this screen; it is archived (required)")
     .option("--expect-rev <REVISION>", "Optionally require this resource revision of the screen to keep", revision)
