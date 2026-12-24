@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import type { HostSettings } from "./host-settings.js";
 import type { ReviewProposer } from "./adapters/protocol.js";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { tmpdir } from "node:os";
 import { Readable, Writable } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { ExitCode } from "./exit-codes.js";
@@ -12,6 +11,7 @@ import { processRuntime } from "./runtime.js";
 import { buildMediaPage, civilTime, formatCanvas, newPageId, pageCanvas, replaceMedia, screenRule, stingerLogo, visibilityOf, withoutDates } from "./playlist-page.js";
 import { normalizeProblem } from "./problems.js";
 import { FakeTransport, fakeSessionJwt } from "./transport/fake.js";
+import { testTemp } from "./test-temp.js";
 
 const PLAYLIST = "pl_AAAAAAAAAAAAAAAAAAAAAAAA";
 const IMAGE = "med_AAAAAAAAAAAAAAAAAAAAAAAA";
@@ -163,7 +163,7 @@ test("replacing media keeps everything else, dates included, and rebuilds across
 });
 
 async function cli(t: TestContext, transport: FakeTransport, settings: HostSettings = {}, token = "test-token") {
-  const directory = await mkdtemp(path.join(tmpdir(), "playlist-page-cli-"));
+  const directory = await testTemp("playlist-page-cli-");
   t.after(() => rm(directory, { recursive: true, force: true }));
   const config = path.join(directory, "config.json");
   await writeFile(config, JSON.stringify({ api_url: "https://api.screenrig.ai", project_id: "prj_AAAAAAAAAAAAAAAAAAAAAAAA", project_name: "Screens",

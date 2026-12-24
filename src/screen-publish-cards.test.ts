@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { ApiClient } from "./client.js";
@@ -8,13 +7,14 @@ import { networkError } from "./problems.js";
 import { processRuntime } from "./runtime.js";
 import { publishScreen } from "./screen-publish.js";
 import { FakeTransport, fakeSessionJwt } from "./transport/fake.js";
+import { testTemp } from "./test-temp.js";
 
 const response = (body: unknown) => ({ status: 200, headers: {}, body });
 const alreadyPublished = (result: Awaited<ReturnType<typeof publishScreen>>) => "already_published" in result ? result.already_published : undefined;
 type Failure = "create" | "assign" | "verify";
 
 async function fixture(t: TestContext, prefix = "", failure?: Failure, count = 2) {
-  const dir = await mkdtemp(path.join(tmpdir(), "publish-saved-cards-"));
+  const dir = await testTemp("publish-saved-cards-");
   t.after(() => rm(dir, { recursive: true, force: true }));
   const names = count === 2 ? ["FIRST", "SECOND"] : Array.from({ length: count }, (_, i) => String(i).padStart(3, "0"));
   const cards = names.map(name => ({

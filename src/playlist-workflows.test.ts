@@ -1,8 +1,7 @@
-import { tmpdir } from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
+import { writeFile, readFile, rm } from "node:fs/promises";
 import { Writable, Readable } from "node:stream";
 import { run } from "./main.js";
 import { processRuntime } from "./runtime.js";
@@ -12,13 +11,14 @@ import { parseArgv } from "./argv.js";
 import { publishScreen } from "./screen-publish.js";
 import { ApiClient } from "./client.js";
 import { networkError } from "./problems.js";
+import { testTemp } from "./test-temp.js";
 const media = [{ id: "med_IMAGE", primitive: "image", state: "ready" }, { id: "med_VIDEO", primitive: "video", state: "ready" }];
 const document = () => preparePlaylist({ name: "Lobby", content: media, width: 1080, height: 1920, durationMs: 8000, fit: "contain" });
 const response = (body: unknown) => ({ status: 200, headers: {}, body });
 
 test("publish assigns data-only and civil-time visibility without a timezone override", async t => {
  for (const civil of [false, true]) {
-  const dir = await mkdtemp(path.join(tmpdir(), "publish-data-")); t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = await testTemp("publish-data-"); t.after(() => rm(dir, { recursive: true, force: true }));
   const authored = document();
   authored.pages[1].visibility = { enabled: true, data: { key: "agenda", equals: false }, ...(civil ? { from: "2026-10-27T09:00" } : {}) };
   let assigned = false;
@@ -125,7 +125,7 @@ test("the revision guard is --expect-rev only", () => {
 });
 
 test("stdin validation and editable output need no jq or metadata stripping", async t => {
- const dir=await mkdtemp(path.join(tmpdir(), 'playlist-workflows-')); t.after(()=>rm(dir,{recursive:true,force:true}));
+ const dir=await testTemp('playlist-workflows-'); t.after(()=>rm(dir,{recursive:true,force:true}));
  const config=dir+'/config.json'; await writeFile(config,JSON.stringify({api_url:'https://api.screenrig.ai',project_id:'prj_AAAAAAAAAAAAAAAAAAAAAAAA',project_name:'Screens',organization_id:'org_AAAAAAAAAAAAAAAAAAAAAAAA',organization_name:'Example organization',token:'test-token'}),{mode:0o600});
  async function invoke(argv:string[], transport=new FakeTransport(), input=JSON.stringify(document())) {
   let out=''; const code=await run({...processRuntime(),argv:['--config',config,...argv],settings:{},cwd:()=>dir,transport,stdin:Readable.from([input]),isStdinTty:()=>false,stdout:new Writable({write(c,_e,done){out+=c;done();}}),stderr:new Writable({write(_c,_e,done){done();}})});
@@ -147,7 +147,7 @@ test("stdin validation and editable output need no jq or metadata stripping", as
 });
 
 for (const prefix of ["", "development_", "qa_", "stage_"]) for (const revision of [undefined, '7']) for (const failure of ['create','assign','verify']) test(`publish ${prefix || "production"} revision ${revision} resumes an ambiguous ${failure} without duplicating resources`, async t => {
- const dir=await mkdtemp(path.join(tmpdir(), 'publish-workflows-')); t.after(()=>rm(dir,{recursive:true,force:true}));
+ const dir=await testTemp('publish-workflows-'); t.after(()=>rm(dir,{recursive:true,force:true}));
  let created=false, assigned=false, failed=false, reads=0;
  const createKeys:string[]=[],assignKeys:string[]=[];
  const transport=new FakeTransport()
@@ -193,7 +193,7 @@ for (const prefix of ["", "development_", "qa_", "stage_"]) for (const revision 
   ['reports the last state when the wait runs out',[screen(upgrade('downloading','pl_OLD'))],{playing:false,reason:'playback_pending',state:'downloading',waited_ms:10000}],
  ];
  for (const [name,reads,expected] of cases) test(`publish wait ${name}`,async t=>{
-  const dir=await mkdtemp(path.join(tmpdir(), 'publish-wait-')); t.after(()=>rm(dir,{recursive:true,force:true}));
+  const dir=await testTemp('publish-wait-'); t.after(()=>rm(dir,{recursive:true,force:true}));
   let read=0,assigned=false,clock=0; const stages:string[]=[];
   const transport=new FakeTransport()
    .on('GET','/api/project',()=>response({id:'prj_TEST'}))
@@ -212,7 +212,7 @@ for (const prefix of ["", "development_", "qa_", "stage_"]) for (const revision 
 }
 
 test("publish --no-wait returns after assignment and a wait warning explains the next step",async t=>{
- const dir=await mkdtemp(path.join(tmpdir(), 'publish-cli-')); t.after(()=>rm(dir,{recursive:true,force:true}));
+ const dir=await testTemp('publish-cli-'); t.after(()=>rm(dir,{recursive:true,force:true}));
  const config=dir+'/config.json'; await writeFile(config,JSON.stringify({api_url:'https://api.screenrig.ai',project_id:'prj_AAAAAAAAAAAAAAAAAAAAAAAA',project_name:'Screens',organization_id:'org_AAAAAAAAAAAAAAAAAAAAAAAA',organization_name:'Example organization',token:'test-token'}),{mode:0o600});
  await writeFile(dir+'/lobby.json',JSON.stringify(document()));
  let assigned=false;
@@ -236,7 +236,7 @@ test("publish --no-wait returns after assignment and a wait warning explains the
 });
 
 test("an identical publish rerun reports a finished publish, and starts fresh once the screen moved on",async t=>{
- const dir=await mkdtemp(path.join(tmpdir(), 'publish-rerun-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const dir=await testTemp('publish-rerun-');t.after(()=>rm(dir,{recursive:true,force:true}));
  let screen:{id:string;revision:number;playlist_id?:string}={id:'scr_TEST',revision:7};
  let created=0;
  const transport=new FakeTransport().on('GET','/api/project',()=>response({id:'prj_TEST'})).on('GET','/api/screens/scr_TEST',()=>response(screen))
@@ -257,7 +257,7 @@ test("an identical publish rerun reports a finished publish, and starts fresh on
 });
 
 test("a resumed publish never replays an assignment whose expected revision is stale",async t=>{
- const dir=await mkdtemp(path.join(tmpdir(), 'publish-stale-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const dir=await testTemp('publish-stale-');t.after(()=>rm(dir,{recursive:true,force:true}));
  let revision=7, patches=0;
  const transport=new FakeTransport().on('GET','/api/project',()=>response({id:'prj_TEST'})).on('GET','/api/screens/scr_TEST',()=>response({id:'scr_TEST',revision}))
   .on('POST','/api/playlists',()=>response({id:'pl_TEST',revision:1}))
@@ -272,7 +272,7 @@ test("a resumed publish never replays an assignment whose expected revision is s
 });
 
 test("publish checks the expected screen revision before creating a playlist",async t=>{
- const dir=await mkdtemp(path.join(tmpdir(), 'publish-conflict-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const dir=await testTemp('publish-conflict-');t.after(()=>rm(dir,{recursive:true,force:true}));
  const transport=new FakeTransport().on('GET','/api/project',()=>response({id:'prj_TEST'})).on('GET','/api/screens/scr_TEST',()=>response({id:'scr_TEST',revision:9}));
  await assert.rejects(()=>publishScreen({client:new ApiClient({transport}),runtime:processRuntime(),configPath:dir+'/config.json',apiUrl:'https://api.screenrig.ai',screenId:'scr_TEST',revision:'7',document:document()}),
   (e:any)=>e.problem.code==='revision_conflict'&&e.problem.status===412&&e.exitCode===6&&e.problem.current_revision===9);
@@ -280,7 +280,7 @@ test("publish checks the expected screen revision before creating a playlist",as
 });
 
 test("init CLI writes a reusable document", async t => {
- const dir=await mkdtemp(path.join(tmpdir(), 'authoring-commands-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const dir=await testTemp('authoring-commands-');t.after(()=>rm(dir,{recursive:true,force:true}));
  const config=dir+'/config.json';await writeFile(config,JSON.stringify({api_url:'https://api.screenrig.ai',project_id:'prj_AAAAAAAAAAAAAAAAAAAAAAAA',project_name:'Screens',organization_id:'org_AAAAAAAAAAAAAAAAAAAAAAAA',organization_name:'Example organization',token:'test-token'}),{mode:0o600});
  const transport=new FakeTransport().on('GET','/api/media',()=>response({items:[...media].reverse()}));
  async function invoke(argv:string[], input?:string) {
@@ -296,7 +296,7 @@ test("init CLI writes a reusable document", async t => {
 });
 
 test("expired ambiguous publish journals never retry writes", async t => {
- const dir=await mkdtemp(path.join(tmpdir(), 'publish-expiry-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const dir=await testTemp('publish-expiry-');t.after(()=>rm(dir,{recursive:true,force:true}));
  let now=Date.now();
  const transport=new FakeTransport().on('GET','/api/project',()=>response({id:'prj_TEST'})).on('GET','/api/screens/scr_TEST',()=>response({id:'scr_TEST',revision:7})).on('POST','/api/playlists',()=>{throw networkError('Test interruption');});
  const options={client:new ApiClient({transport}),runtime:{...processRuntime(),now:()=>new Date(now)},configPath:dir+'/config.json',apiUrl:'https://api.screenrig.ai',screenId:'scr_TEST',revision:'7',document:document()};
@@ -306,7 +306,7 @@ test("expired ambiguous publish journals never retry writes", async t => {
 });
 
 test("assignment conflicts retain the created playlist and never create another on retry",async t=>{
- const dir=await mkdtemp(path.join(tmpdir(), 'publish-assignment-conflict-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const dir=await testTemp('publish-assignment-conflict-');t.after(()=>rm(dir,{recursive:true,force:true}));
  const transport=new FakeTransport().on('GET','/api/project',()=>response({id:'prj_TEST'})).on('GET','/api/screens/scr_TEST',()=>response({id:'scr_TEST',revision:7}))
  .on('POST','/api/playlists',()=>response({id:'pl_TEST',revision:1}))
  .on('PATCH','/api/screens/scr_TEST',()=>({status:409,headers:{},body:{code:'revision_conflict',title:'Conflict',status:409,detail:'Screen changed',current_revision:8}}));
@@ -330,7 +330,7 @@ test("assignment conflicts retain the created playlist and never create another 
 });
 
 test("publish recovery arguments preserve paths with spaces without exposing URL credentials",async t=>{
- const dir=await mkdtemp(path.join(tmpdir(), 'publish guidance-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const dir=await testTemp('publish guidance-');t.after(()=>rm(dir,{recursive:true,force:true}));
  const transport=new FakeTransport().on('GET','/api/project',()=>response({id:'prj_TEST'})).on('GET','/api/screens/scr_TEST',()=>response({id:'scr_TEST',revision:7}))
  .on('POST','/api/playlists',()=>response({id:'pl_TEST',revision:1}))
  .on('PATCH','/api/screens/scr_TEST',()=>({status:409,headers:{},body:{code:'revision_conflict',title:'Conflict',status:409,detail:'Screen changed',next:{command:'retry',reason:'Try again'}}}));
@@ -347,7 +347,7 @@ test("publish recovery arguments preserve paths with spaces without exposing URL
 });
 
 for (const prefix of ["", "development_", "qa_", "stage_"]) test(`mixed preparation ${prefix || "production"} carries IDs unchanged`, async t => {
- const dir = await mkdtemp(path.join(tmpdir(), 'prepare mixed-')); t.after(() => rm(dir, {recursive:true,force:true}));
+ const dir = await testTemp('prepare mixed-'); t.after(() => rm(dir, {recursive:true,force:true}));
  const config = dir + '/config.json';
  await writeFile(config, JSON.stringify({api_url:'https://api.screenrig.ai',project_id:'prj_AAAAAAAAAAAAAAAAAAAAAAAA',project_name:'Screens',organization_id:'org_AAAAAAAAAAAAAAAAAAAAAAAA',organization_name:'Example organization',token:'test-token'}), {mode:0o600});
  let mediaState = "ready", targetId = `${prefix}scr_TEST`;
@@ -407,7 +407,7 @@ for (const prefix of ["", "development_", "qa_", "stage_"]) test(`mixed preparat
 });
 
 async function prepareInputs(t: TestContext, transport: FakeTransport, flags: string[] = [], token = "test-token") {
- const dir = await mkdtemp(path.join(tmpdir(), "prepare-files-"));
+ const dir = await testTemp("prepare-files-");
  t.after(() => rm(dir, { recursive: true, force: true }));
  const config = path.join(dir, "config.json");
  await writeFile(config, JSON.stringify({ api_url: "https://api.screenrig.ai", project_id: "prj_AAAAAAAAAAAAAAAAAAAAAAAA",
@@ -669,7 +669,7 @@ test("init recovers a lost read-back and rechecks a cached match before using it
 });
 
 test("file preparation uses upload readiness and protects existing output before remote writes", async t => {
- const dir=await mkdtemp(path.join(tmpdir(), 'prepare-upload-')); t.after(()=>rm(dir,{recursive:true,force:true}));
+ const dir=await testTemp('prepare-upload-'); t.after(()=>rm(dir,{recursive:true,force:true}));
  const config=dir+'/config.json'; await writeFile(config,JSON.stringify({api_url:'https://api.screenrig.ai',project_id:'prj_AAAAAAAAAAAAAAAAAAAAAAAA',project_name:'Screens',organization_id:'org_AAAAAAAAAAAAAAAAAAAAAAAA',organization_name:'Example organization',token:'test-token'}),{mode:0o600});
  await writeFile(dir+'/poster.mp4',Buffer.from([0,0,0,24,102,116,121,112]));
  const transport=memoryBackend();
@@ -696,7 +696,7 @@ test("file preparation uses upload readiness and protects existing output before
 });
 
 test("file preparation recovers from an interrupted run: empty output is replaced and uploaded media is reused", async t => {
- const dir=await mkdtemp(path.join(tmpdir(), 'prepare-resume-')); t.after(()=>rm(dir,{recursive:true,force:true}));
+ const dir=await testTemp('prepare-resume-'); t.after(()=>rm(dir,{recursive:true,force:true}));
  const config=dir+'/config.json'; await writeFile(config,JSON.stringify({api_url:'https://api.screenrig.ai',project_id:'prj_AAAAAAAAAAAAAAAAAAAAAAAA',project_name:'Screens',organization_id:'org_AAAAAAAAAAAAAAAAAAAAAAAA',organization_name:'Example organization',token:'test-token'}),{mode:0o600});
  await writeFile(dir+'/poster.mp4',Buffer.from([0,0,0,24,102,116,121,112]));
  // What an interrupted run of an earlier version left behind.
@@ -720,7 +720,7 @@ test("file preparation recovers from an interrupted run: empty output is replace
 
 for (const sameFile of [false, true]) for (const explicitKey of [false, true]) {
  test(`file preparation isolates ${sameFile ? 'identical' : 'different'} declarations with ${explicitKey ? 'retry-stable explicit' : 'generated'} keys`, async t => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'prepare-idempotency-'));
+  const dir = await testTemp('prepare-idempotency-');
   t.after(() => rm(dir, { recursive: true, force: true }));
   const config = dir + '/config.json';
   await writeFile(config, JSON.stringify({ api_url: 'https://api.screenrig.ai', project_id: 'prj_AAAAAAAAAAAAAAAAAAAAAAAA', project_name: 'Screens', organization_id: 'org_AAAAAAAAAAAAAAAAAAAAAAAA', organization_name: 'Example organization', token: 'test-token' }), { mode: 0o600 });
@@ -799,7 +799,7 @@ for (const sameFile of [false, true]) for (const explicitKey of [false, true]) {
 }
 
 test("an existing output pinning release A is never left pinned when init resolves release B", async t => {
- const dir=await mkdtemp(path.join(tmpdir(), 'release-pin-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const dir=await testTemp('release-pin-');t.after(()=>rm(dir,{recursive:true,force:true}));
  const output=dir+'/build.json';
  const releaseA='rel_AAAAAAAAAAAAAAAAAAAAAAAA', releaseB='rel_BBBBBBBBBBBBBBBBBBBBBBBB';
  async function invoke(release:string, extra:string[]=[]) {
@@ -823,7 +823,7 @@ test("an existing output pinning release A is never left pinned when init resolv
 });
 
 test("local URL authoring works offline, creates parents, and supports explicit overwrite", async t => {
- const dir=await mkdtemp(path.join(tmpdir(), 'offline-authoring-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const dir=await testTemp('offline-authoring-');t.after(()=>rm(dir,{recursive:true,force:true}));
  const output=dir+'/nested/playlist.json';
  async function invoke(extra:string[]=[]) {
   let out=''; const transport=new FakeTransport();

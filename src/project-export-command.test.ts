@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, open, readFile, rename, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Writable } from "node:stream";
 import { test } from "node:test";
 import { writeConfigAtomic } from "./config.js";
 import { run } from "./main.js";
 import { FakeTransport } from "./transport/fake.js";
+import { testTemp } from "./test-temp.js";
 
 test("project export pages K/V, reports unread state and application files, and refreshes its manifest", async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), "screenrig-export-command-"));
+  const directory = await testTemp("screenrig-export-command-");
   const fs = { mkdir, open, rename, rm, chmod, stat, homedir: () => directory, settings: { XDG_CONFIG_HOME: directory } };
   try {
     await writeConfigAtomic(path.join(directory, "screenrig", "config.json"), {

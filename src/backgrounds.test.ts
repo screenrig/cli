@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { test, type TestContext } from "node:test";
@@ -11,6 +10,7 @@ import { ExitCode } from "./exit-codes.js";
 import { run } from "./main.js";
 import { processRuntime } from "./runtime.js";
 import { fakeSessionJwt, FakeTransport } from "./transport/fake.js";
+import { testTemp } from "./test-temp.js";
 
 const PLAYLIST = "pl_AAAAAAAAAAAAAAAAAAAAAAAA";
 const IMAGE = "med_AAAAAAAAAAAAAAAAAAAAAAAA";
@@ -100,7 +100,7 @@ test("a root-relative path resolves against the API origin", () => {
 });
 
 async function cli(t: TestContext, transport: FakeTransport, stored: Record<string, unknown> = {}) {
-  const directory = await mkdtemp(path.join(tmpdir(), "background-cli-"));
+  const directory = await testTemp("background-cli-");
   t.after(() => rm(directory, { recursive: true, force: true }));
   const config = path.join(directory, "config.json");
   await writeFile(config, JSON.stringify({ api_url: "https://api.screenrig.ai", project_id: "prj_AAAAAAAAAAAAAAAAAAAAAAAA", project_name: "Screens",

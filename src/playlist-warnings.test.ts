@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { test } from "node:test";
@@ -126,7 +125,7 @@ test("a pending_review answer carries the framing warning beside the review warn
 });
 
 async function publishFixture(t: { after(fn: () => unknown): void }) {
-  const dir = await mkdtemp(path.join(tmpdir(), "publish-warnings-"));
+  const dir = await testTemp("publish-warnings-");
   t.after(() => rm(dir, { recursive: true, force: true }));
   const config = `${dir}/config.json`;
   await writeFile(config, JSON.stringify({ api_url: "https://api.screenrig.ai", project_id: "prj_AAAAAAAAAAAAAAAAAAAAAAAA", project_name: "Screens", organization_id: "org_AAAAAAAAAAAAAAAAAAAAAAAA", organization_name: "Example organization", token: "test-token" }), { mode: 0o600 });

@@ -1,5 +1,4 @@
-import { chmod, mkdir, mkdtemp, open, rename, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, open, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { writeConfigAtomic, type ConfigFs } from "../config.js";
@@ -7,6 +6,7 @@ import { run } from "../main.js";
 import { type CliRuntime } from "../runtime.js";
 import { FakeTransport, listPage } from "../transport/fake.js";
 import type { TransportRequest, TransportResponse } from "../transport/types.js";
+import { testTemp } from "../test-temp.js";
 
 /**
  * An in-memory screenRIG project for the migration tests: media uploads with
@@ -255,7 +255,7 @@ export async function harness(project: FakeProject, configDir: string, cwd: stri
       const err = collect(stderr);
       const fsLike = realFs(configDir);
       if (extra.credentials && !argv.includes("--credentials")) {
-        const holder = await mkdtemp(path.join(tmpdir(), "screenrig-vendor-keys-"));
+        const holder = await testTemp("screenrig-vendor-keys-");
         const file = path.join(holder, "keys.txt");
         await writeFile(file, Object.entries(extra.credentials).map(([name, value]) => `${name}=${value}\n`).join(""), { mode: 0o600 });
         argv = [...argv, "--credentials", file];

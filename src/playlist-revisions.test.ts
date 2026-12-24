@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { tmpdir } from "node:os";
 import { Readable, Writable } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { commandHelp } from "./help-tree.js";
@@ -9,12 +8,13 @@ import { run } from "./main.js";
 import { processRuntime } from "./runtime.js";
 import { networkError } from "./problems.js";
 import { FakeTransport } from "./transport/fake.js";
+import { testTemp } from "./test-temp.js";
 
 const PLAYLIST = "pl_AAAAAAAAAAAAAAAAAAAAAAAA";
 
 /** A CLI with a stored credential. */
 async function revisionsCli(t: TestContext, transport: FakeTransport) {
-  const directory = await mkdtemp(path.join(tmpdir(), "playlist-revisions-cli-"));
+  const directory = await testTemp("playlist-revisions-cli-");
   t.after(() => rm(directory, { recursive: true, force: true }));
   const config = path.join(directory, "config.json");
   await writeFile(config, JSON.stringify({ api_url: "https://api.screenrig.ai", project_id: "prj_AAAAAAAAAAAAAAAAAAAAAAAA", project_name: "Screens",

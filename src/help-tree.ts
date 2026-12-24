@@ -6,10 +6,20 @@ import { createCommandTree, findCommand } from "./command-tree.js";
 import { describeHelp, type HelpDocument } from "./help.js";
 import { usageError } from "./problems.js";
 
+type Command = ReturnType<typeof createCommandTree>["root"];
+let root: Command | undefined;
+
+// Reading help changes nothing in the tree, so every topic shares one.
+function helpRoot(): Command {
+  if (root === undefined) {
+    root = createCommandTree([], undefined, ALL_COMMAND_REGISTRARS).root;
+    registerGuidance(root);
+  }
+  return root;
+}
+
 export function commandHelp(path: readonly string[] = [], all = false): HelpDocument {
-  const root = createCommandTree([], undefined, ALL_COMMAND_REGISTRARS).root;
-  registerGuidance(root);
-  const command = findCommand(root, path);
+  const command = findCommand(helpRoot(), path);
   if (!command) throw usageError("Unknown help topic.");
   return describeHelp(command, all);
 }

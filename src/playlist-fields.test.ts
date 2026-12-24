@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { tmpdir } from "node:os";
 import { Readable, Writable } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { ExitCode } from "./exit-codes.js";
@@ -10,6 +9,7 @@ import { processRuntime } from "./runtime.js";
 import { playlistIssues } from "./playlist-validate.js";
 import { templateClearOption, templateSetOption } from "./playlist-fields.js";
 import { FakeTransport } from "./transport/fake.js";
+import { testTemp } from "./test-temp.js";
 
 const TEMPLATE = "pl_AAAAAAAAAAAAAAAAAAAAAAAA";
 const COPY = "pl_BBBBBBBBBBBBBBBBBBBBBBBB";
@@ -64,7 +64,7 @@ test("repeatable value options keep line feeds and refuse repeats", () => {
 });
 
 async function cli(t: TestContext, transport: FakeTransport) {
-  const directory = await mkdtemp(path.join(tmpdir(), "playlist-fields-cli-"));
+  const directory = await testTemp("playlist-fields-cli-");
   t.after(() => rm(directory, { recursive: true, force: true }));
   const config = path.join(directory, "config.json");
   await writeFile(config, JSON.stringify({ api_url: "https://api.screenrig.ai", project_id: "prj_AAAAAAAAAAAAAAAAAAAAAAAA", project_name: "Screens",

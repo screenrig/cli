@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { makeProblem } from "./problems.js";
 import { CliError } from "./problems.js";
 import { mapLimit, runProjectExport, stripSecrets, type ExportApi } from "./project-export.js";
+import { testTemp } from "./test-temp.js";
 
 const sha = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
 const IMAGE = Buffer.from("not really a jpeg, but bytes all the same".repeat(50));
@@ -121,7 +121,7 @@ function fakeApi(calls: Calls, overrides: Partial<Record<string, unknown>> = {})
 }
 
 async function inTemp(run: (directory: string) => Promise<void>): Promise<void> {
-  const directory = await mkdtemp(path.join(tmpdir(), "screenrig-export-"));
+  const directory = await testTemp("screenrig-export-");
   try {
     await run(directory);
   } finally {

@@ -40,12 +40,15 @@ test("log close waits for every accepted write and preserves line order", async 
 });
 
 test("a stalled log consumer drops lines at the bounded backlog instead of failing the command", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const { socket, sink } = await heldSink(t);
   for (let i = 0; i < 40; i += 1) sink.writeLine("x".repeat(32 * 1024));
   assert.ok(sink.droppedCount() > 0);
   assert.ok(socket.writableLength <= 1024 * 1024);
   assert.equal(socket.destroyed, false);
-  await sink.close();
+  const closing = sink.close();
+  t.mock.timers.tick(5000);
+  await closing;
   assert.equal(socket.destroyed, true);
 });
 

@@ -659,7 +659,7 @@ test("screen assign and update --playlist-id report the write's request id when 
     const transport = withDiscovery(new FakeTransport())
       .on("POST", "/oauth/token", () => tokenResponse(renewed, refresh(2)))
       .on("GET", "/api/playlists/pl_ASPECT", async () => {
-        await Promise.race([patchSent, new Promise((resolve) => setTimeout(resolve, 10_000))]);
+        await Promise.race([patchSent, new Promise((resolve) => { setTimeout(resolve, 10_000).unref(); })]);
         if (refusals > 0) {
           refusals -= 1;
           return { status: 401, headers: { "content-type": "application/problem+json", "www-authenticate": 'Bearer error="invalid_token"' }, body: { status: 401, code: "unauthorized", title: "Unauthorized", detail: "The access token is expired, revoked or not valid here." } };

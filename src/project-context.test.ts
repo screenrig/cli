@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Writable } from "node:stream";
 import { test, type TestContext } from "node:test";
@@ -9,6 +8,7 @@ import { run } from "./main.js";
 import { processRuntime } from "./runtime.js";
 import { preparePlaylist } from "./playlist-authoring.js";
 import { fakeSessionJwt, FakeTransport } from "./transport/fake.js";
+import { testTemp } from "./test-temp.js";
 
 const A = "prj_AAAAAAAAAAAAAAAAAAAAAAAA", B = "prj_BBBBBBBBBBBBBBBBBBBBBBBB";
 const organization = { id: "org_AAAAAAAAAAAAAAAAAAAAAAAA", name: "Example organization" };
@@ -16,7 +16,7 @@ const project = (id: string, name = "Screens") => ({ id, name, organization_id: 
 const subset = (...ids: string[]) => fakeSessionJwt({ exp: 4102444800, scope: "access:manage identity", projects: Object.fromEntries(ids.map(id => [id, ["content", "playlists", "screens"]])) });
 
 async function fixture(t: TestContext, config: Partial<ScreenRigConfig>, target = A) {
-  const directory = await mkdtemp(path.join(tmpdir(), "screenrig-context-"));
+  const directory = await testTemp("screenrig-context-");
   t.after(() => rm(directory, { recursive: true, force: true }));
   const configPath = path.join(directory, "config.json");
   await writeFile(configPath, JSON.stringify({ api_url: "https://api.screenrig.ai", ...config }), { mode: 0o600 });

@@ -1,7 +1,6 @@
-import { tmpdir } from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
+import { writeFile, readFile, rm } from "node:fs/promises";
 import { Readable, Writable } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { Ajv } from "ajv";
@@ -16,6 +15,7 @@ import { networkError } from "./problems.js";
 import { publishScreen } from "./screen-publish.js";
 import { editablePlaylist } from "./playlist-authoring.js";
 import { validatePlaylistWriteSemantics } from "./generated/playlist-write-semantics.js";
+import { testTemp } from "./test-temp.js";
 
 const details: CardDetails = {
   id: "menu", major: 1, version: "1.0.0", tier: "core", layouts: ["full", "free", "center", "wide", "header", "footer", "corner", "chip", "strip"], feed: "",
@@ -29,7 +29,7 @@ const ok = (body: unknown, headers: Record<string, string> = {}) => ({ status: 2
 const summary = (id: string, category = "food", tags = ["menu"]) => ({ id, title: id, short: "Live details", category, tags, tier: "core", layouts: ["full", "center"], majors: [1] });
 
 async function fixture(t: TestContext, enrolled = true) {
-  const dir = await mkdtemp(path.join(tmpdir(), "screenrig-cards-"));
+  const dir = await testTemp("screenrig-cards-");
   t.after(() => rm(dir, { recursive: true, force: true }));
   const config = dir + "/config.json";
   if (enrolled) await writeFile(config, JSON.stringify({ api_url: "https://api.screenrig.ai", project_id: "prj_AAAAAAAAAAAAAAAAAAAAAAAA", project_name: "Screens", organization_id: "org_AAAAAAAAAAAAAAAAAAAAAAAA", organization_name: "Example", token: "test-token" }), { mode: 0o600 });

@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {mkdtemp,writeFile,rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import { writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import {Writable,Readable} from 'node:stream';
 import {run} from './main.js';
 import {processRuntime} from './runtime.js';
 import {FakeTransport} from './transport/fake.js';
+import { testTemp } from "./test-temp.js";
 
 test('CLI sends card data with an expiry', async t => {
- const dir=await mkdtemp(path.join(tmpdir(),'screenrig-muse-')); t.after(()=>rm(dir,{recursive:true,force:true}));
+ const dir=await testTemp('screenrig-muse-'); t.after(()=>rm(dir,{recursive:true,force:true}));
  const config=path.join(dir,'config.json');
  await writeFile(config,JSON.stringify({api_url:'https://api.screenrig.ai',project_id:'prj_AAAAAAAAAAAAAAAAAAAAAAAA',project_name:'Screens',organization_name:'Example',organization_id:'org_AAAAAAAAAAAAAAAAAAAAAAAA',token:'test-token'}),{mode:0o600});
  const transport=new FakeTransport();

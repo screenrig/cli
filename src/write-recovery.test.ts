@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
+import { readFile, rm, writeFile, stat } from "node:fs/promises";
 import { Writable } from "node:stream";
 import { test } from "node:test";
 import { run } from "./main.js";
 import { processRuntime } from "./runtime.js";
 import { FakeTransport } from "./transport/fake.js";
 import { networkError } from "./problems.js";
+import { testTemp } from "./test-temp.js";
 
 const command = ["screen", "update", "scr_TEST", "--name", "Private lobby name", "--expect-rev", "1"];
 async function fixture(t: { after(fn: () => Promise<void>): void }) {
-  const directory = await mkdtemp(path.join(tmpdir(), "screenrig-write-recovery-"));
+  const directory = await testTemp("screenrig-write-recovery-");
   t.after(() => rm(directory, { recursive: true, force: true }));
   const config = `${directory}/config.json`;
   await writeFile(config, JSON.stringify({ api_url: "https://api.screenrig.ai", project_id: "prj_AAAAAAAAAAAAAAAAAAAAAAAA", project_name: "Screens", organization_id: "org_AAAAAAAAAAAAAAAAAAAAAAAA", organization_name: "Example organization", token: "test-only-credential" }), { mode: 0o600 });
