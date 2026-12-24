@@ -37466,6 +37466,12 @@ components:
       properties:
         subscription_id: {type: string}
         annual_amount_cents: {type: integer, format: int64}
+        term_years: {type: integer, description: "Duration of the organization's current agreement in years."}
+        payment_schedule: {type: string, description: "Invoice frequency agreed with this organization."}
+        contract_start: {type: string, format: date-time}
+        contract_end: {type: string, format: date-time}
+        invoice_amount_cents: {type: integer, format: int64}
+        credit_applied_cents: {type: integer, format: int64}
         plan: {type: string, enum: [plus, education, premium, enterprise, legacy]}
         status: {type: string}
         entitlement: {type: string, enum: [awaiting_payment, pending_application, accepted, refused]}

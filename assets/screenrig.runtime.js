@@ -3550,6 +3550,19 @@
     handshakeChallenge = null;
     opaqueSourceBound = false;
     kv = {
+      ready: async (key) => {
+        await this.waitUntilActive();
+        try {
+          const entry = await this.kvGet(key);
+          if (!entry || entry.key !== key || typeof entry.value_base64 !== "string") {
+            throw new SdkValidationError("invalid_response", "Expected a KV entry for the requested key");
+          }
+          return entry;
+        } catch (error) {
+          if (error instanceof SdkValidationError && error.code === "not_found") return null;
+          throw error;
+        }
+      },
       get: (key) => this.kvGet(key),
       getText: (key) => this.kvGetText(key),
       getJSON: (key) => this.kvGetJSON(key),

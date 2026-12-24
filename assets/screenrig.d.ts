@@ -175,6 +175,8 @@ export interface KvList {
     items: KvSummary[];
 }
 export interface ScreenRigKv {
+    /** Waits for activation and reads the key. Only a missing key resolves to null. */
+    ready(key: string): Promise<KvEntry | null>;
     /**
      * Reads one entry. Needs the `kv.read` capability. Rejects `not_found` when
      * the key is not stored.
