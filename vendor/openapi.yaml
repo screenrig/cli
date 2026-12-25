@@ -10063,6 +10063,8 @@ paths:
       security:
         - projectBearer: []
         - dashboardSession: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -10290,7 +10292,7 @@ paths:
         - projectBearer: []
         - dashboardSession: []
       parameters:
-        - $ref: '#/components/parameters/OptionalIdempotencyKey'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -10407,6 +10409,8 @@ paths:
       security:
         - projectBearer: []
         - dashboardSession: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -10492,6 +10496,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/ResourceID'
         - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '201':
           description: Quote.
@@ -10523,7 +10528,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/ResourceID'
         - $ref: '#/components/parameters/IfMatch'
-        - $ref: '#/components/parameters/OptionalIdempotencyKey'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -10617,6 +10622,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/ResourceID'
         - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -28811,6 +28817,8 @@ paths:
       description: Creates a reusable seller slot. Images are 5-30 seconds and videos at most the platform ceiling of 120 seconds. Ads are always muted.
       security:
         - projectBearer: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -28826,7 +28834,6 @@ paths:
                 $ref: '#/components/schemas/AdvertisingSlot'
         default:
           $ref: '#/components/responses/Problem'
-      parameters: []
   /api/projects/{project_id}/advertising/memberships:
     parameters:
       - name: project_id
@@ -28907,7 +28914,7 @@ paths:
       security:
         - projectBearer: []
       parameters:
-        - $ref: '#/components/parameters/OptionalIdempotencyKey'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -28951,6 +28958,8 @@ paths:
       description: Creates a draft campaign. Drafts hold no money, reserve nothing, and authorize no delivery. Activation requires an explicitly accepted quote.
       security:
         - projectBearer: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -28966,7 +28975,6 @@ paths:
                 $ref: '#/components/schemas/AdvertisingCampaign'
         default:
           $ref: '#/components/responses/Problem'
-      parameters: []
   /api/projects/{project_id}/advertising/reviews:
     parameters:
       - name: project_id
