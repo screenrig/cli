@@ -488,6 +488,36 @@ test("a section the credential cannot read is skipped, and a failure is reported
   });
 });
 
+test("a failed project read cannot label a new manifest with the previous project's ID", async () => {
+  await inTemp(async (directory) => {
+    await writeFile(path.join(directory, "project.json"), JSON.stringify({ id: "prj_old" }));
+    const api = fakeApi({ gets: [], appends: [] }, { "/api/project": new Error("read failed") });
+    const result = await runProjectExport(api, { directory, media: false, now: NOW });
+    assert.equal(result.sections.find((section) => section.name === "project")?.status, "failed");
+    const manifest = JSON.parse(await readFile(path.join(directory, "export.json"), "utf8"));
+    assert.equal(manifest.project_id, null);
+    assert.ok(!result.files.some((file) => file.path === "project.json"));
+    assert.equal(JSON.parse(await readFile(path.join(directory, "project.json"), "utf8")).id, "prj_old");
+  });
+});
+
+test("one missing playlist stops new reads and waits for in-flight files before the next section", async () => {
+  await inTemp(async (directory) => {
+    const calls: Calls = { gets: [], appends: [] };
+    const api = fakeApi(calls, { "/api/playlists": Array.from({ length: 9 }, (_, i) => ({ id: `pl_${i + 1}` })) });
+    const result = await runProjectExport(api, { directory, media: false, now: NOW });
+    const section = result.sections.find((entry) => entry.name === "playlists");
+    assert.equal(section?.status, "failed");
+    assert.equal(section.code, "not_found");
+    assert.equal(section.files, 5);
+    assert.ok(!calls.gets.includes("/api/playlists/pl_9"));
+    assert.ok(calls.gets.indexOf("/api/playlists/pl_1/revisions") < calls.gets.indexOf("/api/campaigns"));
+    const snapshot = result.files.find((file) => file.path === "playlists/pl_1/revisions/2.json");
+    assert.ok(snapshot);
+    assert.equal(snapshot.sha256, sha(await readFile(path.join(directory, snapshot.path))));
+  });
+});
+
 test("stripSecrets keeps what a reader needs and drops what could be a credential", () => {
   assert.deepEqual(stripSecrets({ id: "x", url: "https://a.invalid:8443/p?k=1", secret: "s", secrets: { b: "1", a: "2" } }), { id: "x", url_origin: "https://a.invalid:8443", secret_names: ["a", "b"] });
 });

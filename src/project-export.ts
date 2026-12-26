@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
+import { mkdir, open, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import type { PlaybackPlay } from "./adapters/protocol.js";
 import { AGGREGATE_CSV_COLUMNS, PLAY_CSV_COLUMNS, PLAYS_LIMIT_MAX, aggregateCsvRecord, aggregatePageOf, csvRecord, playCsvRecord, walkAggregatePages, type AggregatePage } from "./playback-export.js";
@@ -152,18 +152,23 @@ function absent(error: unknown): null {
   throw error;
 }
 
-/** Run `work` over every item, a few at a time, results in order; the first failure ends it. */
+/** Stop scheduling on the first failure and let active writes settle before the section closes. */
 export async function mapLimit<T, R>(items: readonly T[], limit: number, work: (item: T, index: number) => Promise<R>): Promise<R[]> {
   const results: R[] = new Array<R>(items.length);
   let next = 0;
+  let failure: { error: unknown } | undefined;
   const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    for (;;) {
+    while (!failure && next < items.length) {
       const index = next++;
-      if (index >= items.length) return;
-      results[index] = await work(items[index]!, index);
+      try {
+        results[index] = await work(items[index]!, index);
+      } catch (error) {
+        failure ??= { error };
+      }
     }
   });
   await Promise.all(runners);
+  if (failure) throw failure.error;
   return results;
 }
 
@@ -228,6 +233,7 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
   };
   const section = async (name: string, run: () => Promise<number>): Promise<void> => {
     say(`exporting ${name}`);
+    const before = written.size;
     try {
       sections.push({ name, status: "ok", files: await run() });
     } catch (error) {
@@ -236,15 +242,14 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
       // A route this credential or plan does not reach is skipped, not a failure of the copy:
       // feature_not_in_plan is a plan feature (the audit log) the project's plan does not include.
       const skipped = !(error instanceof RequiredExportReadError) && (problem?.status === 403 || problem?.status === 404 || problem?.code === "forbidden" || problem?.code === "not_ready" || problem?.code === "feature_not_in_plan");
-      sections.push({ name, status: skipped ? "skipped" : "failed", files: 0, detail: error instanceof RequiredExportReadError ? error.message : problem?.detail ?? (error instanceof Error ? error.message : String(error)), code: problem?.code });
+      sections.push({ name, status: skipped ? "skipped" : "failed", files: written.size - before, detail: error instanceof RequiredExportReadError ? error.message : problem?.detail ?? (error instanceof Error ? error.message : String(error)), code: problem?.code });
       if (!skipped) result.failed += 1;
     }
   };
 
-  let projectCreated: string | undefined;
+  let project: Record<string, unknown> = {};
   await section("project", async () => {
-    const project = asRecord(await api.get("/api/project"));
-    projectCreated = typeof project.created_at === "string" ? project.created_at : undefined;
+    project = asRecord(await api.get("/api/project"));
     await json("project.json", project);
     return 1;
   });
@@ -283,12 +288,12 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
     await json("playlists/playlists.json", playlists);
     const counts = await mapLimit(playlists, CONCURRENCY, async (playlist) => {
       const id = safePathSegment(playlist.id, "playlist id");
-      await json(`playlists/${id}/playlist.json`, await api.get(`/api/playlists/${id}`));
-      const revisions = asArray(await api.list(`/api/playlists/${id}/revisions`));
+      await json(`playlists/${id}/playlist.json`, await requiredGet(`/api/playlists/${id}`));
+      const revisions = asArray(await requiredList(`/api/playlists/${id}/revisions`));
       await json(`playlists/${id}/revisions.json`, revisions);
       await mapLimit(revisions, CONCURRENCY, async (revision) => {
         const number = safePathSegment(revision.revision ?? revision.number, "playlist revision");
-        await json(`playlists/${id}/revisions/${number}.json`, await api.get(`/api/playlists/${id}/revisions/${number}`));
+        await json(`playlists/${id}/revisions/${number}.json`, await requiredGet(`/api/playlists/${id}/revisions/${number}`));
       });
       return revisions.length + 2;
     });
@@ -452,7 +457,7 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
   };
   const today = dayOf(options.now);
   const playsFrom = dayOf(new Date(options.now.getTime() - (PLAYS_LOOKBACK_DAYS - 1) * DAY_MS));
-  const created = projectCreated ? projectCreated.slice(0, 10) : playsFrom;
+  const created = typeof project.created_at === "string" ? project.created_at.slice(0, 10) : playsFrom;
   const since = options.since ?? (created > playsFrom ? created : playsFrom);
   const uptimeFrom = (() => {
     const limit = dayOf(new Date(options.now.getTime() - (UPTIME_LOOKBACK_DAYS - 1) * DAY_MS));
@@ -560,7 +565,6 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
     const { bytes, sha256 } = await sha256Of(path.join(root, relative));
     result.files.push({ path: relative, bytes, sha256 });
   }
-  const project = asRecord(await readFile(path.join(root, "project.json"), "utf8").then((text) => JSON.parse(text) as unknown).catch(() => undefined));
   await json("export.json", {
     format: EXPORT_FORMAT, generated_at: options.now.toISOString(), project_id: project.id ?? null, media_files: options.media, sections, files: result.files,
   });
