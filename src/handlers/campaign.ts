@@ -99,7 +99,17 @@ export function campaignLevelFlags(args: ParsedArgs): Pick<CampaignWrite, "month
   };
 }
 
+function campaignReview(response: Awaited<ReturnType<ApiClient["call"]>>, client: ApiClient): CommandResult {
+  const pending = pendingReviewOf(response);
+  if (!pending) {
+    throw unexpectedResponseError("The campaign received a 202 response without a pending review.", response.headers["x-request-id"] ?? client.requestId,
+      "Check screenrig reviews list before writing again.");
+  }
+  return pendingReviewResult(response, pending, client.requestId);
+}
+
 export function campaignResult(response: Awaited<ReturnType<ApiClient["call"]>>, client: ApiClient, title: string): CommandResult {
+  if (response.status === 202) return campaignReview(response, client);
   return {
     envelope: jsonBody(response, client.requestId),
     exitCode: ExitCode.Success,
@@ -137,8 +147,6 @@ export const handleCampaignCreate = commandHandler(async (args, runtime, resolve
   const paused = body.paused === true;
   const client = clientFor(runtime, args, resolved.apiUrl, requireToken(resolved.token));
   const response = await campaignCall(client, { method: "POST", path: CAMPAIGNS_PATH, idempotent: true, body, headers: campaignRevisionHeaders(args) });
-  const pending = pendingReviewOf(response);
-  if (pending) return pendingReviewResult(response, pending, client.requestId);
   const id = (response.body as Campaign | undefined)?.id ?? "";
   return campaignResult(response, client, paused
     ? `Created campaign ${id}, paused. No screen changes until screenrig campaign resume ${id}.`
@@ -207,8 +215,6 @@ export const handleCampaignUpdate = commandHandler(async (args, runtime, resolve
   const response = await campaignCall(client, {
     method: "PATCH", path: `${CAMPAIGNS_PATH}/${id}`, idempotent: true, body: patch, headers: campaignRevisionHeaders(args),
   }, id);
-  const pending = pendingReviewOf(response);
-  if (pending) return pendingReviewResult(response, pending, client.requestId);
   return campaignResult(response, client, `Updated campaign ${id}. Every screen of its old and new audience re-resolves within a minute.`);
 });
 
@@ -219,8 +225,6 @@ export async function campaignPaused(args: ParsedArgs, runtime: CliRuntime, reso
   const response = await campaignCall(client, {
     method: "PATCH", path: `${CAMPAIGNS_PATH}/${id}`, idempotent: true, body, headers: campaignRevisionHeaders(args),
   }, id);
-  const pending = pendingReviewOf(response);
-  if (pending) return pendingReviewResult(response, pending, client.requestId);
   return campaignResult(response, client, paused
     ? `Paused campaign ${id}. Screens that showed it return to what they would show without it within a minute; screenrig campaign resume ${id} starts it again.`
     : `Resumed campaign ${id}. Screens in its audience switch to the playlist within a minute while it holds; screenrig campaign screens ${id} shows each screen's standing.`);
@@ -236,8 +240,7 @@ export const handleCampaignDelete = commandHandler(async (args, runtime, resolve
   const response = await campaignCall(client, {
     method: "DELETE", path: `${CAMPAIGNS_PATH}/${id}`, idempotent: true, headers: campaignRevisionHeaders(args),
   }, id);
-  const pending = pendingReviewOf(response);
-  if (pending) return pendingReviewResult(response, pending, client.requestId);
+  if (response.status === 202) return campaignReview(response, client);
   return {
     envelope: successEnvelope({ id, deleted: true }, { request_id: response.headers["x-request-id"] ?? client.requestId }),
     exitCode: ExitCode.Success,

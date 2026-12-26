@@ -316,6 +316,39 @@ test("campaign create, update, pause and delete send the note, and answer a pend
   }
 });
 
+test("campaign publish reports a pending review for the draft or a test audience, never a live change", async () => {
+  const configDir = await enrolled("scope-campaign-publish-");
+  let answer = pending("protected_change", { type: "campaign", id: CAMPAIGN, name: "Spring menu" });
+  const transport = new FakeTransport().on("PATCH", `/api/campaigns/${CAMPAIGN}`, () => answer);
+  try {
+    const held = await cli(["--json", "campaign", "publish", CAMPAIGN], transport, configDir);
+    assert.equal(held.code, ExitCode.Success, held.stdout);
+    assert.equal(held.envelope.data.status, "pending_review");
+    assert.equal(held.envelope.data.review.id, REVIEW);
+    assert.deepEqual(held.envelope.data.next.argv, ["reviews", "show", REVIEW]);
+    assert.equal(held.envelope.warnings?.[0]?.code, "pending_review");
+    assert.deepEqual(transport.calls[0]?.body, { paused: false });
+
+    const testAudience = await cli(["--human", "campaign", "publish", CAMPAIGN, "--test-folder", NORTH, "--expect-rev", "2"], transport, configDir);
+    assert.equal(testAudience.code, ExitCode.Success, testAudience.stdout);
+    assert.match(testAudience.stdout, /^Protected change waiting for review$/m);
+    assert.ok(testAudience.stdout.includes(`next: screenrig reviews show ${REVIEW}`));
+    assert.doesNotMatch(testAudience.stdout, /published|within a minute/i);
+    assert.deepEqual(transport.calls[1]?.body, { paused: false, audience: { folder: NORTH } });
+    assert.equal(transport.calls[1]?.headers?.["if-match"], '"2"');
+
+    for (const body of [{}, { status: "pending_review" }]) {
+      answer = json(202, body);
+      const invalid = await cli(["--json", "campaign", "publish", CAMPAIGN], transport, configDir);
+      assert.equal(invalid.code, ExitCode.Unexpected, invalid.stdout);
+      assert.equal(invalid.envelope.error?.code, "unexpected_response");
+    }
+    assert.equal(transport.calls.length, 4);
+  } finally {
+    await rm(configDir, { recursive: true, force: true });
+  }
+});
+
 test("campaign update answers a protected change with its review and a reserved refusal with its hint", async () => {
   const configDir = await enrolled("scope-campaign-refused-");
   let answer: TransportResponse = pending("protected_change", { type: "campaign", id: CAMPAIGN, name: "Spring menu" });
