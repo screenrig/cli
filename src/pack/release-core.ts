@@ -140,7 +140,7 @@ export function compileIgnore(patterns: string[]): (posixPath: string, isDir: bo
       if (rule.directoryOnly && !isDir) {
         continue;
       }
-      if (rule.regex.test(posixPath) || rule.regex.test(posixPath.split("/").pop() ?? "")) {
+      if (rule.regex.test(posixPath)) {
         ignored = !rule.negated;
       }
     }

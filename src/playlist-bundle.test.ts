@@ -335,6 +335,64 @@ test("exports through a private sibling, streams bytes, verifies headers and has
   await rm(dir, { recursive: true, force: true });
 });
 
+test("a stinger-only image is bundled once and every logo follows the imported image", async () => {
+  const output = path.join(await testTemp("bundle-logo-"), "playlist");
+  const source = playlist({}) as Record<string, any>;
+  const page = source.pages[0];
+  page.primitives.shift();
+  page.transition = { type: "stinger", duration_ms: 3000, stinger: { title: "Welcome", logo: "media:med_SOURCE" } };
+  source.pages.push({ ...page, id: "again" });
+  const bytes = Uint8Array.from([1, 2, 3]);
+  const transport = exportTransport(bytes, { playlist: source });
+  const exported = await exportPlaylistBundle({ playlistId: source.id, outputDirectory: output, client: new ApiClient({ transport }) });
+  assert.equal(exported.media_count, 1);
+  const imported = importTransport([remoteMedia("med_DESTINATION", bytes)]);
+  await importPlaylistBundle({ directory: output, client: new ApiClient({ transport: imported }), runtime: runtimeForImport([]) });
+  const written = imported.calls.find(call => call.path === "/api/playlists")!.body as typeof source;
+  assert.deepEqual(written.pages.map((page: any) => page.transition.stinger), Array(2).fill({ title: "Welcome", logo: "media:med_DESTINATION" }));
+  assert.equal(page.transition.stinger.logo, "media:med_SOURCE");
+});
+
+test("playlist bundles keep wall, grid and strip formats and display placement across projects", async () => {
+  for (const [format, width, height, displays] of [
+    [{ displays: 2, arrangement: "row", orientation: "landscape" }, 3840, 1080, [1]],
+    [{ displays: 4, arrangement: "grid", columns: 2, orientation: "portrait" }, 2160, 3840, [2, 4]],
+    [{ region: "footer", orientation: "landscape" }, 1920, 240, undefined],
+    [{ region: "side", orientation: "portrait" }, 240, 1920, undefined],
+  ] as const) {
+    const output = path.join(await testTemp("bundle-format-"), "playlist");
+    const source = playlist(mediaPrimitive({ by: "id", media_id: "med_SOURCE" })) as Record<string, any>;
+    source.format = format;
+    const page = source.pages[0];
+    Object.assign(page.canvas, { width, height });
+    const [image, web] = page.primitives;
+    if (displays) {
+      image.displays = displays;
+      web.displays = [1];
+      delete web.rect;
+      if (format.arrangement === "grid") delete image.rect;
+    } else {
+      page.primitives.pop();
+      Object.assign(image.rect, { width, height });
+    }
+    const bytes = Uint8Array.from([1, 2, 3]);
+    const transport = exportTransport(bytes, { playlist: source });
+    await exportPlaylistBundle({ playlistId: source.id, outputDirectory: output, client: new ApiClient({ transport }) });
+    const imported = importTransport([remoteMedia("med_DEST", bytes)]);
+    await importPlaylistBundle({ directory: output, client: new ApiClient({ transport: imported }), runtime: runtimeForImport([]) });
+    const written = imported.calls.find(call => call.path === "/api/playlists")!.body as typeof source;
+    assert.deepEqual(written.format, format);
+    assert.deepEqual(written.pages[0].canvas, page.canvas);
+    assert.deepEqual(written.pages[0].primitives.map((p: any) => p.displays), page.primitives.map((p: any) => p.displays));
+    assert.equal(written.pages[0].primitives[0].selector.media_id, "med_DEST");
+    await replacePlaylist(output, value => { value.pages[0].primitives[0].displays = [1, 3, 4]; });
+    const refused = new FakeTransport();
+    await assert.rejects(importPlaylistBundle({ directory: output, client: new ApiClient({ transport: refused }), runtime: runtimeForImport([]) }),
+      error => error instanceof CliError && error.problem.errors.some(issue => (issue as { path?: string }).path === "/pages/0/primitives/0/displays"));
+    assert.deepEqual(refused.calls, []);
+  }
+});
+
 test("export fails closed on existing destination and cleans temporary output on stream/header/hash mismatch", async () => {
   const dir = await testTemp("bundle-export-fail-");
   const existing = path.join(dir, "exists");

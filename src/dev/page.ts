@@ -121,7 +121,6 @@ const SCRIPT = String.raw`(function () {
   var state = null;
   var logEntries = [];
   var frame = null;
-  var frameSrc = '';
   var connectedBefore = false;
   var showDebug = false;
   var relayQueue = Promise.resolve();
@@ -182,7 +181,6 @@ const SCRIPT = String.raw`(function () {
   // The frame.
 
   function mountFrame(src, allow) {
-    frameSrc = src;
     var box = $('frame-box');
     if (frame && frame.parentNode) frame.parentNode.removeChild(frame);
     frame = document.createElement('iframe');
@@ -566,14 +564,23 @@ const SCRIPT = String.raw`(function () {
     try { return Array.prototype.map.call(atob(base64), function (c) { return ('0' + c.charCodeAt(0).toString(16)).slice(-2); }).join(''); } catch (e) { return ''; }
   }
 
+  // State arrives four times a second. Keep each editor and its focus until its device changes.
+  var serialRows = [];
+  var bleRows = [];
+
   function renderHardware() {
     var host = state.host;
     var hardware = host.hardware;
     var serial = $('serial');
-    serial.textContent = '';
-    hardware.serial.ports.forEach(function (port) {
-      var open = host.frame.ports.filter(function (item) { return item.port === port.id; })[0];
-      var text = el('input', { type: 'text', placeholder: 'text to send', 'aria-label': 'Text to send to ' + port.id });
+    hardware.serial.ports.forEach(function (port, index) {
+      var open = host.frame.ports.find(function (item) { return item.port === port.id; });
+      var row = serialRows[index];
+      var key = JSON.stringify([port.id, port.name, open && open.handle]);
+      if (row && row.key === key) {
+        row.echo.checked = port.echo === true;
+        row.busy.checked = port.busy === true;
+        return;
+      }
       var echo = el('input', { type: 'checkbox' });
       echo.checked = port.echo === true;
       echo.addEventListener('change', function () { command({ command: 'hardware', change: 'serial.echo', id: port.id, value: echo.checked }); });
@@ -584,12 +591,16 @@ const SCRIPT = String.raw`(function () {
         el('div', { class: 'head' }, el('span', { class: 'mono', text: port.id + '  ' + port.name }), el('span', { class: 'muted', text: open ? 'open ' + open.handle : 'closed' })),
         el('div', { class: 'row' }, el('label', {}, echo, 'echo writes'), el('label', {}, busy, 'held by another process')));
       if (open) {
+        var text = el('input', { type: 'text', placeholder: 'text to send', 'aria-label': 'Text to send to ' + port.id });
         item.appendChild(el('div', { class: 'row' }, text, el('button', { type: 'button', class: 'small', text: 'Send', onclick: function () { command({ command: 'serial-send', handle: open.handle, text: text.value }, 'serial-status'); } }),
           el('button', { type: 'button', class: 'small', text: 'Unplug', onclick: function () { fire({ device: 'serial', handle: open.handle, closed: true, reason: 'unplugged' }, 'serial-status'); } }),
           el('button', { type: 'button', class: 'small', text: 'Fail', onclick: function () { fire({ device: 'serial', handle: open.handle, closed: true, reason: 'error' }, 'serial-status'); } })));
       }
-      serial.appendChild(item);
+      if (row) serial.replaceChild(item, row.node);
+      else serial.appendChild(item);
+      serialRows[index] = { key: key, node: item, echo: echo, busy: busy };
     });
+    while (serialRows.length > hardware.serial.ports.length) serialRows.pop().node.remove();
     var gpio = $('gpio');
     gpio.textContent = '';
     hardware.gpio.pins.forEach(function (pin) {
@@ -619,18 +630,32 @@ const SCRIPT = String.raw`(function () {
       letGo.appendChild(el('div', { class: 'item' }, el('span', { class: 'mono', text: 'line ' + item.pin + ' driven ' + (item.value ? 'high' : 'low') + ' and released: ' + (item.cause === 'leaving' ? 'the page left the glass' : item.cause === 'context' ? 'its context ended' : 'it was destroyed') })));
     });
     var ble = $('ble');
-    ble.textContent = '';
+    var bleCount = 0;
     hardware.ble.peripherals.forEach(function (peripheral) {
       peripheral.services.forEach(function (service) {
         service.characteristics.forEach(function (item) {
           var subs = host.frame.subscriptions.filter(function (sub) { return sub.service === service.service && sub.characteristic === item.characteristic; });
-          var hex = el('input', { type: 'text', value: hexOf(item.value_base64), 'aria-label': 'Notification bytes in hexadecimal' });
-          ble.appendChild(el('div', { class: 'item' },
-            el('div', { class: 'head' }, el('span', { class: 'mono', text: peripheral.name + '  ' + service.service + ' / ' + item.characteristic }), el('span', { class: 'muted', text: subs.length + ' subscription' + (subs.length === 1 ? '' : 's') })),
-            el('div', { class: 'row' }, hex, el('button', { type: 'button', class: 'small', text: 'Notify', onclick: function () { command({ command: 'ble-notify', service: service.service, characteristic: item.characteristic, hex: hex.value }, 'ble-status'); } }))));
+          var index = bleCount++;
+          var row = bleRows[index];
+          var key = JSON.stringify([peripheral.address, peripheral.name, service.service, item.characteristic]);
+          var value = hexOf(item.value_base64);
+          if (!row || row.key !== key) {
+            var hex = el('input', { type: 'text', value: value, 'aria-label': 'Notification bytes in hexadecimal' });
+            var count = el('span', { class: 'muted' });
+            var node = el('div', { class: 'item' },
+              el('div', { class: 'head' }, el('span', { class: 'mono', text: peripheral.name + '  ' + service.service + ' / ' + item.characteristic }), count),
+              el('div', { class: 'row' }, hex, el('button', { type: 'button', class: 'small', text: 'Notify', onclick: function () { command({ command: 'ble-notify', service: service.service, characteristic: item.characteristic, hex: hex.value }, 'ble-status'); } })));
+            if (row) ble.replaceChild(node, row.node);
+            else ble.appendChild(node);
+            row = bleRows[index] = { key: key, node: node, hex: hex, count: count, value: hex.value };
+          }
+          row.count.textContent = subs.length + ' subscription' + (subs.length === 1 ? '' : 's');
+          if (value !== row.value && row.hex.value === row.value) setIfIdle(row.hex, value);
+          row.value = value;
         });
       });
     });
+    while (bleRows.length > bleCount) bleRows.pop().node.remove();
     var printers = $('printers');
     printers.textContent = '';
     hardware.printers.forEach(function (printer) {
@@ -715,12 +740,9 @@ const SCRIPT = String.raw`(function () {
     return last && last.type === 'kv.changed';
   }
 
-  var capabilitiesBuilt = false;
-
   function render() {
     renderTop();
     renderBanners();
-    if (!capabilitiesBuilt) { capabilitiesBuilt = true; }
     renderCapabilities();
     renderStatic();
     renderHardware();

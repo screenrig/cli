@@ -27,7 +27,7 @@ import {
 import type { Transport, TransportDownloadResponse, TransportRequest, TransportResponse } from "./transport/types.js";
 import type { Operation } from "./adapters/protocol.js";
 import { loggerOf, queryKeys, requestSummary, responseSummary } from "./log/logger.js";
-import type { OperationLogger } from "./log/types.js";
+import type { HttpSpan, OperationLogger } from "./log/types.js";
 
 /**
  * Bodies that must not reach the operation log even after redaction: an
@@ -118,11 +118,6 @@ export interface CredentialRenewal {
 
 function invalidTokenChallenge(response: { status: number; headers: Record<string, string> }): boolean {
   return response.status === 401 && /error="invalid_token"/.test(response.headers["www-authenticate"] ?? "");
-}
-
-/** A 401 on a session JWT: the renewal hook decides whether anything can be retried. */
-function refusedSession(response: { status: number }, token: string | undefined): boolean {
-  return response.status === 401 && typeof token === "string" && token.startsWith("eyJ");
 }
 
 /**
@@ -280,6 +275,18 @@ export class ApiClient {
     return headers;
   }
 
+  /** A parallel request may already have replaced the credential that received this 401. */
+  private async renewSession(sent: string | undefined, response: Pick<TransportResponse, "status" | "headers">, span: HttpSpan): Promise<boolean> {
+    if (!sent?.startsWith("eyJ") || !this.auth) return false;
+    const token = await this.auth.renewRejected(sent, invalidTokenChallenge(response)).catch((err: unknown) => {
+      span.error(err);
+      throw err;
+    });
+    if (!token || token === sent) return false;
+    if (this.token === sent) this.token = token;
+    return true;
+  }
+
   async call(req: Omit<TransportRequest, "headers"> & {
     headers?: Record<string, string>; idempotent?: boolean; idempotencyKey?: string; recoverySupersede?: string;
     recoveryQuery?: Record<string, string>; retainRecoveryOnRefusal?: boolean; omitResponseBody?: boolean;
@@ -294,6 +301,7 @@ export class ApiClient {
     }
     const recovery = idempotent === true && idempotencyKey === undefined ? this.writeRecovery : undefined;
     const pending = await recovery?.prepare(recoveryQuery === undefined ? transportRequest : { ...transportRequest, query: recoveryQuery }, this.requestedKey, recoverySupersede);
+    const sentToken = this.token;
     const headers = this.headers(idempotent === true, req.headers, pending?.key ?? idempotencyKey);
     const extraType = req.headers?.["content-type"];
     const hideBodies = !this.logger.enabled || privateBodies(req.method, req.path);
@@ -316,8 +324,6 @@ export class ApiClient {
     if (requestLeak) {
       this.logger.emitLeakDetected("http_request_log", span.correlationId);
     }
-    let response: TransportResponse;
-    let renewed = false;
     let sentHeaders = headers;
     const send = async (sent: Record<string, string>) => {
       sentHeaders = sent;
@@ -333,18 +339,9 @@ export class ApiClient {
         throw withTransportHint(err, req.method, Boolean(pending));
       }
     };
-    response = await send(headers);
-    if (refusedSession(response, this.token) && this.auth && this.token) {
-      const token = await this.auth.renewRejected(this.token, invalidTokenChallenge(response)).catch((err: unknown) => {
-        span.error(err);
-        throw err;
-      });
-      if (token && token !== this.token) {
-        this.token = token;
-        renewed = true;
-        response = await send(this.headers(idempotent === true, req.headers, pending?.key ?? idempotencyKey));
-      }
-    }
+    let response = await send(headers);
+    const renewed = response.status === 401 && await this.renewSession(sentToken, response, span);
+    if (renewed) response = await send(this.headers(idempotent === true, req.headers, pending?.key ?? idempotencyKey));
     // A definite refusal can release a fresh key, never a prior ambiguous write.
     if (pending && !retainRecoveryOnRefusal && response.status >= 400 && response.status < 500 && response.status !== 408) {
       await recovery!.clear(pending);
@@ -407,6 +404,7 @@ export class ApiClient {
   async download(req: Omit<TransportRequest, "headers"> & { headers?: Record<string, string> }): Promise<TransportDownloadResponse> {
     // Legacy single-project credentials retain their flat defaults during compatibility.
     req = projectRequest(req, accessClaims(this.token)?.projects ? this.projectId : undefined);
+    const sentToken = this.token;
     let headers = this.headers(false, req.headers);
     const keys = queryKeys(req.query);
     const span = this.logger.startHttp({
@@ -417,7 +415,6 @@ export class ApiClient {
       request_id: headers["x-request-id"],
       invocation_id: this.invocationId,
     });
-    let response: TransportDownloadResponse;
     const send = async () => {
       try {
         return await this.transport.download({
@@ -430,16 +427,11 @@ export class ApiClient {
         throw withTransportHint(err, req.method, false);
       }
     };
-    response = await send();
-    let renewed = false;
-    if (refusedSession(response, this.token) && this.auth && this.token) {
-      const token = await this.auth.renewRejected(this.token, invalidTokenChallenge(response));
-      if (token && token !== this.token) {
-        this.token = token;
-        renewed = true;
-        headers = this.headers(false, req.headers);
-        response = await send();
-      }
+    let response = await send();
+    const renewed = response.status === 401 && await this.renewSession(sentToken, response, span);
+    if (renewed) {
+      headers = this.headers(false, req.headers);
+      response = await send();
     }
     const requestId = response.headers["x-request-id"] ?? headers["x-request-id"];
     const lengthHeader = response.headers["content-length"];

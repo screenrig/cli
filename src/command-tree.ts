@@ -33,7 +33,8 @@ function protectOption(command: Command, option: Option, argv: readonly string[]
       // and a lone - is stdin where the help documents it, or stdout for the playback and direct report CSV --output.
       const csvOutput = name === "output" && (command.parent?.name() === "playback" || (command.name() === "report" && command.parent?.name() === "direct"));
       const dash = value === "-" && (/\bstdin\b/.test(option.description) || csvOutput);
-      if ((!value.length && name !== "value-base64") ||
+      const clearScope = value === "" && (name === "screen-id" || name === "slot-id") && commandPath(command).join(" ") === "ads memberships update";
+      if ((!value.length && name !== "value-base64" && !clearScope) ||
           (value.startsWith("-") && !dash && !/^-\d/.test(value) && !argv.includes(`--${name}=${value}`))) {
         throw usageError(`--${name} requires a value. Use --${name}=VALUE for a value starting with a dash.`);
       }

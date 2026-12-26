@@ -378,7 +378,7 @@ export const handlePlaylistInit = commandHandler(async (args, runtime, resolved)
       content.push(await readMedia(input));
     } else if (RESOURCE_ID_PATTERNS.release.test(input)) {
       content.push({ primitive: "application", release_id: input });
-    } else if (iframeSnippetSource(input) !== undefined || /^[a-z][a-z0-9+.-]*:/i.test(input)) {
+    } else if (iframeSnippetSource(input) !== undefined || (!path.win32.isAbsolute(input) && /^[a-z][a-z0-9+.-]*:/i.test(input))) {
       // A pasted <iframe> embed code gives its src; the server rebuilds a
       // Google or Microsoft document link when the playlist is written.
       // An address with screen tokens ({screen.id}, {screen.field.NAME}, ...) is a template: it is kept as written, braces and all,

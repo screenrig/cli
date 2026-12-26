@@ -12,6 +12,7 @@ import { readAuthoringJson } from "./authoring-input.js";
 import { accessClaims } from "./oauth.js";
 import { CliError, unexpectedResponseError, usageError } from "./problems.js";
 import { pendingReviewOf } from "./reviews.js";
+import { stingerLogo } from "./playlist-write-validation.js";
 import { wallSize } from "./screen-wall.js";
 
 /**
@@ -96,13 +97,6 @@ export function pageCanvas(playlist: unknown): { width: number; height: number; 
 export function pageTransition(playlist: unknown): unknown {
   const first = firstOrdinaryPage(playlist);
   return isObject(first?.transition) ? first.transition : { ...DEFAULT_TRANSITION };
-}
-
-/** The media a stinger transition shows as its logo (`media:med_...`), undefined for any other transition. */
-export function stingerLogo(transition: unknown): string | undefined {
-  const stinger = isObject(transition) && transition.type === "stinger" && isObject(transition.stinger) ? transition.stinger : undefined;
-  const logo = stinger?.logo;
-  return typeof logo === "string" && logo.startsWith("media:") ? logo.slice("media:".length) : undefined;
 }
 
 /**

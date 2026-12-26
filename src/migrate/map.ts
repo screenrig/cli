@@ -345,8 +345,8 @@ function leafOf(item: SourceItem, ctx: BuildContext, tally: Tally): Leaf | undef
   return undefined;
 }
 
-/** The media and web-page items a list holds, with nested playlists inlined. A nested layout is not a leaf. */
-function leaves(items: readonly SourceItem[], ctx: BuildContext, stack: readonly string[], tally: Tally, nestedLayout: (id: string) => void): Leaf[] {
+/** Only visual items can fill a zone, including those in nested playlists. */
+function zoneLeaves(items: readonly SourceItem[], ctx: BuildContext, stack: readonly string[], tally: Tally, zone: string): Leaf[] {
   const out: Leaf[] = [];
   for (const item of items) {
     if ("playlist_id" in item) {
@@ -357,12 +357,13 @@ function leaves(items: readonly SourceItem[], ctx: BuildContext, stack: readonly
         tally.cycles.push(`Playlist ${nested.name}`);
         continue;
       }
-      out.push(...leaves(nested.items, ctx, [...stack, key], tally, nestedLayout));
+      out.push(...zoneLeaves(nested.items, ctx, [...stack, key], tally, zone));
     } else if ("layout_id" in item) {
-      nestedLayout(item.layout_id);
+      tally.lossy.add(`A layout inside zone ${zone} was left out.`);
     } else {
       const leaf = leafOf(item, ctx, tally);
-      if (leaf) out.push(leaf);
+      if (leaf?.type === "media" && leaf.ref.kind === "audio") tally.lossy.add(`Audio in zone ${zone} was left out.`);
+      else if (leaf) out.push(leaf);
     }
   }
   return out;
@@ -410,7 +411,7 @@ function layoutPages(layout: SourceLayout, ctx: BuildContext, stack: readonly st
     : DEFAULT_CANVAS;
   const zones: Array<{ zone: SourceZone; leaves: Leaf[]; order: number }> = [];
   layout.zones.forEach((zone, order) => {
-    const found = leaves(zone.items, ctx, stack, tally, () => tally.lossy.add(`A layout inside zone ${zone.name} was left out.`));
+    const found = zoneLeaves(zone.items, ctx, stack, tally, zone.name);
     if (found.length > 0) zones.push({ zone, leaves: found, order });
     else if (zone.items.length > 0) tally.lossy.add(`Zone ${zone.name} had nothing that could be imported and was left out.`);
   });

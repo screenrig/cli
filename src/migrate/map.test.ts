@@ -294,6 +294,22 @@ function layout(zones: SourceZone[], over: Partial<SourceLayout> = {}): SourceLa
   return { id: "l", name: "Menu board", width: 1920, height: 1080, zones, notes: [], ...over };
 }
 
+test("zone audio is skipped even in nested lists, keeping the visuals and a playlist's own soundtrack", () => {
+  const audio = zone("music", 0, 0, 1920, 1080, 0, [{ media_id: "aud1" }]);
+  const nested = playlist([{ media_id: "aud1" }, { media_id: "vid1" }], { id: "nested" });
+  const mixed = layout([audio, zone("board", 0, 0, 1280, 720, 1, [{ playlist_id: nested.id }])]);
+  const ctx = context([nested], [mixed]);
+  const imported = buildLayout(mixed, ctx);
+  assert.equal(pagesOf(imported).length, 1);
+  assert.deepEqual(pagesOf(imported)[0]!.advance, { mode: "media_end" });
+  assert.deepEqual(pagesOf(imported)[0]!.primitives.map(item => item.selector), [{ by: "id", media_id: "med_vid1" }]);
+  assert.ok(imported.lossy.some(note => /audio/i.test(note)));
+  const parent = buildPlaylist(playlist([{ layout_id: mixed.id }, { media_id: "aud2" }]), ctx);
+  assert.deepEqual(pagesOf(parent), pagesOf(imported));
+  assert.deepEqual(parent.ok && parent.document.audio, { tracks: [{ id: "track_1", media_id: "med_aud2" }] });
+  assert.equal(buildLayout(layout([audio]), ctx).ok, false);
+});
+
 test("a single-zone layout with a video plays it to its end", () => {
   const built = buildLayout(layout([zone("a", 0, 0, 1920, 1080, 0, [{ media_id: "vid1", duration_s: 99 }])]), context());
   assert.ok(built.ok);

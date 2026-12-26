@@ -414,7 +414,7 @@ async function prepareInputs(t: TestContext, transport: FakeTransport, flags: st
   project_name: "Screens", organization_id: "org_AAAAAAAAAAAAAAAAAAAAAAAA", organization_name: "Example organization", token }), { mode: 0o600 });
  let attempt = 0;
  return async (...sources: string[]) => {
-  for (const source of new Set(sources)) if (source.endsWith(".png")) await writeFile(path.join(dir, source), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  for (const source of new Set(sources)) if (source.endsWith(".png")) await writeFile(path.resolve(dir, source), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   transport.calls.length = 0;
   const output = path.join(dir, `prepared-${++attempt}.json`);
   let out = "", puts = 0;
@@ -504,6 +504,17 @@ test("init keeps global detail reads across grants even with a selected project"
  assert.equal(code, 0, JSON.stringify(body));
  assert.deepEqual(body.data.media_ids, ids);
  assert.deepEqual(transport.calls.map(req => [req.path, req.query]), [["/api/media/med_IMAGE", undefined], ["/api/media/med_VIDEO", undefined]]);
+});
+
+test("playlist init handles a drive-qualified input as a file, not an iframe URL", async t => {
+ const invoke = await prepareInputs(t, memoryBackend());
+ // A Windows drive path is a single filename on POSIX. On Windows use the actual temp drive.
+ const source = process.platform === "win32" ? path.join(await testTemp("poster-"), "poster.png") : "C:\\pics\\poster.png";
+ const result = await invoke(source);
+ assert.equal(result.code, 0, JSON.stringify(result.body));
+ assert.equal(result.puts, 1);
+ assert.equal(result.body.data.uploads[0].source, source);
+ assert.equal(JSON.parse(await readFile(result.output, "utf8")).pages[0].primitives[0].primitive, "image");
 });
 
 test("init fails at the first bad input, without writing files or trying a later batch", async t => {

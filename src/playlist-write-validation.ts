@@ -7,6 +7,10 @@ import { hasScreenToken, screenTemplateRefusal, screenTokenStandIn } from "./scr
 
 interface JsonRecord { [key: string]: unknown }
 
+function isRecord(value: unknown): value is JsonRecord {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 /** The playlist wire's closed primitive kinds. */
 const WIRE_PRIMITIVES = ["image", "video", "iframe", "application", "stream", "card", "container"] as const;
 
@@ -15,10 +19,8 @@ export const PAGE_VIDEO_DATA_KEY = "{page.video}";
 
 /** A container's items (cards and images), as written; empty for any other primitive. */
 export function containerItems(primitive: unknown): JsonRecord[] {
-  if (!primitive || typeof primitive !== "object" || Array.isArray(primitive)) return [];
-  const owner = primitive as JsonRecord;
-  if (owner.primitive !== "container" || !Array.isArray(owner.items)) return [];
-  return owner.items.filter((item): item is JsonRecord => !!item && typeof item === "object" && !Array.isArray(item));
+  if (!isRecord(primitive) || primitive.primitive !== "container" || !Array.isArray(primitive.items)) return [];
+  return primitive.items.filter(isRecord);
 }
 
 /**
@@ -29,7 +31,6 @@ export function containerItems(primitive: unknown): JsonRecord[] {
 export function flatPrimitives(primitives: unknown): Array<{ primitive: JsonRecord; at: string }> {
   if (!Array.isArray(primitives)) return [];
   const out: Array<{ primitive: JsonRecord; at: string }> = [];
-  const isRecord = (value: unknown): value is JsonRecord => !!value && typeof value === "object" && !Array.isArray(value);
   for (const [index, value] of primitives.entries()) {
     if (!isRecord(value)) continue;
     out.push({ primitive: value, at: `primitives[${index}]` });
@@ -67,8 +68,8 @@ const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 const DAYS = new Set(["mon", "tue", "wed", "thu", "fri", "sat", "sun"]);
 
 function record(value: unknown, name: string): JsonRecord {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw usageError(`${name} must be an object.`);
-  return value as JsonRecord;
+  if (!isRecord(value)) throw usageError(`${name} must be an object.`);
+  return value;
 }
 
 function exact(owner: JsonRecord, allowed: readonly string[], name: string): void {
@@ -148,10 +149,16 @@ export interface TransitionIssue {
   message: string;
 }
 
+/** The media a stinger transition shows as its logo (`media:med_...`), undefined for any other transition. */
+export function stingerLogo(transition: unknown): string | undefined {
+  const stinger = isRecord(transition) && transition.type === "stinger" && isRecord(transition.stinger) ? transition.stinger : undefined;
+  const logo = stinger?.logo;
+  return typeof logo === "string" ? /^media:(med_[A-Za-z0-9_-]{1,120})$/.exec(logo)?.[1] : undefined;
+}
+
 /** Shared by playlist file and bundle validation; does not add defaults or mutate input. */
 export function playlistTransitionIssue(value: unknown): TransitionIssue | undefined {
   const fail = (path: string[], message: string): TransitionIssue => ({ path, message });
-  const isRecord = (value: unknown): value is JsonRecord => value !== null && typeof value === "object" && !Array.isArray(value);
   const isColor = (value: unknown): value is string => typeof value === "string" && value.length === 7 && /^#[0-9A-Fa-f]{6}$/.test(value);
   if (!isRecord(value)) return fail([], "must be an object");
   const extra = Object.keys(value).find((key) => !["type", "duration_ms", "ease", "color", "stinger"].includes(key));
@@ -191,7 +198,7 @@ export function playlistTransitionIssue(value: unknown): TransitionIssue | undef
   }
   if (Object.hasOwn(stinger, "accent") && !isColor(stinger.accent)) return fail(["stinger", "accent"], "must be #RRGGBB");
   // The server resolves a logo through the card media check, which accepts only media:med_<id>.
-  if (Object.hasOwn(stinger, "logo") && (typeof stinger.logo !== "string" || !/^media:med_[A-Za-z0-9_-]{1,120}$/.test(stinger.logo))) {
+  if (Object.hasOwn(stinger, "logo") && stingerLogo(value) === undefined) {
     return fail(["stinger", "logo"], "must be media:med_<id> naming a ready image in this project");
   }
   if (Object.hasOwn(stinger, "hang_ms")) {
@@ -553,7 +560,7 @@ export function validatePlaylistWrite(
   mediaPrimitives: ReadonlyMap<string, BundleMediaPrimitive>,
 ): Set<string> {
   const playlist = record(value, "playlist.json");
-  exact(playlist, ["name", "audio", "pages"], "playlist.json");
+  exact(playlist, ["name", "format", "audio", "pages"], "playlist.json");
   string(playlist, "name", "playlist.json", 120);
   if (!Array.isArray(playlist.pages) || playlist.pages.length < 1 || playlist.pages.length > 100) {
     throw usageError("playlist.json.pages must contain 1 to 100 pages.");
@@ -571,6 +578,13 @@ export function validatePlaylistWrite(
     pageIds.add(pageId);
     validateCanvas(page.canvas, `${pageName}.canvas`);
     validateTransition(page.transition, `${pageName}.transition`);
+    const logo = stingerLogo(page.transition);
+    if (logo !== undefined) {
+      const actual = mediaPrimitives.get(logo);
+      if (!actual) throw usageError(`${pageName}.transition.stinger.logo references media missing from the bundle: ${logo}.`);
+      if (actual !== "image") throw usageError(`${pageName}.transition.stinger.logo must refer to an image: ${logo}.`);
+      referenced.add(logo);
+    }
     const advance = validateAdvance(page.advance, `${pageName}.advance`);
     if (page.visibility === undefined) unscheduled += 1;
     else validateVisibility(page.visibility, `${pageName}.visibility`);
@@ -592,13 +606,14 @@ export function validatePlaylistWrite(
       const primitiveId = string(primitive, "id", primitiveName, 64, ID_PATTERN);
       if (primitiveIds.has(primitiveId)) throw usageError(`${pageName} primitive id is duplicated: ${primitiveId}.`);
       primitiveIds.add(primitiveId);
-      validateRect(primitive.rect, `${primitiveName}.rect`);
+      if (primitive.displays !== undefined && playlist.format === undefined) throw usageError(`${primitiveName}.displays needs a wall format.`);
+      if (primitive.rect !== undefined || primitive.displays === undefined) validateRect(primitive.rect, `${primitiveName}.rect`);
       number(primitive, "layer", primitiveName, { integer: true, min: 0, max: 1024 });
       if (primitive.enter !== undefined) validateEnter(primitive.enter, `${primitiveName}.enter`);
       if (primitive.primitive === "application") throw usageError("Playlist bundles do not support application primitives.");
       if (primitive.primitive === "container") throw usageError("Playlist bundles do not support container primitives.");
       if (primitive.primitive === "iframe") {
-        exact(primitive, ["id", "primitive", "src", "title", "reload_s", "fallback_src", "navigation_allowlist", "rect", "layer", "content_fit", "enter", "motion"], primitiveName);
+        exact(primitive, ["id", "primitive", "src", "title", "reload_s", "fallback_src", "navigation_allowlist", "rect", "displays", "layer", "content_fit", "enter", "motion"], primitiveName);
         validateIframe({
           type: "iframe",
           src: primitive.src,
@@ -618,8 +633,8 @@ export function validatePlaylistWrite(
       exact(
         primitive,
         category === "image"
-          ? ["id", "primitive", "selector", "alt", "dwell_ms", "rect", "layer", "content_fit", "enter", "motion"]
-          : ["id", "primitive", "selector", "muted", "loop", "rect", "layer", "content_fit", "enter", "motion"],
+          ? ["id", "primitive", "selector", "alt", "dwell_ms", "rect", "displays", "layer", "content_fit", "enter", "motion"]
+          : ["id", "primitive", "selector", "muted", "loop", "rect", "displays", "layer", "content_fit", "enter", "motion"],
         primitiveName,
       );
       if (primitive.motion !== undefined) validateMotion(primitive.motion, `${primitiveName}.motion`, category);

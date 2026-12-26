@@ -157,8 +157,9 @@ export function adsInventoryWriteBody(current: Record<string, unknown> | undefin
  * is always sent: the server replaces it rather than defaulting it.
  */
 export function adsMembershipWriteBody(current: Record<string, unknown> | undefined, args: ParsedArgs): Record<string, unknown> {
-  const screenIds = flagString(args.flags, "screen-id");
-  const slotIds = flagString(args.flags, "slot-id");
+  const list = (name: string) => Object.hasOwn(args.flags, name) ? adsListOption(flagString(args.flags, name), name) : undefined;
+  const screenIds = list("screen-id");
+  const slotIds = list("slot-id");
   const policy = flagString(args.flags, "policy")
     ?? (typeof current?.policy === "string" && current.policy.length > 0 ? current.policy : undefined);
   if (policy === undefined) {
@@ -171,8 +172,8 @@ export function adsMembershipWriteBody(current: Record<string, unknown> | undefi
   }
   const storedScope = (scope ?? {}) as Record<string, unknown>;
   return {
-    screen_ids: screenIds === undefined ? storedScope.screen_ids ?? [] : adsListOption(screenIds, "screen-id"),
-    slot_ids: slotIds === undefined ? storedScope.slot_ids ?? [] : adsListOption(slotIds, "slot-id"),
+    screen_ids: screenIds ?? storedScope.screen_ids ?? [],
+    slot_ids: slotIds ?? storedScope.slot_ids ?? [],
     policy,
   };
 }

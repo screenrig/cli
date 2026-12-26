@@ -107,6 +107,17 @@ test("values, types and revisions are kept in the file and read back", async () 
   }
 });
 
+test("reloading a JSON string preserves its quotes without an extra change", async () => {
+  const { store, changes, reopen } = await open();
+  const input = write(JSON.stringify('hello "world"'), { contentType: "application/json" });
+  const saved = await store.set("greeting", input);
+  assert.equal(saved.ok && saved.value.value_base64, input.valueBase64);
+  await store.reload();
+  assert.deepEqual(await store.get("greeting"), saved);
+  assert.equal(changes.length, 1);
+  assert.deepEqual(await (await reopen()).get("greeting"), saved);
+});
+
 test("the same idempotency key replays a write and refuses a different one", async () => {
   const { store } = await open();
   const input = write("v");

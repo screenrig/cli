@@ -210,10 +210,19 @@ test("both local authoring validators accept all fifteen transition types withou
   for (const transition of transitions) {
     const value = playlistWithTransition(transition);
     const original = structuredClone(value);
-    assert.deepEqual(validatePlaylistWrite(value, new Map()), new Set(), JSON.stringify(transition));
+    const logo = (transition as { stinger?: { logo?: string } }).stinger?.logo?.slice("media:".length);
+    const media = new Map<string, "image">();
+    if (logo) media.set(logo, "image");
+    assert.deepEqual(validatePlaylistWrite(value, media), new Set(media.keys()), JSON.stringify(transition));
     assert.deepEqual(playlistIssues(value), [], JSON.stringify(transition));
     assert.deepEqual(value, original);
   }
+});
+
+test("a stinger logo must refer to an image in the bundle", () => {
+  const value = playlistWithTransition({ type: "stinger", duration_ms: 2500, stinger: { logo: "media:med_LOGO" } });
+  assert.throws(() => validatePlaylistWrite(value, new Map()), /logo.*missing.*med_LOGO/);
+  assert.throws(() => validatePlaylistWrite(value, new Map([["med_LOGO", "video"]])), /logo.*image.*med_LOGO/);
 });
 
 test("both local authoring validators refuse transition rule violations at the server's member path", () => {

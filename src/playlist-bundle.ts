@@ -18,7 +18,8 @@ import {
   performSignedMediaStreamPut,
   validateMediaUploadSession,
 } from "./media-upload.js";
-import { validatePlaylistWrite } from "./playlist-write-validation.js";
+import { assertPlaylistValid } from "./playlist-validate.js";
+import { stingerLogo, validatePlaylistWrite } from "./playlist-write-validation.js";
 import { callPlaylist } from "./playlist-api.js";
 import { isAdSlotPage } from "./playlist-authoring.js";
 import { selectorHasScreenTokens } from "./selector-tokens.js";
@@ -363,6 +364,18 @@ function parseManifest(input: unknown): PlaylistBundleManifest {
   };
 }
 
+function validateBundlePlaylist(playlist: JsonRecord, media: PlaylistBundleMedia[]): void {
+  // The canonical validator checks the wall geometry, display rectangles and strip constraints.
+  if (playlist.format !== undefined) assertPlaylistValid(playlist);
+  const mediaPrimitives = new Map(media.map((item) => [
+    item.source_id,
+    item.content_type.startsWith("image/") ? "image" as const : item.content_type.startsWith("audio/") ? "audio" as const : "video" as const,
+  ]));
+  const referenced = validatePlaylistWrite(playlist, mediaPrimitives);
+  const unused = [...mediaPrimitives.keys()].filter((id) => !referenced.has(id));
+  if (unused.length > 0) throw usageError(`Bundle manifest lists unreferenced media: ${unused.join(", ")}.`);
+}
+
 export async function preflightPlaylistBundle(directory: string): Promise<PlaylistBundlePreflight> {
   const root = path.resolve(directory);
   await assertNoSymlinkAncestors(root);
@@ -384,16 +397,7 @@ export async function preflightPlaylistBundle(directory: string): Promise<Playli
   if (canonicalRoot !== root) throw usageError("Playlist bundle source must have no symlinked path components.");
   const manifest = parseManifest(await readBundleJson(root, PLAYLIST_BUNDLE_MANIFEST));
   const playlist = record(await readBundleJson(root, PLAYLIST_BUNDLE_PLAYLIST), PLAYLIST_BUNDLE_PLAYLIST);
-  const mediaPrimitives = new Map(manifest.media.map((item) => [
-    item.source_id,
-    item.content_type.startsWith("image/") ? "image" as const : item.content_type.startsWith("audio/") ? "audio" as const : "video" as const,
-  ]));
-  const referenced = validatePlaylistWrite(playlist, mediaPrimitives);
-  const listed = new Set(manifest.media.map((item) => item.source_id));
-  const missing = [...referenced].filter((id) => !listed.has(id));
-  const unused = [...listed].filter((id) => !referenced.has(id));
-  if (missing.length > 0) throw usageError(`Bundle manifest is missing referenced media: ${missing.join(", ")}.`);
-  if (unused.length > 0) throw usageError(`Bundle manifest lists unreferenced media: ${unused.join(", ")}.`);
+  validateBundlePlaylist(playlist, manifest.media);
 
   const files = new Map<string, { path: string; handle: FileHandle }>();
   const byPath = new Map<string, Awaited<ReturnType<typeof holdVerifiedBundleFile>>>();
@@ -514,7 +518,8 @@ export function normalizePlaylistForBundle(
       primitives.push({
         id: stringField(primitive, "id", "Playlist primitive"),
         ...normalized,
-        rect: cloneJson(primitive.rect),
+        ...(primitive.rect !== undefined ? { rect: cloneJson(primitive.rect) } : {}),
+        ...(primitive.displays !== undefined ? { displays: cloneJson(primitive.displays) } : {}),
         layer: primitive.layer,
         content_fit: primitive.content_fit,
         ...(primitive.enter !== undefined ? { enter: cloneJson(primitive.enter) } : {}),
@@ -530,6 +535,8 @@ export function normalizePlaylistForBundle(
       return;
     }
     for (const mediaId of pageMediaIds) mediaIds.add(mediaId);
+    const logo = stingerLogo(page.transition);
+    if (logo !== undefined) mediaIds.add(logo);
     pages.push({
       id: pageID,
       canvas: cloneJson(page.canvas),
@@ -545,7 +552,8 @@ export function normalizePlaylistForBundle(
   }
   const audio = source.audio === undefined || source.audio === null ? undefined : normalizedAudio(source.audio);
   for (const track of (audio?.tracks as JsonRecord[] | undefined) ?? []) mediaIds.add(track.media_id as string);
-  return { id, revision, playlist: { name, ...(audio ? { audio } : {}), pages }, mediaIds: [...mediaIds].sort(), skipped };
+  const playlist = { name, ...(source.format != null ? { format: cloneJson(source.format) } : {}), ...(audio ? { audio } : {}), pages };
+  return { id, revision, playlist, mediaIds: [...mediaIds].sort(), skipped };
 }
 
 function normalizedAudio(input: unknown): JsonRecord {
@@ -732,6 +740,8 @@ export async function exportPlaylistBundle(options: ReadTiming & {
   const readMedia = mediaReader(options.client, normalized.mediaIds, options);
   for (const mediaId of normalized.mediaIds) media.push(parseRemoteMedia(await readMedia(mediaId), mediaId));
 
+  validateBundlePlaylist(normalized.playlist, media);
+
   const parent = path.dirname(destination);
   await mkdir(parent, { recursive: true, mode: 0o700 });
   const temporary = await mkdtemp(path.join(parent, `.${path.basename(destination)}.tmp-`));
@@ -859,31 +869,27 @@ async function importMediaList(
 }
 
 function rewritePlaylistIds(playlist: JsonRecord, mapping: Map<string, string>): JsonRecord {
+  const destination = (source: string): string => {
+    const id = mapping.get(source);
+    if (!id) throw usageError(`No imported media mapping exists for ${source}.`);
+    return id;
+  };
   const output = cloneJson(playlist);
   const audio = output.audio as JsonRecord | undefined;
   for (const track of (audio?.tracks as JsonRecord[] | undefined) ?? []) {
-    const source = track.media_id as string;
-    const destination = mapping.get(source);
-    if (!destination) throw usageError(`No imported media mapping exists for ${source}.`);
-    track.media_id = destination;
+    track.media_id = destination(track.media_id as string);
   }
-  const pages = output.pages as JsonRecord[];
-  for (const page of pages) {
+  for (const page of output.pages as JsonRecord[]) {
+    const logo = stingerLogo(page.transition);
+    if (logo !== undefined) {
+      const transition = page.transition as { stinger: { logo: string } };
+      transition.stinger.logo = `media:${destination(logo)}`;
+    }
     for (const primitive of page.primitives as JsonRecord[]) {
       if (primitive.primitive !== "image" && primitive.primitive !== "video") continue;
       const selector = primitive.selector as JsonRecord;
-      if (selector.by === "id") {
-        const source = selector.media_id as string;
-        const destination = mapping.get(source);
-        if (!destination) throw usageError(`No imported media mapping exists for ${source}.`);
-        selector.media_id = destination;
-      } else {
-        selector.media_ids = (selector.media_ids as string[]).map((source) => {
-          const destination = mapping.get(source);
-          if (!destination) throw usageError(`No imported media mapping exists for ${source}.`);
-          return destination;
-        });
-      }
+      if (selector.by === "id") selector.media_id = destination(selector.media_id as string);
+      else selector.media_ids = (selector.media_ids as string[]).map(destination);
     }
   }
   return output;

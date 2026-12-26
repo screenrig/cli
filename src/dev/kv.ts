@@ -126,7 +126,8 @@ function fileEntry(entry: Stored): Record<string, unknown> {
   if (exact && /json/.test(entry.contentType)) {
     try {
       const parsed: unknown = JSON.parse(text);
-      if (JSON.stringify(parsed) === text) out.value = parsed;
+      // A string in the file already denotes its literal bytes, including any JSON quotes.
+      if (typeof parsed !== "string" && JSON.stringify(parsed) === text) out.value = parsed;
       else out.value = text;
     } catch {
       out.value = text;

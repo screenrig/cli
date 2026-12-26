@@ -47,6 +47,17 @@ test("packs the ok-app fixture deterministically", async () => {
   assert.equal(a.archive.readUInt32LE(4), 0);
 });
 
+test("root-only ignore rules and exceptions leave nested names alone", async () => {
+  const dir = await tempDir();
+  await writeFile(path.join(dir, ".screenrigignore"), "/config.json\n/build/\n*.txt\n!/keep.txt\n");
+  await mkdir(path.join(dir, "build"));
+  await mkdir(path.join(dir, "assets/build"), { recursive: true });
+  const paths = ["index.html", "config.json", "assets/config.json", "build/app.js", "assets/build/app.js", "keep.txt", "assets/keep.txt"];
+  for (const file of paths) await writeFile(path.join(dir, file), "x");
+  const names = new Set((await packDirectory(dir)).entries.map(entry => entry.path));
+  assert.deepEqual(paths.filter(file => names.has(file)), ["index.html", "assets/config.json", "assets/build/app.js", "keep.txt"]);
+});
+
 test("does not modify the source directory", async () => {
   const before = await readFile(path.join(fixtures, "index.html"));
   await packDirectory(fixtures);

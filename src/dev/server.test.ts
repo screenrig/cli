@@ -10,6 +10,8 @@ import { testTemp } from "../test-temp.js";
 import { assertDevPort, startDevServer, type DevHandle } from "./index.js";
 import { harnessCss, harnessHtml, harnessScript } from "./page.js";
 import type { LogEntry } from "./session.js";
+import type { Hardware } from "./hardware.js";
+import type { FrameState } from "./hardware-requests.js";
 
 const PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>t</title></head><body><p id="x">v1</p></body></html>`;
 
@@ -178,6 +180,80 @@ test("the harness page is self-contained: no framework, no CDN, nothing beyond i
   assert.doesNotThrow(() => new Script(script), "the page script parses");
   assert.ok(!script.includes("`") && !script.includes("${"));
   assert.match(script, /new EventSource\('\/_dev\/events'\)/);
+});
+
+test("hardware editors keep their drafts and send to the current device across state ticks", async () => {
+  // Run the delivered script against a minimal element tree so replacing a focused input is observable.
+  const ids = new Map<string, Element>();
+  class Element extends EventTarget {
+    children: Element[] = [];
+    dataset = {};
+    style = {};
+    value = "";
+    label = "";
+    set textContent(text: string) { this.children = []; this.label = text; }
+    get firstChild() { return this.children[0]; }
+    setAttribute(name: string, value: string) {
+      if (name === "id") ids.set(value, this);
+      if (name === "aria-label") this.label = value;
+      if (name === "value") this.value = value;
+    }
+    appendChild(child: Element) { this.children.push(child); }
+    replaceChild(child: Element, previous: Element) { this.children[this.children.indexOf(previous)] = child; }
+    find(label: string): Element | undefined {
+      if (this.label === label) return this;
+      for (const child of this.children) {
+        const match = child.find(label);
+        if (match) return match;
+      }
+    }
+  }
+  const byId = (id: string) => ids.get(id) ?? ids.set(id, new Element()).get(id)!;
+  const source = new EventTarget();
+  const commands: unknown[] = [];
+  new Script(harnessScript()).runInNewContext({
+    document: { getElementById: byId, createElement: () => new Element(), createTextNode: () => new Element() },
+    window: new EventTarget(), atob, EventSource: function () { return source; },
+    fetch: async (_url: string, { body }: { body: string }) => {
+      commands.push(JSON.parse(body));
+      return { status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+  await run(async ({ session }) => {
+    const state = session.snapshot();
+    const host = state.host as { frame: FrameState; hardware: Hardware };
+    host.frame.ports = [{ port: "ttyUSB0", handle: "port_1" }];
+    const tick = () => source.dispatchEvent(new MessageEvent("state", { data: JSON.stringify(state) }));
+    tick();
+    const serial = byId("serial").find("Text to send to ttyUSB0")!;
+    const ble = byId("ble").find("Notification bytes in hexadecimal")!;
+    serial.value = "partial";
+    ble.value = "aabb";
+    host.frame.subscriptions = [{ service: "180d", characteristic: "2a37", subscription: "sub_test" }];
+    host.hardware.serial.ports[0]!.echo = false;
+    host.hardware.ble.peripherals[0]!.services[0]!.characteristics[0]!.value_base64 = "AAE=";
+    tick();
+    assert.ok(byId("ble").find("1 subscription"));
+    assert.ok(byId("serial").find(serial.label) === serial);
+    assert.ok(byId("ble").find(ble.label) === ble);
+    byId("serial").find("Send")!.dispatchEvent(new Event("click"));
+    byId("ble").find("Notify")!.dispatchEvent(new Event("click"));
+    assert.deepEqual(commands, [
+      { command: "serial-send", handle: "port_1", text: "partial" },
+      { command: "ble-notify", service: "180d", characteristic: "2a37", hex: "aabb" },
+    ]);
+    host.frame.ports = [];
+    tick();
+    assert.equal(byId("serial").find("Send"), undefined);
+    assert.ok(byId("ble").find(ble.label) === ble);
+    host.frame.ports = [{ port: "ttyUSB0", handle: "port_2" }];
+    tick();
+    const next = byId("serial").find(serial.label)!;
+    assert.equal(next.value, "");
+    next.value = "next";
+    byId("serial").find("Send")!.dispatchEvent(new Event("click"));
+    assert.deepEqual(commands.at(-1), { command: "serial-send", handle: "port_2", text: "next" });
+  });
 });
 
 test("the page and its state stream: the state first, then a frame event when the activation restarts", async () => {

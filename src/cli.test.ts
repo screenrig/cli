@@ -7535,6 +7535,27 @@ test("slot create writes the canonical required body and inventory creation need
   assert.deepEqual(write?.body, { ads_enabled: true, site_name: "Lobby" });
 });
 
+test("membership update clears an explicitly empty list and keeps the omitted scope", async () => {
+  const headers = { "cache-control": "private, no-store" };
+  const row = { id: "mem_TEST", revision: 5, policy: "review_required", scope: { screen_ids: ["scr_TEST"], slot_ids: ["ads_TEST"] } };
+  const transport = new FakeTransport()
+    .on("GET", "/api/advertising/memberships", () => ({ status: 200, headers, body: { memberships: [row] } }))
+    .on("POST", "/api/advertising/memberships/mem_TEST", () => ({ status: 200, headers, body: row }));
+  for (const [flags, scope] of [
+    [["--screen-id", ""], { screen_ids: [], slot_ids: ["ads_TEST"] }],
+    [["--slot-id="], { screen_ids: ["scr_TEST"], slot_ids: [] }],
+    [["--screen-id=", "--slot-id", ""], { screen_ids: [], slot_ids: [] }],
+  ] as const) {
+    const result = await withAuthenticatedRuntime(["--json", "ads", "memberships", "update", row.id, "--expect-rev", "5", ...flags], transport);
+    assert.equal(result.code, ExitCode.Success, result.stdout);
+    assert.deepEqual(transport.calls.at(-1)?.body, { ...scope, policy: row.policy });
+  }
+  transport.calls.length = 0;
+  const malformed = await withAuthenticatedRuntime(["--json", "ads", "memberships", "update", row.id, "--expect-rev", "5", "--screen-id", "scr_TEST,"], transport);
+  assert.equal(malformed.code, ExitCode.Usage);
+  assert.equal(transport.calls.some(call => call.method === "POST"), false);
+});
+
 test("membership update carries the stored policy and scope when rows are readable", async () => {
   const headers = { "cache-control": "private, no-store" };
   let membership: Record<string, unknown> | undefined = {

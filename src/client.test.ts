@@ -4,9 +4,45 @@ import { ApiClient, privateBodies } from "./client.js";
 import { ExitCode } from "./exit-codes.js";
 import { createMemoryLogger } from "./log/logger.js";
 import { CliError, networkError, timeoutError, withDefaultHint } from "./problems.js";
-import { FakeTransport } from "./transport/fake.js";
+import { FakeTransport, fakeSessionJwt } from "./transport/fake.js";
 
 const operation = (state: string) => ({ id: "op_test", state });
+
+test("concurrent requests retry with the renewed token, including a late download refusal", async () => {
+  const old = fakeSessionJwt({ sid: "session", exp: 1 });
+  const fresh = fakeSessionJwt({ sid: "session", exp: 2 });
+  const refusal = { status: 401, headers: { "www-authenticate": 'Bearer error="invalid_token"' }, body: undefined };
+  let firstRetry!: () => void;
+  const retried = new Promise<void>(resolve => { firstRetry = resolve; });
+  const transport = new FakeTransport()
+    .on("POST", "/api/items", req => {
+      if (req.headers?.authorization !== "Bearer " + fresh) return refusal;
+      firstRetry();
+      return { status: 200, headers: {}, body: { ok: true } };
+    })
+    .onDownload("GET", "/api/report", async req => {
+      if (req.headers?.authorization === "Bearer " + fresh) return { status: 200, headers: {} };
+      await retried;
+      return refusal;
+    });
+  const client = new ApiClient({ transport, token: old, auth: {
+    async renewRejected(sent, invalid) {
+      assert.ok(sent === old, "the refusal belongs to the credential used for the initial request");
+      assert.equal(invalid, true);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      return fresh;
+    },
+  } });
+  const answers = await Promise.all([
+    client.call({ method: "POST", path: "/api/items", idempotent: true, idempotencyKey: "first-upload" }),
+    client.call({ method: "POST", path: "/api/items", idempotent: true, idempotencyKey: "second-upload" }),
+    client.download({ method: "GET", path: "/api/report" }),
+  ]);
+  assert.deepEqual(answers.map(answer => answer.status), [200, 200, 200]);
+  assert.equal(transport.calls.length, 6);
+  assert.equal(new Set(transport.calls.map(call => call.headers?.["x-request-id"])).size, 6);
+  assert.deepEqual(transport.calls.filter(call => call.method === "POST").map(call => call.headers?.["idempotency-key"]).sort(), ["first-upload", "first-upload", "second-upload", "second-upload"]);
+});
 
 test("operation polling bounds each request and sleep by the remaining deadline", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 1000 });
