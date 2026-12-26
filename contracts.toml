@@ -10,7 +10,6 @@ repo = "backend"
 "src/generated/playlist-write-semantics.ts" = "packages/protocol/src/playlist-write-semantics.ts"
 # The public OpenAPI: the contract without the staff routes. This repository
 # is public, so it never vendors api/openapi.yaml.
-"vendor/protocol/openapi.gen.ts" = "api/public/openapi.gen.ts"
 "vendor/openapi.yaml" = "api/public/openapi.yaml"
 "assets/screenrig.runtime.js" = "contracts/sdk/dist/screenrig.runtime.js"
 # The declaration file for TypeScript applications, built beside the runtime.

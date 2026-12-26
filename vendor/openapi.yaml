@@ -21391,7 +21391,7 @@ paths:
       security: []
     post:
       operationId: verifyDashboardEmail
-      description: Explicit human confirmation consumes one purpose-bound verification challenge. Link-signup challenges require the matching __Host-screenrig-signup cookie; email-change challenges are token-bound, so the link works in any browser. An account_email challenge (mailed at self-serve signup and by POST /api/me/email/verification, valid for 30 days) opens in any browser but verifies only for a request that carries a live dashboard session of the person the link is for, including a session that email_verification_required limits to this route. With no session, or another person's, it answers 200 sign_in_required, verifies nothing and leaves the link usable. A verified account_email link marks the person's address verified and ends the verification deadline; it answers superseded when another person verified the same address first. Verification never signs the visitor in.
+      description: Explicit human confirmation consumes one purpose-bound verification challenge. Link-signup challenges require the matching __Host-screenrig-signup cookie. An email-change challenge (mailed to the new address by POST /api/me/email/change) and an account_email challenge (mailed at self-serve signup and by POST /api/me/email/verification, valid for 30 days) open in any browser but verify only for a request that carries a live dashboard session of the person the link is for, including a session that email_verification_required limits to this route. With no session, or another person's, the answer is 200 sign_in_required, nothing is verified and the link stays usable. A verified account_email link marks the person's address verified and ends the verification deadline; it answers superseded when another person verified the same address first. Verification never signs the visitor in.
       requestBody:
         required: true
         content:
@@ -38366,7 +38366,7 @@ components:
         status:
           type: string
           enum: [pending, verified, superseded, expired, browser_mismatch, sign_in_required]
-          description: A live link-signup challenge without the matching __Host-screenrig-signup cookie returns browser_mismatch. Nothing is verified and the challenge is not consumed; open the link in the browser where signup started. A live account_email link without a dashboard session of its person returns sign_in_required. Nothing is verified and the link is not consumed; the person signs in (one who lost the passkey uses a sign-in reset) and opens the link again. It returns superseded when another person verified the address first.
+          description: A live link-signup challenge without the matching __Host-screenrig-signup cookie returns browser_mismatch. Nothing is verified and the challenge is not consumed; open the link in the browser where signup started. A live account_email or change link without a dashboard session of its person returns sign_in_required. Nothing is verified and the link is not consumed; the person signs in (one who lost the passkey uses a sign-in reset) and opens the link again. An account_email link returns superseded when another person verified the address first.
     UserEmailChangeRequest:
       type: object
       additionalProperties: false
