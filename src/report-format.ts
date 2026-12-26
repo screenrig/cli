@@ -45,6 +45,7 @@ export interface AuditHeadRecord {
 }
 
 export const REPORT_MAX_ROWS = 50_000;
+export const REPORT_TRUNCATED = "This report is incomplete. Narrow the date range or filters and export again.";
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
@@ -105,11 +106,19 @@ export function isReportTable(body: unknown): body is ReportTable {
   return typeof body.kind === "string" && typeof body.title === "string" && Array.isArray(body.columns) && Array.isArray(body.rows);
 }
 
+/** Keep complete files unchanged. A partial file must still say so when shared without its CLI output. */
+function truncationNotes(table: ReportTable): string[] {
+  return table.truncated ? [REPORT_TRUNCATED, ...(table.notes ?? [])] : [];
+}
+
 /** Encodes a report table as UTF-8 RFC 4180 CSV bytes (formula-safe, with totals row). */
 export function renderReportCsv(table: ReportTable): Uint8Array {
   const lines: string[] = [table.columns.map((column) => csvQuote(column.label)).join(",")];
   for (const row of table.rows) {
     lines.push(table.columns.map((column) => csvQuote(csvCellText(column, row[column.key]))).join(","));
+  }
+  for (const note of truncationNotes(table)) {
+    lines.push(csvQuote(`Note: ${note}`) + ",".repeat(Math.max(0, table.columns.length - 1)));
   }
   if (table.totals && Object.keys(table.totals).length > 0 && table.columns.length > 0) {
     const cells = table.columns.map((column) => csvCellText(column, table.totals?.[column.key]));
@@ -336,6 +345,7 @@ export function renderReportXlsx(table: ReportTable): Uint8Array {
   const subtitle = table.subtitle || (table.from && table.to ? `${table.from} to ${table.to}` : "");
   if (subtitle) pushTitleRow(subtitle, STYLE_NOTE);
   pushTitleRow(`Generated ${formatGeneratedUtc(table.generated_at ?? new Date().toISOString())}`, STYLE_NOTE);
+  for (const note of truncationNotes(table)) pushTitleRow(note, STYLE_NOTE);
   line++;
 
   const headerLine = line;
@@ -472,12 +482,13 @@ function inferColumnType(key: string, rows: readonly Record<string, unknown>[]):
 }
 
 /** Converts a JSON list or object endpoint response into a `ReportTable`. */
-export function tableFromJson(kind: string, title: string, body: unknown, now = new Date()): ReportTable {
+export function tableFromJson(kind: string, title: string, body: unknown, now = new Date(), maxRows = REPORT_MAX_ROWS): ReportTable {
   const table: ReportTable = { kind, title, generated_at: now.toISOString(), columns: [], rows: [], truncated: false };
   let records: Array<Record<string, unknown>> = [];
   if (Array.isArray(body)) {
     records = body.filter(isRecord);
   } else if (isRecord(body)) {
+    table.truncated = body.truncated === true;
     let bestKey: string | undefined;
     let bestList: Array<Record<string, unknown>> | undefined;
     for (const [k, v] of Object.entries(body)) {
@@ -495,7 +506,7 @@ export function tableFromJson(kind: string, title: string, body: unknown, now = 
       records = bestList;
       const notes: string[] = [];
       for (const [k, v] of Object.entries(body)) {
-        if (k !== bestKey && v !== null && v !== undefined && typeof v !== "object") notes.push(`${humanizeKey(k)}: ${String(v)}`);
+        if (k !== bestKey && k !== "next_cursor" && k !== "truncated" && v !== null && v !== undefined && typeof v !== "object") notes.push(`${humanizeKey(k)}: ${String(v)}`);
       }
       if (notes.length > 0) table.notes = notes;
     }
@@ -504,7 +515,7 @@ export function tableFromJson(kind: string, title: string, body: unknown, now = 
   const seen = new Set<string>();
   const flattened: Array<Record<string, unknown>> = [];
   for (const record of records) {
-    if (flattened.length >= REPORT_MAX_ROWS) {
+    if (flattened.length >= maxRows) {
       table.truncated = true;
       break;
     }
@@ -522,26 +533,13 @@ export function tableFromJson(kind: string, title: string, body: unknown, now = 
   return table;
 }
 
-/** Appends another page of rows to an existing table, capping at REPORT_MAX_ROWS. */
-export function appendReportTable(target: ReportTable, other: ReportTable): void {
-  const known = new Set(target.columns.map((c) => c.key));
-  for (const column of other.columns) {
-    if (!known.has(column.key)) {
-      target.columns.push(column);
-      known.add(column.key);
-    }
-  }
-  const room = Math.max(REPORT_MAX_ROWS - target.rows.length, 0);
-  if (other.rows.length > room) {
-    target.rows.push(...other.rows.slice(0, room));
-    target.truncated = true;
-  } else {
-    target.rows.push(...other.rows);
-  }
-  target.truncated = Boolean(target.truncated || other.truncated);
-}
-
 // ---- Audit entries -> ReportTable ----
+
+export function isAuditEntryRecord(value: unknown): value is AuditEntryRecord {
+  return isRecord(value) && typeof value.id === "string" && typeof value.at === "string"
+    && typeof value.source === "string" && typeof value.action === "string" && Array.isArray(value.changes)
+    && value.changes.every((change) => isRecord(change) && typeof change.path === "string");
+}
 
 function auditCellValue(raw: unknown): string {
   if (raw === null || raw === undefined) return "";
@@ -552,13 +550,18 @@ function auditCellValue(raw: unknown): string {
 export function tableFromAudit(
   entries: readonly AuditEntryRecord[],
   head?: AuditHeadRecord,
-  options: { since?: string; until?: string; now?: Date } = {},
+  options: { since?: string; until?: string; now?: Date; truncated?: boolean } = {},
 ): ReportTable {
   const now = options.now ?? new Date();
   const since = options.since ?? new Date(now.getTime() - 30 * 86_400_000).toISOString();
   const until = options.until ?? now.toISOString();
   const rows: Array<Record<string, unknown>> = [];
-  for (let i = entries.length - 1; i >= 0 && rows.length < REPORT_MAX_ROWS; i--) {
+  let truncated = options.truncated ?? false;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (rows.length === REPORT_MAX_ROWS) {
+      truncated = true;
+      break;
+    }
     const entry = entries[i]!;
     const base: Record<string, unknown> = {
       entry: entry.id,
@@ -581,12 +584,14 @@ export function tableFromAudit(
       rows.push(base);
     } else {
       for (const change of changes) {
-        if (rows.length >= REPORT_MAX_ROWS) break;
+        if (rows.length === REPORT_MAX_ROWS) {
+          truncated = true;
+          break;
+        }
         rows.push({ ...base, field: change.path, before: auditCellValue(change.before), after: auditCellValue(change.after) });
       }
     }
   }
-  const truncated = rows.length >= REPORT_MAX_ROWS;
   const notes: string[] = [];
   let totals: Record<string, unknown> | undefined;
   if (head) {
@@ -599,7 +604,7 @@ export function tableFromAudit(
     notes.push(`${head.unsealed ?? 0} entries are waiting to be chained; they carry no seq or hash.`);
     notes.push("Verify the chain with GET /api/audit/verify or screenrig audit verify --anchor SEQ:HASH.");
   }
-  if (truncated) notes.push("The file stops at the row limit; narrow the time range or continue from the last row's time.");
+  if (truncated) notes.push(`The file holds the newest ${REPORT_MAX_ROWS} audit rows. Use --since and --until to export smaller intervals.`);
   return {
     kind: "audit_log",
     title: "Audit log",

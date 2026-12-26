@@ -72,6 +72,66 @@ test("reports show prints the table with its totals, and sends only the filters 
   assert.match(lines.join("\n"), /All screens\s+4\s+99\.50/);
 });
 
+test("a server-truncated report warns in the file and the JSON and human results", async () => {
+  const env = await enrolled();
+  const notes = ["Use a smaller window, then export again."];
+  const transport = new FakeTransport().on("GET", "/api/reports/fleet_health", () => json({ ...TABLE, truncated: true, notes }));
+  const csv = await cli(["--json", "reports", "show", "fleet_health", "--format", "csv"], transport, env);
+  assert.equal(csv.code, ExitCode.Success, csv.stdout);
+  assert.equal(csv.envelope.data.truncated, true);
+  assert.deepEqual(csv.envelope.data.notes, notes);
+  assert.deepEqual(csv.envelope.warnings?.map(({ code }) => code), ["report_truncated"]);
+  const lines = await readFile(csv.envelope.data.path, "utf8");
+  assert.match(lines, /^Note: This report is incomplete\..*,,\n/m);
+  assert.match(lines, /^"Note: Use a smaller window, then export again\.",,$/m);
+  const xlsx = await cli(["--human", "reports", "show", "fleet_health", "--format", "xlsx", "--output", "partial.xlsx"], transport, env);
+  assert.equal(xlsx.code, ExitCode.Success, xlsx.stdout);
+  assert.match(xlsx.stdout, /warning: This report is incomplete/);
+  const book = await readFile(path.join(env.cwd, "partial.xlsx"));
+  assert.ok(book.includes("This report is incomplete."));
+  assert.ok(book.includes(notes[0]!));
+});
+
+test("an alerts file stops at 50000 rows and marks a remaining cursor without reading another page", async () => {
+  const env = await enrolled();
+  let page = 0;
+  const transport = new FakeTransport().on("GET", "/api/alerts", ({ query }) => {
+    assert.equal(query?.state, "all");
+    assert.equal(query?.limit, "200");
+    assert.equal(query?.before, page ? `alert_${page}` : undefined);
+    const items = Array.from({ length: 200 }, (_, i) => ({ id: `alt_${page * 200 + i}` }));
+    return json({ items, next_cursor: `alert_${++page}` });
+  });
+  const result = await cli(["--json", "alerts", "list", "--state", "all", "--format", "csv"], transport, env);
+  assert.equal(result.code, ExitCode.Success, result.stdout);
+  assert.equal(page, 250);
+  assert.equal(result.envelope.data.truncated, true);
+  assert.equal(result.envelope.warnings?.[0]?.code, "report_truncated");
+  const rows = (await readFile(result.envelope.data.path, "utf8")).trimEnd().split("\n");
+  assert.equal(rows[1], "alt_0");
+  assert.equal(rows[50_000], "alt_49999");
+  assert.match(rows[50_001]!, /incomplete/);
+});
+
+test("health history CSV infers fractional columns across all raw and hourly pages", async () => {
+  const env = await enrolled();
+  const screen = "scr_AAAAAAAAAAAAAAAAAAAAAAAA";
+  for (const resolution of ["raw", "hour"]) {
+    const transport = new FakeTransport().on("GET", `/api/screens/${screen}/health/history`, ({ query }) => {
+      assert.equal(query?.resolution, resolution);
+      const last = query?.cursor === "h2";
+      const value = last ? 22.75 : 23;
+      const data = resolution === "hour" ? { hours: [{ temperature_avg_c: value }] } : { samples: [{ temperature_c: value }] };
+      return json({ resolution, ...data, next_cursor: last ? null : "h2" });
+    });
+    const result = await cli(["--json", "screen", "health-history", screen, "--resolution", resolution, "--format", "csv"], transport, env);
+    assert.equal(result.code, ExitCode.Success, result.stdout);
+    assert.equal(transport.calls.length, 2);
+    assert.equal(result.envelope.data.truncated, false);
+    assert.deepEqual((await readFile(result.envelope.data.path, "utf8")).trimEnd().split("\n").slice(1), ["23", "22.75"]);
+  }
+});
+
 test("a report file lands in the working directory with a default name, atomically, and a wrong type is refused", async () => {
   const env = await enrolled();
   const bytes = Buffer.from("%PDF-1.4 pretend");

@@ -167,6 +167,53 @@ test("a project exports to open files with a manifest of hashes and no secrets",
   });
 });
 
+test("a project copy exports every alerts page even beyond a standalone report's row limit", async () => {
+  await inTemp(async (directory) => {
+    const api = fakeApi({ gets: [], appends: [] });
+    const get = api.get;
+    let offset = 0;
+    api.get = async (route, query) => {
+      if (route !== "/api/alerts") return get(route, query);
+      assert.deepEqual(query, { state: "all", limit: "200", ...(offset ? { before: String(offset) } : {}) });
+      const items = Array.from({ length: Math.min(200, 50_001 - offset) }, () => ({ id: `alt_${++offset}` }));
+      return { items, next_cursor: offset < 50_001 ? String(offset) : null };
+    };
+    const result = await runProjectExport(api, { directory, media: false, now: NOW });
+    assert.equal(result.failed, 0);
+    const csv = await readFile(path.join(directory, "data/alerts.csv"));
+    assert.equal(result.files.find((file) => file.path === "data/alerts.csv")?.sha256, sha(csv));
+    const lines = csv.toString().trimEnd().split("\n");
+    assert.equal(lines.length, 50_002);
+    assert.equal(lines.at(-1), "alt_50001");
+  });
+});
+
+test("a failed continuation or truncated report marks the project copy incomplete and keeps the old files", async () => {
+  await inTemp(async (directory) => {
+    const options = { directory, media: false, now: NOW };
+    const api = fakeApi({ gets: [], appends: [] });
+    await runProjectExport(api, options);
+    const get = api.get;
+    api.get = async (route, query) => {
+      if (route === "/api/alerts") {
+        if (query?.before) throw new CliError(makeProblem("forbidden", "Forbidden", 403, "Access changed."));
+        return { items: [{ id: "alt_new" }], next_cursor: "next" };
+      }
+      if (route === "/api/reports/uptime") return { kind: "uptime", title: "Uptime", columns: [], rows: [], truncated: true };
+      return get(route, query);
+    };
+    const result = await runProjectExport(api, options);
+    assert.equal(result.failed, 2);
+    assert.equal(result.sections.find((section) => section.name === "plays and alerts")?.code, "forbidden");
+    assert.match(result.sections.find((section) => section.name === "uptime")?.detail ?? "", /incomplete/);
+    assert.match(await readFile(path.join(directory, "data/alerts.csv"), "utf8"), /alt_1/);
+    assert.match(await readFile(path.join(directory, "data/uptime-by-screen.csv"), "utf8"), /Lobby,99\.50/);
+    const manifest = JSON.parse(await readFile(path.join(directory, "export.json"), "utf8"));
+    assert.deepEqual(manifest.sections, JSON.parse(JSON.stringify(result.sections)));
+    assert.ok(!result.files.some((file) => ["data/alerts.csv", "data/uptime-by-screen.csv"].includes(file.path)));
+  });
+});
+
 test("card documents and their metadata survive exports with and without media", async () => {
   for (const media of [true, false]) {
     await inTemp(async (directory) => {

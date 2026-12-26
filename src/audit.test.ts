@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
@@ -15,7 +15,7 @@ const NOW = new Date("2026-10-29T17:00:00.000Z");
 const ENTRY_ID = "aud_AAAAAAAAAAAAAAAAAAAAAA";
 const HASH = "a".repeat(64);
 
-interface Envelope { ok: boolean; data?: any; error?: { code: string; detail: string } }
+interface Envelope { ok: boolean; data?: any; error?: { code: string; detail: string }; warnings?: Array<{ code: string }> }
 interface Env { fs: ConfigFs; cwd: string }
 
 function collect(stream: PassThrough): Promise<string> {
@@ -60,6 +60,7 @@ const ENTRY = {
   changes: [{ path: "/label", before: "Lobby", after: "Lobby north" }, { path: "/signing_secret", before: "(redacted)", after: "(redacted)", redacted: true }],
   revision: { type: "screen", before: 3, after: 4 }, request_id: "req_1", client: { kind: "cli", version: "26.10.1" }, seq: 12, hash: HASH,
 };
+const HEAD = { scope: "prj_1", seq: 12, hash: HASH, floor_seq: 1, floor_hash: "c".repeat(64), unsealed: 0, oldest_retained_seq: 1, format: 1 };
 
 test("audit list sends only the filters it was given and prints a table with the next page", async () => {
   const env = await enrolled();
@@ -127,10 +128,9 @@ test("audit export builds CSV and XLSX locally with the chain head, downloads PD
     actor: { kind: "agent", id: "agt_1", name: "Claude" }, resource: { type: "playlist", id: "pl_1", name: "Main" },
     changes: [{ path: "/name", before: "Old", after: "Main" }], seq: 12, hash: HASH,
   };
-  const head = { scope: "prj_1", seq: 12, hash: HASH, floor_seq: 1, floor_hash: "c".repeat(64), unsealed: 0, oldest_retained_seq: 1 };
   const transport = new FakeTransport()
     .on("GET", "/api/audit", () => json({ items: [entry], next_cursor: null }))
-    .on("GET", "/api/audit/head", () => json(head))
+    .on("GET", "/api/audit/head", () => json(HEAD))
     .onDownload("GET", "/api/audit", () => file("application/pdf", Buffer.from("%PDF-1.7\n%%EOF\n")));
   const result = await cli(["--json", "audit", "export", "--format", "csv", "--output", "audit.csv", "--since", "2026-07-01T00:00:00Z", "--resource-type", "playlist"], transport, env);
   assert.equal(result.code, ExitCode.Success, result.stdout);
@@ -147,4 +147,96 @@ test("audit export builds CSV and XLSX locally with the chain head, downloads PD
   assert.equal(await readFile(path.join(env.cwd, "audit.pdf"), "utf8"), "%PDF-1.7\n%%EOF\n");
   assert.equal((await cli(["audit", "export"], transport, env)).code, ExitCode.Usage);
   assert.equal((await cli(["audit", "export", "--format", "json"], transport, env)).code, ExitCode.Usage);
+});
+
+test("CSV and XLSX audit exports follow the 61st page and keep the oldest entries first", async () => {
+  const env = await enrolled();
+  for (const format of ["csv", "xlsx"]) {
+    let remaining = 12_001;
+    const transport = new FakeTransport()
+      .on("GET", "/api/audit", ({ query }) => {
+        assert.equal(query?.limit, "200");
+        assert.equal(query?.since, "2026-09-29T17:00:00.000Z");
+        assert.equal(query?.action, "screen.update");
+        assert.equal(query?.cursor, remaining === 12_001 ? undefined : `au1_${remaining}`);
+        const items = Array.from({ length: Math.min(remaining, 200) }, () => ({
+          id: `aud_${String(remaining--).padStart(5, "0")}`, at: ENTRY.at, source: ENTRY.source, action: ENTRY.action, changes: [],
+        }));
+        return json({ items, next_cursor: remaining ? `au1_${remaining}` : null });
+      })
+      .on("GET", "/api/audit/head", () => json(HEAD));
+    const result = await cli(["--json", "audit", "export", "--format", format, "--action", "screen.update"], transport, env);
+    assert.equal(result.code, ExitCode.Success, result.stdout);
+    assert.equal(remaining, 0);
+    assert.equal(transport.calls.length, 62);
+    assert.equal(result.envelope.data.truncated, false);
+    assert.deepEqual(result.envelope.warnings, []);
+    const file = await readFile(result.envelope.data.path);
+    assert.equal(file.length, result.envelope.data.bytes);
+    // The workbook stores its shared strings in first-use order.
+    assert.ok(file.indexOf("aud_00001") > 0);
+    assert.ok(file.indexOf("aud_00001") < file.indexOf("aud_12001"));
+    assert.ok(file.indexOf("aud_12001") < file.indexOf("Chain head"));
+    assert.ok(!file.includes("incomplete"));
+    if (format === "csv") assert.equal(file.toString().trimEnd().split("\n").length, 12_003);
+  }
+});
+
+test("audit CSV counts fields, distinguishing an exact 50000 rows from an omitted older change", async () => {
+  const env = await enrolled();
+  const changes = Array.from({ length: 100 }, (_, i) => ({ path: `/field${i}` }));
+  for (const excess of [false, true]) {
+    const entries = Array.from({ length: 500 }, (_, i) => ({ id: `aud_${500 - i}`, at: ENTRY.at, source: ENTRY.source, action: ENTRY.action, changes }));
+    if (excess) entries.splice(499, 0, { ...entries[0]!, id: "aud_extra", changes: [] });
+    const transport = new FakeTransport()
+      .on("GET", "/api/audit", () => {
+        const items = entries.splice(0, 200);
+        return json({ items, next_cursor: entries.length ? `au1_${entries.length}` : null });
+      })
+      .on("GET", "/api/audit/head", () => json(HEAD));
+    const result = await cli(["--json", "audit", "export", "--format", "csv"], transport, env);
+    assert.equal(result.code, ExitCode.Success, result.stdout);
+    assert.equal(result.envelope.data.truncated, excess);
+    assert.deepEqual(result.envelope.warnings?.map(({ code }) => code), excess ? ["report_truncated"] : []);
+    const lines = (await readFile(result.envelope.data.path, "utf8")).trimEnd().split("\n");
+    assert.equal(lines.filter((line) => line.startsWith("aud_")).length, 50_000);
+    assert.match(lines[1]!, /^aud_1,.*\/field0,/);
+    assert.equal(lines[100]?.startsWith("aud_extra,"), excess);
+    assert.match(lines[50_000]!, /^aud_500,.*\/field99,/);
+    assert.equal(lines.some((line) => line.includes("incomplete")), excess);
+    assert.match(lines.at(-1)!, /^Chain head,.*Retention floor/);
+  }
+});
+
+test("an unreadable page, cursor cycle or failed chain head leaves the previous audit file intact", async () => {
+  const env = await enrolled();
+  const target = path.join(env.cwd, "audit.csv");
+  await writeFile(target, "previous file");
+  const failed = { status: 503, headers: { "content-type": "application/problem+json" }, body: { code: "dependency_unavailable", status: 503, detail: "Read failed" } };
+  const complete = json({ items: [ENTRY], next_cursor: null });
+  for (const [page, head, code] of [
+    [failed, json(HEAD), ExitCode.Server],
+    [json({ items: [ENTRY] }), json(HEAD), ExitCode.Unexpected],
+    [json({ next_cursor: null }), json(HEAD), ExitCode.Unexpected],
+    [json({ items: [{ ...ENTRY, changes: [null] }], next_cursor: null }), json(HEAD), ExitCode.Unexpected],
+    [json({ items: [], next_cursor: "au1_three" }), json(HEAD), ExitCode.Unexpected],
+    [json({ items: [ENTRY], next_cursor: "au1_one" }), json(HEAD), ExitCode.Unexpected],
+    [complete, failed, ExitCode.Server],
+    [complete, json({}), ExitCode.Unexpected],
+  ] as const) {
+    let pages = 0;
+    const transport = new FakeTransport()
+      .on("GET", "/api/audit", () => {
+        pages++;
+        if (pages <= 2) return json({ items: [ENTRY], next_cursor: pages === 1 ? "au1_one" : "au1_two" });
+        return pages === 3 ? page : complete;
+      })
+      .on("GET", "/api/audit/head", () => head);
+    const result = await cli(["--json", "audit", "export", "--format", "csv", "--output", target], transport, env);
+    assert.equal(result.code, code, result.stdout);
+    assert.equal(pages, 3);
+    assert.equal(result.envelope.ok, false);
+    assert.equal(await readFile(target, "utf8"), "previous file");
+    assert.deepEqual(await readdir(env.cwd), ["audit.csv"]);
+  }
 });

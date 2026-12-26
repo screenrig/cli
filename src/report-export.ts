@@ -11,13 +11,13 @@ import { usageError, unexpectedResponseError } from "./problems.js";
 import { openTempFile } from "./temp-file.js";
 import {
   REPORT_MAX_ROWS,
-  appendReportTable,
+  REPORT_TRUNCATED,
+  isAuditEntryRecord,
   isReportTable,
   renderReportCsv,
   renderReportXlsx,
   tableFromAudit,
   tableFromJson,
-  type AuditEntryRecord,
   type AuditHeadRecord,
   type ReportTable,
 } from "./report-format.js";
@@ -77,6 +77,8 @@ export interface ReportFile {
   content_type: string;
   format: string;
   requestId: string | undefined;
+  truncated?: boolean;
+  notes?: string[];
 }
 
 /** A GET answered as a file: where it goes, and the media type it must have. */
@@ -126,7 +128,6 @@ export async function downloadToFile(client: ApiClient, request: FileDownload): 
   return { path: request.target, bytes, sha256: hash.digest("hex"), content_type: request.contentType, format: "", requestId: response.headers["x-request-id"] };
 }
 
-const MAX_EXPORT_PAGES = 60;
 const AUDIT_WINDOW_MS = 30 * 86_400_000;
 
 interface LocalExportSpec {
@@ -156,10 +157,45 @@ function localExportSpec(pathName: string, query?: Record<string, string | undef
   return { kind: "report", title: "Report" };
 }
 
-function nextCursorOf(body: unknown): string | undefined {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return undefined;
-  const value = (body as { next_cursor?: unknown }).next_cursor;
-  return typeof value === "string" && value !== "" ? value : undefined;
+/** Follow the opaque cursor until the last page or a file's row limit. Project copies need every page. */
+export async function readReportPages(
+  pathName: string,
+  read: (cursor?: string) => Promise<{ body: unknown; headers?: Record<string, string> }>,
+  { cursor, maxRows = Infinity }: { cursor?: string; maxRows?: number } = {},
+) {
+  const seen = new Set<string>();
+  const items: unknown[] = [];
+  let requestId: string | undefined;
+  let room = maxRows;
+  for (;;) {
+    if (cursor) seen.add(cursor);
+    const response = await read(cursor);
+    requestId = response.headers?.["x-request-id"] ?? requestId;
+    const page = response.body as Record<string, unknown> | undefined;
+    const key = pathName.endsWith("/health/history") ? (page?.resolution === "hour" ? "hours" : "samples") : "items";
+    const records = page?.[key];
+    const next = page?.next_cursor;
+    if (!Array.isArray(records) || !records.every((row) => row && typeof row === "object" && !Array.isArray(row))) {
+      throw unexpectedResponseError(`GET ${pathName} returned an invalid ${key} array. The export could not be completed.`, requestId);
+    }
+    if (next !== null && (typeof next !== "string" || !next || seen.has(next) || records.length === 0)) {
+      throw unexpectedResponseError(`GET ${pathName} returned a missing, invalid or repeated next_cursor. The export could not be completed.`, requestId);
+    }
+    for (const record of records) {
+      if (room === 0) return { items, requestId, truncated: true };
+      // The audit list is newest first. Count the changed fields before reversing
+      // the retained entries so a wide entry never pushes newer rows out.
+      const changes = pathName === "/api/audit" ? record.changes : undefined;
+      if (Array.isArray(changes) && changes.length > room) {
+        items.push({ ...record, changes: changes.slice(0, room) });
+        return { items, requestId, truncated: true };
+      }
+      items.push(record);
+      room -= Array.isArray(changes) && changes.length ? changes.length : 1;
+    }
+    if (next === null || room === 0) return { items, requestId, truncated: next !== null };
+    cursor = next;
+  }
 }
 
 /** Write rendered bytes atomically beside target with SHA-256 verification. */
@@ -202,26 +238,18 @@ async function fetchLocalTable(
 
   if (request.path === "/api/audit") {
     const since = baseQuery.since ?? new Date(now.getTime() - AUDIT_WINDOW_MS).toISOString();
-    const entries: AuditEntryRecord[] = [];
-    let cursor = baseQuery.cursor;
-    let requestId: string | undefined;
-    for (let page = 0; page < MAX_EXPORT_PAGES; page++) {
-      const response = await client.call({
-        method: "GET",
-        path: request.path,
-        query: { ...baseQuery, since, limit: baseQuery.limit ?? "200", ...(cursor ? { cursor } : {}) },
-      });
-      requestId = response.headers["x-request-id"] ?? requestId;
-      const items = (response.body as { items?: AuditEntryRecord[] } | undefined)?.items ?? [];
-      entries.push(...items);
-      const next = nextCursorOf(response.body);
-      if (!next || entries.length >= REPORT_MAX_ROWS) break;
-      cursor = next;
-    }
+    const { items, truncated, requestId } = await readReportPages(request.path, (cursor) => client.call({
+      method: "GET", path: request.path, query: { ...baseQuery, since, limit: "200", cursor },
+    }), { cursor: baseQuery.cursor, maxRows: REPORT_MAX_ROWS });
+    if (!items.every(isAuditEntryRecord)) throw unexpectedResponseError("The audit log export returned an invalid entry.", requestId);
     const headResponse = await client.call({ method: "GET", path: "/api/audit/head" });
-    requestId = headResponse.headers["x-request-id"] ?? requestId;
     const head = headResponse.body as AuditHeadRecord | undefined;
-    return { table: tableFromAudit(entries, head, { since, until: baseQuery.until, now }), requestId };
+    const headId = headResponse.headers["x-request-id"] ?? requestId;
+    if (!head || typeof head.seq !== "number" || typeof head.hash !== "string"
+      || typeof head.floor_seq !== "number" || typeof head.floor_hash !== "string") {
+      throw unexpectedResponseError("The audit log export returned an invalid chain head or retention floor.", headId);
+    }
+    return { table: tableFromAudit(items, head, { since, until: baseQuery.until, now, truncated }), requestId: headId };
   }
 
   if (request.path === "/api/playback") {
@@ -269,22 +297,16 @@ async function fetchLocalTable(
   }
 
   const spec = localExportSpec(request.path, baseQuery);
-  const query: Record<string, string | undefined> = { ...baseQuery };
-  if (spec.limit && !query.limit) query.limit = spec.limit;
-  let table: ReportTable | undefined;
-  let requestId: string | undefined;
-  for (let page = 0; page < MAX_EXPORT_PAGES; page++) {
-    const response = await client.call({ method: "GET", path: request.path, query });
-    requestId = response.headers["x-request-id"] ?? requestId;
-    const part = tableFromJson(spec.kind, spec.title, response.body, now);
-    if (!table) table = part;
-    else appendReportTable(table, part);
-    const next = nextCursorOf(response.body);
-    if (!next || !spec.cursor || table.rows.length >= REPORT_MAX_ROWS) break;
-    query[spec.cursor] = next;
-    if (page === MAX_EXPORT_PAGES - 1) table.truncated = true;
+  const cursorKey = spec.cursor;
+  if (!cursorKey) {
+    const response = await client.call({ method: "GET", path: request.path, query: baseQuery });
+    return { table: tableFromJson(spec.kind, spec.title, response.body, now), requestId: response.headers["x-request-id"] };
   }
-  return { table: table ?? tableFromJson(spec.kind, spec.title, { items: [] }, now), requestId };
+  const { items, truncated, requestId } = await readReportPages(request.path, (cursor) => client.call({
+    method: "GET", path: request.path, query: { ...baseQuery, limit: baseQuery.limit ?? spec.limit, [cursorKey]: cursor },
+  }), { cursor: baseQuery[cursorKey], maxRows: REPORT_MAX_ROWS });
+  // Infer columns once across the whole report, including fractions first seen on later pages.
+  return { table: tableFromJson(spec.kind, spec.title, { items, truncated }, now), requestId };
 }
 
 /**
@@ -301,14 +323,16 @@ export async function downloadReportFile(client: ApiClient, request: ReportFileR
   }
   const { table, requestId } = await fetchLocalTable(client, request);
   const bytes = request.format === "xlsx" ? renderReportXlsx(table) : renderReportCsv(table);
-  return writeReportBytes(target, bytes, CONTENT_TYPES[request.format], request.format, requestId);
+  const file = await writeReportBytes(target, bytes, CONTENT_TYPES[request.format], request.format, requestId);
+  return { ...file, truncated: table.truncated === true, notes: table.notes };
 }
 
 /** The envelope and text of a written report file. */
 export function reportFileResult(file: ReportFile, extra: Record<string, unknown> = {}): { envelope: ReturnType<typeof successEnvelope<unknown>>; human: string } {
-  const data = { path: file.path, bytes: file.bytes, sha256: file.sha256, content_type: file.content_type, format: file.format, ...extra };
+  const { requestId, ...data } = file;
+  const warnings = file.truncated ? [{ code: "report_truncated", message: REPORT_TRUNCATED }] : [];
   return {
-    envelope: successEnvelope(data, { request_id: file.requestId }),
-    human: [`Report written: ${file.path}`, `  format: ${file.format}`, `  bytes: ${file.bytes}`, `  sha256: ${file.sha256}`].join("\n"),
+    envelope: successEnvelope({ ...data, ...extra }, { request_id: requestId, warnings }),
+    human: [`Report written: ${file.path}`, `  format: ${file.format}`, `  bytes: ${file.bytes}`, `  sha256: ${file.sha256}`, ...warnings.map(({ message }) => `warning: ${message}`)].join("\n"),
   };
 }

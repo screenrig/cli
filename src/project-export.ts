@@ -5,7 +5,8 @@ import path from "node:path";
 import type { PlaybackPlay } from "./adapters/protocol.js";
 import { AGGREGATE_CSV_COLUMNS, PLAY_CSV_COLUMNS, PLAYS_LIMIT_MAX, aggregateCsvRecord, aggregatePageOf, csvRecord, playCsvRecord, walkAggregatePages, type AggregatePage } from "./playback-export.js";
 import { CliError } from "./problems.js";
-import { REPORT_MAX_ROWS, appendReportTable, isReportTable, renderReportCsv, tableFromJson, type ReportTable } from "./report-format.js";
+import { readReportPages } from "./report-export.js";
+import { isReportTable, renderReportCsv, tableFromJson, type ReportTable } from "./report-format.js";
 
 /**
  * `project export DIR`: project data in open formats with section outcomes, composed
@@ -203,12 +204,20 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
       }
     }
   };
-  const requiredGet = async (pathName: string): Promise<unknown> => {
+  const requiredGet = async (pathName: string, query?: Record<string, string>): Promise<unknown> => {
     try {
-      return await api.get(pathName);
+      return await api.get(pathName, query);
     } catch (error) {
       throw new RequiredExportReadError(`Could not export ${pathName}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
+  };
+  // An unavailable first page can be a plan restriction. Losing access after
+  // the first page means a started copy failed, even on a 403 or 404.
+  const allPages = async (pathName: string, query: Record<string, string>, key: "cursor" | "before") => {
+    const { items } = await readReportPages(pathName, async (next) => ({
+      body: next ? await requiredGet(pathName, { ...query, [key]: next }) : await api.get(pathName, query),
+    }));
+    return items;
   };
   const requiredList = async (pathName: string): Promise<unknown[]> => {
     try {
@@ -418,18 +427,9 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
     try {
       // The head first: entries chained after it are newer than the anchor.
       const head = asRecord(await api.get("/api/audit/head"));
-      let cursor: string | undefined;
-      const query = options.since === undefined ? {} : { since: `${options.since}T00:00:00Z` };
-      const kept: Array<Record<string, unknown>> = [];
-      for (;;) {
-        // Newest first, page by page; the file is written oldest first.
-        const page = asRecord(await api.get("/api/audit", { limit: "200", ...query, ...(cursor ? { cursor } : {}) }));
-        const items = asArray(page.items);
-        kept.push(...items);
-        const next = typeof page.next_cursor === "string" ? page.next_cursor : undefined;
-        if (!next || items.length === 0) break;
-        cursor = next;
-      }
+      const query: Record<string, string> = { limit: "200" };
+      if (options.since) query.since = `${options.since}T00:00:00Z`;
+      const kept = await allPages("/api/audit", query, "cursor");
       if (kept.length > 0) await handle.write(`${kept.reverse().map((item) => JSON.stringify(item)).join("\n")}\n`);
       await handle.sync();
       await json("log/audit-head.json", head);
@@ -446,6 +446,7 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
   });
 
   const localCsv = async (relative: string, table: ReportTable): Promise<void> => {
+    if (table.truncated) throw new Error(`The report for ${relative} is incomplete. Narrow the export interval with --since and try again.`);
     await writeAtomic(resolveExportPath(root, relative), renderReportCsv(table));
     written.add(relative);
   };
@@ -514,18 +515,8 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
       throw error;
     }
     written.add("data/plays.csv");
-    let alertsTable: ReportTable | undefined;
-    let before: string | undefined;
-    for (let page = 0; page < 60; page++) {
-      const body = await api.get("/api/alerts", { state: "all", limit: "200", ...(before ? { before } : {}) });
-      const part = tableFromJson("alerts_list", "Alerts", body, options.now);
-      if (!alertsTable) alertsTable = part;
-      else appendReportTable(alertsTable, part);
-      const next = body && typeof body === "object" && !Array.isArray(body) ? (body as { next_cursor?: unknown }).next_cursor : undefined;
-      if (typeof next !== "string" || next === "" || alertsTable.rows.length >= REPORT_MAX_ROWS) break;
-      before = next;
-    }
-    await localCsv("data/alerts.csv", alertsTable ?? tableFromJson("alerts_list", "Alerts", { items: [] }, options.now));
+    const alerts = await allPages("/api/alerts", { state: "all", limit: "200" }, "before");
+    await localCsv("data/alerts.csv", tableFromJson("alerts_list", "Alerts", alerts, options.now, Infinity));
     return 3;
   });
 
