@@ -218,9 +218,11 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
   };
   // An unavailable first page can be a plan restriction. Losing access after
   // the first page means a started copy failed, even on a 403 or 404.
+  const getPage = (pathName: string, query: Record<string, string>, continuation: boolean) =>
+    continuation ? requiredGet(pathName, query) : api.get(pathName, query);
   const allPages = async (pathName: string, query: Record<string, string>, key: "cursor" | "before") => {
     const { items } = await readReportPages(pathName, async (next) => ({
-      body: next ? await requiredGet(pathName, { ...query, [key]: next }) : await api.get(pathName, query),
+      body: await getPage(pathName, next ? { ...query, [key]: next } : query, !!next),
     }));
     return items;
   };
@@ -380,7 +382,7 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
       if (options.since === undefined) {
         let after: string | undefined;
         for (;;) {
-          const page = asRecord(await api.get("/api/events", { limit: "200", ...(after ? { after } : {}) }));
+          const page = asRecord(await getPage("/api/events", { limit: "200", ...(after ? { after } : {}) }, !!after));
           const items = asArray(page.items);
           if (items.length > 0) await handle.write(`${items.map((item) => JSON.stringify(item)).join("\n")}\n`);
           const next = typeof page.next_cursor === "string" ? page.next_cursor : undefined;
@@ -389,14 +391,14 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
         }
       } else {
         // From --since on: newest first until the first event before the day, then written oldest first.
-        const from = `${options.since}T00:00:00Z`;
+        const from = Date.parse(`${options.since}T00:00:00Z`);
         const kept: Array<Record<string, unknown>> = [];
         let before: string | undefined;
         for (let done = false; !done;) {
-          const page = asRecord(await api.get("/api/events", { limit: "200", order: "desc", ...(before ? { before } : {}) }));
+          const page = asRecord(await getPage("/api/events", { limit: "200", order: "desc", ...(before ? { before } : {}) }, !!before));
           const items = asArray(page.items);
           for (const item of items) {
-            if (typeof item.at === "string" && item.at < from) {
+            if (typeof item.at === "string" && Date.parse(item.at) < from) {
               done = true;
               break;
             }
@@ -477,7 +479,7 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
   await section("plays and alerts", async () => {
     // Aggregates: follow next_cursor through GET /api/playback JSON pages and write RFC 4180 CSV locally.
     const fetchAggregates = async (cursor?: string): Promise<AggregatePage> =>
-      aggregatePageOf(await api.get("/api/playback", { day_from: uptimeFrom, day_to: today, ...(cursor ? { cursor } : {}) }), "playback aggregates");
+      aggregatePageOf(await getPage("/api/playback", { day_from: uptimeFrom, day_to: today, ...(cursor ? { cursor } : {}) }, !!cursor), "playback aggregates");
     const aggregateRows: string[] = [csvRecord(AGGREGATE_CSV_COLUMNS)];
     for await (const batch of walkAggregatePages(await fetchAggregates(), fetchAggregates)) {
       for (const row of batch) aggregateRows.push(aggregateCsvRecord(row));
@@ -492,17 +494,18 @@ export async function runProjectExport(api: ExportApi, options: ExportOptions): 
     let closed = false;
     try {
       await handle.write(csvRecord(PLAY_CSV_COLUMNS));
-      for (let start = Date.parse(`${since}T00:00:00Z`); start < options.now.getTime(); start += PLAYS_WINDOW_DAYS * DAY_MS) {
+      const firstWindow = Date.parse(`${since}T00:00:00Z`);
+      for (let start = firstWindow; start < options.now.getTime(); start += PLAYS_WINDOW_DAYS * DAY_MS) {
         const end = Math.min(start + PLAYS_WINDOW_DAYS * DAY_MS, options.now.getTime() - 5_000);
         if (end <= start) break;
         let cursor: string | undefined;
         for (;;) {
-          const page = asRecord(await api.get("/api/playback/plays", {
+          const page = asRecord(await getPage("/api/playback/plays", {
             from: new Date(start).toISOString(),
             to: new Date(end).toISOString(),
             limit: String(PLAYS_LIMIT_MAX),
             ...(cursor ? { cursor } : {}),
-          }));
+          }, !!cursor || start > firstWindow));
           const items = asArray(page.items) as unknown as PlaybackPlay[];
           if (items.length > 0) await handle.write(items.map(playCsvRecord).join(""));
           const next = typeof page.next_cursor === "string" && page.next_cursor !== "" ? page.next_cursor : undefined;

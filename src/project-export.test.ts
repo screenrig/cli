@@ -421,12 +421,57 @@ async function listFiles(directory: string): Promise<string[]> {
   return out;
 }
 
+test("lost access while paging events and plays fails the copy and preserves both previous files", async () => {
+  await inTemp(async (directory) => {
+    const options = { directory, media: false, now: NOW };
+    const api = fakeApi({ gets: [], appends: [] });
+    await runProjectExport(api, options);
+    const files = ["log/events.jsonl", "data/plays.csv"];
+    const contents = () => Promise.all(files.map((file) => readFile(path.join(directory, file), "utf8")));
+    const original = await contents();
+    const get = api.get;
+    api.get = async (route, query) => {
+      if ((route === "/api/events" && (query?.after || query?.before)) || (route === "/api/playback/plays" && query?.cursor)) {
+        throw new CliError(makeProblem("forbidden", "Forbidden", 403, "Access changed."));
+      }
+      return get(route, query);
+    };
+    for (const since of [undefined, "2026-10-27"]) {
+      const result = await runProjectExport(api, { ...options, since });
+      assert.deepEqual(result.sections.filter((s) => s.status === "failed").map((s) => s.name), ["event log", "plays and alerts"]);
+      assert.equal(result.failed, 2);
+      assert.deepEqual(await contents(), original);
+      assert.ok(!result.files.some((file) => files.includes(file.path)));
+    }
+  });
+});
+
+test("a refused playback aggregate continuation or later plays window fails the export", async () => {
+  await inTemp(async (directory) => {
+    for (const route of ["/api/playback", "/api/playback/plays"]) {
+      const api = fakeApi({ gets: [], appends: [] });
+      const get = api.get;
+      api.get = async (pathName, query) => {
+        if (pathName !== route) return get(pathName, query);
+        if (route === "/api/playback" && !query?.cursor) return { items: [], next_cursor: "next" };
+        if (query?.from?.startsWith("2026-09-01")) return get(pathName, query);
+        throw new CliError(makeProblem("not_found", "Not found", 404, "No longer available."));
+      };
+      const result = await runProjectExport(api, { directory, media: false, now: NOW });
+      assert.equal(result.sections.find((s) => s.name === "plays and alerts")?.status, "failed", route);
+      assert.equal(result.failed, 1);
+    }
+  });
+});
+
 test("--since bounds the event log to the days from it, oldest first", async () => {
   await inTemp(async (directory) => {
     const calls: Calls = { gets: [], appends: [] };
     const api = fakeApi(calls);
     const events = [
-      { id: "e3", at: "2026-10-28T12:00:00Z" }, { id: "e2", at: "2026-10-27T12:00:00Z" }, { id: "e1", at: "2026-10-01T12:00:00Z" },
+      { id: "e3", at: "2026-10-28T12:00:00Z" }, { id: "e2", at: "2026-10-27T12:00:00Z" },
+      { id: "fraction", at: "2026-10-27T00:00:00.125Z" }, { id: "midnight", at: "2026-10-27T00:00:00Z" },
+      { id: "e1", at: "2026-10-26T23:59:59.999Z" },
     ];
     const wrapped: ExportApi = {
       ...api,
@@ -438,7 +483,7 @@ test("--since bounds the event log to the days from it, oldest first", async () 
     };
     await runProjectExport(wrapped, { directory, media: false, since: "2026-10-27", now: NOW });
     const lines = (await readFile(path.join(directory, "log/events.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { id: string });
-    assert.deepEqual(lines.map((line) => line.id), ["e2", "e3"]);
+    assert.deepEqual(lines.map((line) => line.id), ["midnight", "fraction", "e2", "e3"]);
   });
 });
 
