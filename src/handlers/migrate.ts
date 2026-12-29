@@ -9,6 +9,7 @@ import { successEnvelope } from "../envelope.js";
 import { ExitCode } from "../exit-codes.js";
 import { usageError } from "../problems.js";
 import { UPLOAD_BATCH_DEFAULT_CONCURRENCY, UPLOAD_BATCH_MAX_CONCURRENCY, UPLOAD_BATCH_MIN_CONCURRENCY } from "../media-upload-batch.js";
+import { migrationSummary } from "../migrate/summary.js";
 import { runApply, ONLY_KINDS, type ApplyOptions, type OnlyKind } from "../migrate/apply.js";
 import { chooseDir, describeVendor, findVendor, sortedVendors, vendorHttpFor, vendorLines } from "../migrate/cli.js";
 import { loadCredentials } from "../migrate/credentials.js";
@@ -52,6 +53,10 @@ export const handleMigrateScan = commandHandler(async (args, runtime) => {
     now: runtime.now,
     http: vendorHttpFor(runtime, adapter),
   });
+  if (flagBool(args.flags, "summary")) {
+    const summary = migrationSummary(report);
+    return { output: "summary", envelope: successEnvelope(summary), human: JSON.stringify(summary, null, 2), exitCode: ExitCode.Success };
+  }
   return {
     envelope: successEnvelope({ ...report, dir: dir.dir, scan_file: dir.scanFile }),
     exitCode: ExitCode.Success,
@@ -95,6 +100,7 @@ export const handleMigrateApply = commandHandler(async (args, runtime, resolved)
   };
   const json = !flagBool(args.flags, "human");
   const secrets: string[] = [];
+  const projectId = await migrateProjectId(client, resolved.projectId);
   const result = await runApply({
     runtime,
     client,
@@ -102,7 +108,7 @@ export const handleMigrateApply = commandHandler(async (args, runtime, resolved)
     scan,
     vendorName: adapter.name,
     apiUrl: resolved.apiUrl.replace(/\/+$/, ""),
-    projectId: await migrateProjectId(client, resolved.projectId),
+    projectId,
     openSession: async () => {
       const credentials = await loadCredentials(adapter, credentialsFile !== undefined ? { file: credentialsFile } : {});
       secrets.push(...Object.values(credentials));
@@ -136,6 +142,10 @@ export const handleMigrateApply = commandHandler(async (args, runtime, resolved)
     },
     secrets,
   }, options);
+  if (flagBool(args.flags, "summary")) {
+    const summary = migrationSummary(scan.report, { data: result.data, projectId });
+    return { output: "summary", envelope: successEnvelope(summary), human: JSON.stringify(summary, null, 2), exitCode: result.exitCode };
+  }
   return {
     envelope: successEnvelope(result.data, { request_id: client.requestId, warnings: result.warnings }),
     exitCode: result.exitCode,

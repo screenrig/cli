@@ -1812,3 +1812,38 @@ test("two media that name the same original file upload together and leave the o
     await w.cleanup();
   }
 });
+
+test("dashboard summaries keep source data local and match the scan through plan and import", async () => {
+  const w = await world();
+  try {
+    const scan = await w.h.invoke(["migrate", "scan", "--from", "files", "--files", SIGNAGE, "--dir", "mig", "--summary"]);
+    assert.equal(scan.code, 0, scan.stdout);
+    const inventory = scan.json.data;
+    assert.equal(inventory.schema, "screenrig.migration-summary/v1");
+    assert.equal(inventory.step, "scan");
+    assert.equal(inventory.importable.media, 4);
+    assert.deepEqual(Object.keys(inventory).sort(), ["changed", "found", "importable", "omitted", "scanned_at", "schema", "step", "vendor"]);
+    const plan = await applyFiles(w, ["--dry-run", "--summary"]);
+    assert.equal(plan.code, 0, plan.stdout);
+    assert.deepEqual(w.project.writes(), []);
+    assert.equal(plan.json.data.step, "plan");
+    assert.ok(plan.json.data.bytes > 0);
+    assert.ok(plan.json.data.totals.create > 0);
+    assert.equal(plan.json.data.pairing.pending, 3);
+    const imported = await applyFiles(w, ["--summary"]);
+    assert.equal(imported.code, 0, imported.stdout);
+    assert.equal(imported.json.data.step, "apply");
+    assert.ok(imported.json.data.totals.create > 0);
+    assert.ok(imported.json.data.project_id);
+    assert.equal(plan.json.data.project_id, imported.json.data.project_id);
+    for (const result of [scan, plan, imported]) {
+      assert.deepEqual(Object.keys(result.json).sort(), ["data", "ok", "warnings"]);
+      assert.equal(result.json.data.scanned_at, inventory.scanned_at);
+      assert.deepEqual(result.json.data.importable, inventory.importable);
+      assert.doesNotMatch(result.stdout, /Lobby|Ground floor|\.mp4|\.png|scan\.json|fleet_link_id|source_id|https?:\/\//);
+      assert.ok(!result.stdout.includes(w.cwd));
+    }
+  } finally {
+    await w.cleanup();
+  }
+});

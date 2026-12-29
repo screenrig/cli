@@ -151,7 +151,7 @@ export const GUIDANCE_EXAMPLES: Record<string, string[]> = {
     "app use-release": ["app_APP rel_RELEASE", "app_APP rel_RELEASE --apply"],
     "app copy": ["app_APP --to-project prj_BRANCH"], "app move": ["app_APP --to-project prj_BRANCH --expect-rev 3"],
     "app list": [""], "app show": ["app_APP"], "app delete": ["app_APP"],
-    "media upload": ['./poster.png --tag Lobby --context "Spring poster for the lobby loop; replace it each season."', './lobby-loop.wav --tag Lobby --context-file lobby-loop.md', './menu.png --folder mfd_FOLDER --context "Menu image for the cafe screens."'],
+    "media upload": ['./lobby-tour.mp4 --codec auto --context "A guided tour for the lobby TVs."', './poster.png --tag Lobby --context "Spring poster for the lobby loop; replace it each season."', './lobby-loop.wav --tag Lobby --context-file lobby-loop.md', './menu.png --folder mfd_FOLDER --context "Menu image for the cafe screens."'],
     "media upload-batch": ['uploads.json --state uploads-state.json --context "Photos for the gallery loop; one set per season."', 'uploads.json --folder mfd_FOLDER --context-file batch-context.md'],
     "media replace": ["med_MEDIA ./menu-v2.png", 'med_MEDIA ./intro.mp4 --expect-rev 3 --note "Spring cut"', "med_MEDIA ./intro.mp4 --no-wait"],
     "media versions": ["med_MEDIA", "med_MEDIA --limit 20", "med_MEDIA --limit 20 --cursor CURSOR"],
@@ -207,6 +207,7 @@ export const GUIDANCE_EXAMPLES: Record<string, string[]> = {
     "playlist list": ["", "--templates", "--library", "--library --templates"], "playlist delete": ["pl_PLAYLIST"],
     "playlist revisions": ["pl_PLAYLIST", "pl_PLAYLIST --after CURSOR"],
     "playlist revision show": ["pl_PLAYLIST --revision 3"],
+    "playlist preview": ["pl_PLAYLIST", "pl_PLAYLIST --open"],
     "playlist promote": ["pl_PLAYLIST --revision 3 --expect-rev 9"],
     "screen publish": ["scr_SCREEN lobby.json", 'scr_SCREEN lobby.json --note "Spring menu for the lobby"'],
     "screen pair": ['234567 --name "Lobby screen" --context "Front desk display in the lobby; plays the lobby loop."', 'ABC 234 --context-file screen-context.md', 'ABC 234 --folder sfd_NORTH --context "North entrance display."'],
@@ -402,8 +403,8 @@ export const GUIDANCE_EXAMPLES: Record<string, string[]> = {
     "recovery show": ["RECOVERY_ID"], "recovery reconcile": ["RECOVERY_ID"],
     "reviews list": ["", "--state all", "--kind playlist_change", "--kind protected_change"], "reviews show": ["rvw_REVIEW"], "reviews withdraw": ["rvw_REVIEW"],
     "migrate vendors": ["", "files"],
-    "migrate scan": ["--from files --files ./signage-media", "--from files --files ./signage-media.zip --dir ./old-signage --timezone America/Toronto"],
-    "migrate apply": ["--dry-run", "--dir ./screenrig-migration-files", "--only media,playlists --concurrency 2"],
+    "migrate scan": ["--from files --files ./signage-media --summary", "--from files --files ./signage-media", "--from files --files ./signage-media.zip --dir ./old-signage --timezone America/Toronto"],
+    "migrate apply": ["--dry-run --summary", "--dry-run", "--dir ./screenrig-migration-files", "--only media,playlists --concurrency 2"],
     "migrate pair": ['ABC 234 --screen "Front desk"', "ABC234 --screen 3 --dir ./old-signage"],
 };
 

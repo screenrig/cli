@@ -39,7 +39,7 @@ export function registerMediaCommands(root: Command, bind: CommandActionBinder):
     .option("--no-wait", "Return after acceptance without waiting for processing")
     .option("--poll-ms <MS>", "Set the operation polling interval", positiveInteger("poll-ms"))
     .addOption(new Option("--no-transcode", "Upload accepted source bytes unchanged").conflicts(["codec", "maxFps", "maxEdge", "webpQuality", "preset", "audio"]))
-    .addOption(new Option("--codec <h264|hevc>", "Choose the video codec").choices(["h264", "hevc"]).default("h264").conflicts(["transcode"]))
+    .addOption(new Option("--codec <h264|hevc|auto>", "Choose a video codec. auto makes H.264 and HEVC files for mixed fleets and returns the playlist selector").choices(["h264", "hevc", "auto"]).default("h264").conflicts(["transcode"]))
     .addOption(new Option("--max-fps <N>", "Constant output frame rate; every video is encoded at exactly this rate (default 30, or the preset's)").argParser(positiveNumber("max-fps")).conflicts(["transcode"]))
     .addOption(new Option("--max-edge <PIXELS>", "Fit both edges of a video or image within PIXELS, up to 3840 (default: video fits 1920x1080, images 3840; --max-edge 3840 keeps 4K video)").argParser(positiveInteger("max-edge")).conflicts(["transcode"]))
     .addOption(new Option("--webp-quality <1-100>", "Set WebP quality").argParser(positiveInteger("webp-quality")).conflicts(["transcode"]))

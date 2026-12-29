@@ -16,7 +16,7 @@ import { ExitCode } from "../exit-codes.js";
 import { CliError, makeProblem, unexpectedResponseError, usageError } from "../problems.js";
 import type { CliRuntime } from "../runtime.js";
 import { quotedRevision } from "../if-match.js";
-import { uploadMediaFile } from "../media-upload.js";
+import { uploadCompatibleVideo, uploadMediaFile, type MediaFileUploadInput } from "../media-upload.js";
 import { CREATE_CONTEXT_FLAGS, readContextText } from "../object-context.js";
 import { runMediaUploadBatch, UPLOAD_BATCH_DEFAULT_CONCURRENCY, UPLOAD_BATCH_MAX_CONCURRENCY, UPLOAD_BATCH_MIN_CONCURRENCY } from "../media-upload-batch.js";
 import { MEDIA_FOLDER_ID_PATTERN, clientFor, commandHandler, libraryQuery, humanLines, jsonBody, mediaFolderId, progressReporterFor, requireFlagValue, requireInputFile, resolveDownloadOutput, showWithContext, simpleGet, simpleList, transcodeOptionsFromArgs, type CommandResult } from "../commands.js";
@@ -465,10 +465,11 @@ export async function mediaUpload(args: ParsedArgs, runtime: CliRuntime, client:
 
   // Validate unconditionally so a typo such as --webp-quality 500 is rejected
   // whether or not transcoding runs. The result is unused under --no-transcode.
-  const transcodeOptions = transcodeOptionsFromArgs(args);
+  const automatic = flagString(args.flags, "codec") === "auto";
+  const transcodeOptions = transcodeOptionsFromArgs(automatic ? { ...args, flags: { ...args.flags, codec: "h264" } } : args);
   const folderId = await uploadFolderFromArgs(args, client);
   const context = await readContextText(args, runtime, CREATE_CONTEXT_FLAGS, true);
-  const uploaded = await uploadMediaFile({
+  const input: MediaFileUploadInput = {
     runtime,
     client,
     sourcePath,
@@ -483,7 +484,23 @@ export async function mediaUpload(args: ParsedArgs, runtime: CliRuntime, client:
     timeoutMs: flagNumber(args.flags, "timeout") ?? 120_000,
     pollMs: flagNumber(args.flags, "poll-ms") ?? 1000,
     resumable: flagString(args.flags, "idempotency-key") !== undefined,
-  });
+  };
+  if (automatic) {
+    const { avc, hevc, selector } = await uploadCompatibleVideo(input);
+    const renditions = [avc, hevc].map((file, index) => ({ codec: index ? "hevc" : "h264", media_id: file.mediaId, operation_id: file.operation.id,
+      reused: file.reused, upload: file.upload, transcode: file.transcode, timing: file.timing }));
+    return {
+      envelope: successEnvelope({ media_id: avc.mediaId, id: avc.mediaId, renditions, selector }, {
+        request_id: client.requestId, warnings: [...avc.warnings, ...hevc.warnings],
+      }),
+      exitCode: ExitCode.Success,
+      human: humanLines("Video ready for mixed fleets", [
+        ["H.264", avc.mediaId], ["HEVC", hevc.mediaId], ["playlist selector", JSON.stringify(selector)],
+        ...[...avc.warnings, ...hevc.warnings].map((warning): [string, string] => ["warning", warning.message]),
+      ]),
+    };
+  }
+  const uploaded = await uploadMediaFile(input);
   const mediaId = uploaded.mediaId;
   const data = {
     ...(mediaId ? { media_id: mediaId, id: mediaId } : {}),

@@ -38,8 +38,8 @@ export interface CommandResult {
   envelope: ReturnType<typeof successEnvelope<unknown>>;
   exitCode: ExitCode;
   human: string;
-  /** Help defaults to text; streams have already emitted their output. */
-  output?: "help" | "stream";
+  /** A summary is a portable count report. Keep account context and sign-in notices out of that file. */
+  output?: "help" | "stream" | "summary";
   /**
    * Set when the answer cannot be fetched again except by replay (a webhook
    * signing secret). The saved write key is kept until the output boundary has
@@ -384,12 +384,14 @@ export function commandHandler(
       if (recovery) writeRecoveries.set(runtime, recovery);
       let result = await handler(args, runtime, resolved);
       const expiring = signInExpiryWarning((await readConfigFile(resolved.configPath, { ...runtime.fs, settings: runtime.settings, homedir: runtime.homedir }).catch(() => undefined))?.oauth, runtime.now());
-      if (expiring && result.output !== "stream") {
+      if (expiring && result.output === "summary") {
+        runtime.stderr.write(`${JSON.stringify(expiring)}\n`);
+      } else if (expiring && result.output !== "stream") {
         result = { ...result, envelope: { ...result.envelope, warnings: [...(result.envelope.warnings ?? []), expiring] } };
       }
       const owner = (result.envelope.data as { project_id?: unknown } | undefined)?.project_id;
       if (typeof owner === "string" && owner !== resolved.projectId) clearResultContext(runtime);
-      const context = resultContext(runtime);
+      const context = result.output === "summary" ? undefined : resultContext(runtime);
       const contextual = context ? { ...result, envelope: { ...result.envelope, context }, human: result.output === "stream" ? result.human : `${formatResultContext(runtime)}${result.human ? "\n" + result.human : ""}` } : result;
       if (recovery && result.keepRecoveryUntilOutput) {
         const retainedRecovery = recovery;

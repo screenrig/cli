@@ -1,5 +1,5 @@
 // Command handlers for the dashboard commands, loaded on demand.
-import { apexHost } from "../apex-origin.js";
+import { dashboardOrigin } from "../apex-origin.js";
 import { flagString, type ParsedArgs } from "../command-input.js";
 import { resolveConfig, readConfigFile, withConfigLock, writeConfigAtomic } from "../config.js";
 import { successEnvelope } from "../envelope.js";
@@ -29,12 +29,7 @@ export async function dashboardCommand(
   runtime: CliRuntime,
   resolved: Awaited<ReturnType<typeof resolveConfig>>,
 ): Promise<CommandResult> {
-  const api = new URL(resolved.apiUrl);
-  const hostname = apexHost(api.hostname);
-  if (!hostname || (api.protocol !== "https:" && !(api.protocol === "http:" && api.hostname.endsWith(".localhost")))) {
-    throw usageError("dashboard requires a supported ScreenRig API origin.");
-  }
-  const origin = `${api.protocol}//${hostname}${api.port ? `:${api.port}` : ""}/dashboard/`;
+  const origin = dashboardOrigin(resolved.apiUrl);
   let opened = false;
   try { opened = await (runtime.openUrl?.(origin) ?? Promise.resolve(false)); } catch { /* Fall back to the ordinary origin. */ }
   return {

@@ -107,3 +107,15 @@ test("strip help names the flags, the canvas rule and the levels that cover a re
   assert.match(commandHelp(["screen", "schedule", "set"]).usage, /covers header, footer or side/);
   assert.match(commandHelp(["campaign", "screens"]).usage, /region_not_laid_out/);
 });
+
+test("playlist preview resolves a safe dashboard link, skipping disabled pages and slots without opening a browser", async t => {
+  const transport = new FakeTransport().on("GET", "/api/playlists/pl_MENU", () => ({ status: 200, headers: {},
+    body: { id: "pl_MENU", revision: 5, pages: [{ id: "disabled", visibility: { enabled: false } }, { id: "slot", adslot_id: "ad_1" }, { id: "pg_menu" }] } }));
+  const invoke = await regionCli(t, transport);
+  const result = await invoke(["--json", "playlist", "preview", "pl_MENU"]);
+  assert.equal(result.code, 0, result.output);
+  assert.deepEqual(JSON.parse(result.output).data, {
+    playlist_id: "pl_MENU", revision: 5, page_id: "pg_menu", opened: false,
+    url: "https://screenrig.ai/dashboard/playlists/pl_MENU/pages/pg_menu/edit?preview=loop&revision=5",
+  });
+});

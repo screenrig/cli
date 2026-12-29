@@ -189,6 +189,7 @@ test("root help is compact and every command is discoverable through immediate c
     "playlist rename",
     "playlist export",
     "playlist import",
+    "playlist preview",
     "playlist show",
     "playlist list",
     "playlist fields",

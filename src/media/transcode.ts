@@ -81,13 +81,7 @@ function imageMaxEdge(options: TranscodeOptions): number {
   return options.maxEdge ?? MAX_EDGE;
 }
 
-/**
- * H.264 High is the default because ScreenRig stores exactly one rendition per
- * media object and the layout contract carries no codec parameter, so there is
- * no per-client fallback. A browser that cannot decode H.265 does not fall back
- * to anything; it stalls. H.265 stays available through `--codec hevc` for
- * fleets known to be native-only.
- */
+/** One media object holds one codec. Mixed fleets use two independently reusable uploads. */
 export const DEFAULT_CODEC: TranscodeCodec = "h264";
 
 /** Source families the CLI recognizes before it decides what to run. */

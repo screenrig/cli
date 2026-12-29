@@ -5,6 +5,7 @@ import { replacePlaylistRelease } from "../playlist-release.js";
 import { assertOutputAvailable, readAuthoringJson, writeAuthoringJson, writeOutputFile } from "../authoring-input.js";
 import { playlistAnswerWarnings, playlistWarnings, withoutAnswerWarnings } from "../playlist-warnings.js";
 import { editablePlaylist, isAdSlotPage, preparePlaylist, shortApplicationPageWarning, targetDimensions } from "../playlist-authoring.js";
+import { dashboardOrigin } from "../apex-origin.js";
 import { callPlaylist } from "../playlist-api.js";
 import { playlistInUseProblem } from "../screen-control.js";
 import { createHash } from "node:crypto";
@@ -72,6 +73,29 @@ export const handlePlaylistList = commandHandler(async (args, runtime, resolved)
     }
   }
   return result;
+}, true);
+
+// This ordinary dashboard link never contains a credential or grants a project switch.
+export const handlePlaylistPreview = commandHandler(async (args, runtime, resolved) => {
+  const id = args.positionals[2];
+  if (!id || !RESOURCE_ID_PATTERNS.playlist.test(id)) throw usageError("playlist preview requires a playlist id.");
+  const origin = dashboardOrigin(resolved.apiUrl);
+  const client = clientFor(runtime, args, resolved.apiUrl, requireToken(resolved.token));
+  const response = await callPlaylist(client, { method: "GET", id });
+  const item = response.body as { id: string; revision: number; pages?: { id: string; adslot_id?: string; visibility?: { enabled?: boolean } }[] };
+  if (item.id !== id || !Number.isSafeInteger(item.revision) || item.revision < 1) throw usageError("Playlist response has invalid identity or revision.");
+  const page = item.pages?.find(value => !value.adslot_id && value.visibility?.enabled !== false);
+  if (!page?.id || page.id === "." || page.id === "..") throw usageError("The playlist has no enabled page to preview.");
+  const url = `${origin}playlists/${encodeURIComponent(id)}/pages/${encodeURIComponent(page.id)}/edit?preview=loop&revision=${item.revision}`;
+  let opened = false;
+  if (flagBool(args.flags, "open")) {
+    try { opened = await (runtime.openUrl?.(url) ?? Promise.resolve(false)); } catch { /* A headless agent still gets the link. */ }
+  }
+  return {
+    envelope: successEnvelope({ playlist_id: id, revision: item.revision, page_id: page.id, url, opened }, { request_id: client.requestId }),
+    exitCode: ExitCode.Success,
+    human: humanLines(opened ? "Opened playlist preview" : "Sign in to the dashboard to preview the loop", [["url", url]]),
+  };
 }, true);
 
 export const handlePlaylistShow = commandHandler(async (args, runtime, resolved) => {

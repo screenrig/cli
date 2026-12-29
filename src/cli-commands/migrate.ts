@@ -38,6 +38,7 @@ export function registerMigrateCommands(root: Command, bind: CommandActionBinder
     .option("--files <PATH>", "A folder or .zip of the originals the system's API cannot hand out")
     .option("--credentials <FILE>", "NAME=VALUE lines holding the vendor's key")
     .option("--dir <DIR>", "The migration directory (default ./screenrig-migration-VENDOR)")
+    .option("--summary", "Print a dashboard migration summary with counts, without source names, paths or URLs")
     .action(bind(handleMigrateScan));
 
   migrate.command("apply").description("Import what the scan found: media, playlists, waiting screens and campaigns; safe to rerun")
@@ -49,6 +50,7 @@ export function registerMigrateCommands(root: Command, bind: CommandActionBinder
     .option("--credentials <FILE>", "NAME=VALUE lines holding the vendor's key, for downloads from the vendor")
     .option("--concurrency <N>", "Media imported at once, 1 to 8 (default 4)", positiveInteger("concurrency"))
     .option("--no-transcode", "Upload accepted source bytes unchanged")
+    .option("--summary", "Print a dashboard migration summary with counts, without source names, paths or URLs")
     .action(bind(handleMigrateApply));
 
   migrate.command("pair").description("Pair a Player code to one waiting screen, under its old name, playlist, time zone and tags")

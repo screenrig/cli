@@ -459,7 +459,7 @@ function validateSelector(
     ids = [string(selector, "media_id", name, 256, MEDIA_ID_PATTERN)];
     if (selector.one_at_a_time !== undefined && selector.one_at_a_time !== false) throw usageError(`${name}.one_at_a_time must be false for by:id.`);
   } else if (selector.by === "ids") {
-    exact(selector, ["by", "media_ids", "one_at_a_time"], name);
+    exact(selector, ["by", "media_ids", "one_at_a_time", "renditions"], name);
     if (!Array.isArray(selector.media_ids) || selector.media_ids.length < 1 || selector.media_ids.length > 1024 ||
       new Set(selector.media_ids).size !== selector.media_ids.length ||
       selector.media_ids.some((id) => typeof id !== "string" || !MEDIA_ID_PATTERN.test(id))) {
@@ -467,6 +467,9 @@ function validateSelector(
     }
     optionalBoolean(selector, "one_at_a_time", name);
     ids = selector.media_ids as string[];
+    if (selector.renditions !== undefined && (selector.renditions !== true || primitive !== "video" || ids.length !== 2 || selector.one_at_a_time !== true)) {
+      throw usageError(`${name}.renditions requires an H.264 and HEVC video pair with one_at_a_time true.`);
+    }
   } else {
     throw usageError(`${name} must be snapshotted to by:id or by:ids.`);
   }

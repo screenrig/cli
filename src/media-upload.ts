@@ -15,7 +15,7 @@ import { classifySource, transcodeForUpload, type TranscodeOptions, type Transco
 import { assertDeclaredTypeMatchesBytes, sniffMediaContainer } from "./media/sniff.js";
 import { projectVideoBytes, videoLimitText } from "./media/video-limit.js";
 import { readWebpContainer } from "./media/webp.js";
-import { CliError, makeProblem, usageError } from "./problems.js";
+import { CliError, makeProblem, unexpectedResponseError, usageError } from "./problems.js";
 import {
   fetchSignedRawPut, SIGNED_PUT_ANSWER_MS, SIGNED_PUT_IDLE_MS, type CliRuntime, type SignedRawPut, type SignedRawPutResponse,
 } from "./runtime.js";
@@ -414,7 +414,7 @@ export function deriveCommitIdempotencyKey(base: string): string {
 }
 
 /** The key of the request that finishes a declared upload: the commit, or for a replacement the replace. */
-function deriveStepIdempotencyKey(base: string, step: "commit" | "replace"): string {
+function deriveStepIdempotencyKey(base: string, step: "commit" | "replace" | "h264" | "hevc"): string {
   if (!isValidIdempotencyKey(base)) throw usageError(`Invalid base idempotency key for media ${step}.`);
   const derived = createHash("sha256").update(`screenrig.media.${step}\0`).update(base).digest("base64url");
   if (derived === base || !isValidIdempotencyKey(derived)) throw usageError(`Could not derive media ${step} idempotency key.`);
@@ -959,5 +959,41 @@ export async function uploadMediaFile(input: MediaFileUploadInput): Promise<Medi
     };
   } finally {
     await cleanupPreparedMediaFile(preparedFile);
+  }
+}
+
+/** Produce two encodes from one stable source. Per-codec keys make a retry
+ * safe if the second transfer fails after the first one is already ready. */
+export async function uploadCompatibleVideo(input: MediaFileUploadInput, upload = uploadMediaFile) {
+  if (input.noTranscode || input.noWait || input.replace || classifySource(input.sourcePath, input.explicitContentType) !== "video") {
+    throw usageError("--codec auto needs one video with transcoding and processing enabled.");
+  }
+  const source = await hashLocalMediaFile(input.sourcePath);
+  const send = async (codec: "h264" | "hevc") => {
+    await assertMediaSourceUnchanged(input.sourcePath, source);
+    const result = await upload({
+      ...input, requireMedia: true, transcodeOptions: { ...input.transcodeOptions, codec },
+      idempotencyKey: deriveStepIdempotencyKey(input.idempotencyKey ?? input.client.idempotencyKey, codec),
+    });
+    await assertMediaSourceUnchanged(input.sourcePath, source);
+    if (!result.mediaId || result.media?.id !== result.mediaId || result.media.primitive !== "video") {
+      throw unexpectedResponseError(`Could not confirm the processed ${codec} video.`);
+    }
+    return result;
+  };
+  const avc = await send("h264");
+  try {
+    const hevc = await send("hevc");
+    const a = avc.media!;
+    const b = hevc.media!;
+    if (avc.mediaId === hevc.mediaId || !/(?:^|,\s*)avc[13](?:[.,]|$)/i.test(String(a.codecs)) ||
+        !/(?:^|,\s*)(?:hvc1|hev1)(?:[.,]|$)/i.test(String(b.codecs)) || a.width !== b.width || a.height !== b.height ||
+        typeof a.duration_ms !== "number" || typeof b.duration_ms !== "number" || Math.abs(a.duration_ms - b.duration_ms) > 250) {
+      throw unexpectedResponseError("The processed video files do not form an H.264 and HEVC pair. Check their codecs, dimensions and lengths.");
+    }
+    return { avc, hevc, selector: { by: "ids", media_ids: [avc.mediaId, hevc.mediaId], one_at_a_time: true, renditions: true } };
+  } catch (error) {
+    if (error instanceof CliError) error.warnings.push({ code: "renditions_incomplete", message: `The H.264 video ${avc.mediaId} is ready. Retry the upload to finish the pair.` });
+    throw error;
   }
 }

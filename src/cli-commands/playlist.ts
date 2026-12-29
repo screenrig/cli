@@ -1,7 +1,7 @@
 import { addTransferOptions, NOTE_HELP, positiveInteger, reviewNoteOption, revision } from "./options.js";
 import { handleProjectTransfer } from "../handlers/project-transfer.js";
 import type { CommandActionBinder } from "./types.js";
-import { handlePlaylistReplaceRelease, handlePlaylistInit, handlePlaylistValidate, handlePlaylistCreate, handlePlaylistUpdate, handlePlaylistPatch, handlePlaylistExport, handlePlaylistImport, handlePlaylistShow, handlePlaylistList, handlePlaylistDelete } from "../handlers/playlist.js";
+import { handlePlaylistReplaceRelease, handlePlaylistInit, handlePlaylistValidate, handlePlaylistCreate, handlePlaylistUpdate, handlePlaylistPatch, handlePlaylistExport, handlePlaylistImport, handlePlaylistPreview, handlePlaylistShow, handlePlaylistList, handlePlaylistDelete } from "../handlers/playlist.js";
 import { type Command, Option } from "commander";
 import { addCommandNotes, addCommandExamples, requireOptionGroup } from "./notes.js";
 import { handlePlaylistPromote, handlePlaylistRevisions, handlePlaylistRevisionShow } from "../playlist-revisions.js";
@@ -143,6 +143,11 @@ export function registerPlaylistCommands(root: Command, bind: CommandActionBinde
     .option("--note <TEXT>", NOTE_HELP, reviewNoteOption)
     .action(bind(handlePlaylistImport));
   requireOptionGroup(importCommand, "requires", ["--expect-rev", "--update"]);
+
+  playlist.command("preview").description("Get the signed-in dashboard link for a muted preview of the enabled pages")
+    .argument("<id>", "Playlist identifier")
+    .option("--open", "Open the preview in a browser")
+    .action(bind(handlePlaylistPreview));
 
   const show = playlist.command("show").description("Inspect a playlist or write an editable document")
     .option("--output <FILE>", "Create an editable playlist file; report its revision on stdout")

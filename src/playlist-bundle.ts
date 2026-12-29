@@ -445,7 +445,7 @@ function normalizedMediaSelector(input: unknown): JsonRecord {
   if (new Set(ids).size !== ids.length) throw usageError("Playlist contains duplicate resolved media ids in one selector.");
   const oneAtATime = selector.one_at_a_time === true;
   if (ids.length === 1 && !oneAtATime) return { by: "id", media_id: ids[0] };
-  return { by: "ids", media_ids: ids, one_at_a_time: oneAtATime };
+  return { by: "ids", media_ids: ids, one_at_a_time: oneAtATime, ...(selector.renditions === true ? { renditions: true } : {}) };
 }
 
 function cloneJson<T>(value: T): T {
