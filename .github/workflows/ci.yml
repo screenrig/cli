@@ -20,13 +20,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22.24.0"
+          node-version: "26"
           package-manager-cache: false
-      - name: Use an npm CLI that enforces devEngines and allowScripts
-        run: npm install --global npm@11.21.3
       - name: Verify public repository boundary and complete history
         run: python3 scripts/check-public-repo.py
       - name: Install dependencies
@@ -36,6 +35,7 @@ jobs:
           npm run check
           npm run smoke:mock
           npm run pack:dry
+          npm run check:npm-install
       - name: Build npm artifact
         run: bash scripts/package-release.sh "${RUNNER_TEMP}/screenrig-cli.tgz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -56,23 +56,31 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
           fetch-tags: true
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22.24.0"
+          node-version: "26"
           package-manager-cache: false
-      - name: Use an npm CLI that enforces devEngines and allowScripts
-        run: npm install --global npm@11.21.3
       - name: Install dependencies
         run: npm ci
       - name: Build
         run: npm run build
-      - name: Tag this commit and stamp the distributing artifact
+      - name: Tag this commit
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: "!gh auth git-credential"
         run: |
           version="$(node scripts/calver.mjs tag)"
-          export SCREENRIG_VERSION="${version}"
-          bash scripts/package-release.sh "${RUNNER_TEMP}/screenrig-cli.tgz"
+          printf 'version=%s\n' "${version}" >> "${GITHUB_OUTPUT}"
+      - name: Stamp the distributing artifact
+        env:
+          SCREENRIG_VERSION: ${{ steps.tag.outputs.version }}
+        run: bash scripts/package-release.sh "${RUNNER_TEMP}/screenrig-cli.tgz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: screenrig-cli
@@ -86,6 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Install checksum-pinned Gitleaks
         env:
@@ -116,15 +125,20 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run build
+      - run: npm pack
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22.24.0"
           package-manager-cache: false
-      - name: Use an npm CLI that enforces devEngines and allowScripts
-        run: npm install --global npm@11.21.3
-      - run: npm ci
-      - run: npm run build
       - name: Verify saved login and doctor on Windows
         if: runner.os == 'Windows'
         run: node --test --test-name-pattern="login --no-wait prints|doctor reads an existing config" dist/oauth.test.js dist/cli.test.js
-      - run: npm run check:npm-install
+      - run: node scripts/check-npm-install.mjs --packed

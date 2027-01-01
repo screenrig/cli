@@ -35,15 +35,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
           ref: ${{ env.RELEASE_TAG }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24.24.0"
+          node-version: "26"
           registry-url: https://registry.npmjs.org/
           package-manager-cache: false
-      - name: Use an npm CLI with provenance support
-        run: npm install --global npm@11.21.3
       - name: Verify immutable release identity
         id: package
         run: |
@@ -114,6 +113,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ env.RELEASE_TAG }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -131,15 +131,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 0
           fetch-tags: true
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24.24.0"
+          node-version: "26"
           package-manager-cache: false
-      - name: Use an npm CLI that enforces devEngines and allowScripts
-        run: npm install --global npm@11.21.3
       - run: npm ci
       - run: npm run build
       - name: Build stable offline CLI archive and checksum
