@@ -35,9 +35,11 @@ function successfulEnvelope(args, cwd, environment) {
   return envelope;
 }
 
+// CI packs on the development runtime, then checks that same archive with the oldest supported consumer.
+const packedHere = process.argv.length === 3 && process.argv[2] === "--packed";
 let requestedSpec;
 if (process.argv.length === 4 && process.argv[2] === "--spec") requestedSpec = process.argv[3];
-else if (process.argv.length !== 2) throw new Error("usage: check-npm-install.mjs [--spec screenrig@VERSION]");
+else if (!packedHere && process.argv.length !== 2) throw new Error("usage: check-npm-install.mjs [--packed | --spec screenrig@VERSION]");
 
 let expectedVersion;
 if (requestedSpec) {
@@ -61,7 +63,7 @@ try {
     `${JSON.stringify({ name: "screenrig-clean-install-smoke", version: "0.0.0", private: true }, null, 2)}\n`,
   );
 
-  let spec = requestedSpec;
+  let spec = packedHere ? path.join(root, `${packageJson.name}-${packageJson.version}.tgz`) : requestedSpec;
   const environment = { ...process.env, NPM_CONFIG_CACHE: cache };
   delete environment.SCREENRIG_VERSION;
   if (!spec) {

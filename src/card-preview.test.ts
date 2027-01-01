@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readdir, rm } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { inflateSync } from "node:zlib";
@@ -103,7 +103,7 @@ test("a card with no model draws with the engine the index links, fetched, verif
   t.after(() => rm(directory, { recursive: true, force: true }));
   // An index that still links wasm2js: the preview fetches and configures the wasm only.
   const runtime = stubPublicRenderer(t, directory, ENGINE_RENDERER, { engine: true, stale: true });
-  await withCardPreview({ apiUrl: "https://example.test", runtime }, async renderer => {
+  await withCardPreview({ apiUrl: "https://api.screenrig.ai", runtime }, async renderer => {
     const answer = await renderer.render({ card: "clock", width: 320, height: 180 });
     assert.deepEqual([...decodePng(answer.png).data.subarray(0, 3)], [0x33, 0xaa, 0x55]);
   });
@@ -114,18 +114,72 @@ test("a card with no model draws with the engine the index links, fetched, verif
   assert.ok(cached.includes(createHash("sha256").update(ENGINE_WASM).digest("hex")));
 });
 
+test("a custom API cannot nominate a renderer without an independent index digest", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("untrusted origin"));
+  const runtime = { ...processRuntime(), settings: {} };
+  for (const apiUrl of ["https://api.other.test", "https://api.screenrig.ai:444", "https://api.user.apps.screenrig.ai", "https://api.screenrig.ai.example.org"]) {
+    await assert.rejects(withCardPreview({ apiUrl, runtime }, async () => assert.fail("no browser")), /SCREENRIG_CARDS_INDEX_SHA256/);
+  }
+  for (const apiUrl of ["http://api.screenrig.ai", "https://name@api.screenrig.ai"]) {
+    await assert.rejects(withCardPreview({ apiUrl, runtime }, async () => assert.fail("no browser")), /HTTPS renderer/);
+  }
+  const settings = { SCREENRIG_CARDS_INDEX_SHA256: "invalid" };
+  await assert.rejects(withCardPreview({ apiUrl: "https://api.screenrig.ai", runtime: { ...runtime, settings } }, async () => assert.fail("no browser")), /lowercase hexadecimal/);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("check the exact index bytes before parsing metadata or touching the renderer cache", async t => {
+  const body = '{"web":{}}\n';
+  const digest = createHash("sha256").update(body).digest("hex");
+  const settings = { SCREENRIG_CARDS_INDEX_SHA256: digest };
+  const runtime = { ...processRuntime(), settings, homedir: () => assert.fail("must not open cache") };
+  const origins: string[] = [];
+  let served = body;
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    assert.equal(init.redirect, "error");
+    assert.equal(url.pathname, "/cards/index.json");
+    origins.push(url.origin);
+    return new Response(served);
+  });
+  const preview = (apiUrl: string) => withCardPreview({ apiUrl, runtime }, async () => assert.fail("no browser"));
+  await assert.rejects(preview("https://api.example.test"), /no web renderer/);
+  served = body.trim();
+  await assert.rejects(preview("https://api.example.test"), /does not match/);
+  await assert.rejects(preview("https://api.screenrig.ai"), /does not match/);
+  served = " ".repeat(4 * 1024 * 1024 + 1);
+  await assert.rejects(preview("https://api.screenrig.ai"), /size limit/);
+  assert.deepEqual(origins, ["https://example.test", "https://example.test", "https://screenrig.ai", "https://screenrig.ai"]);
+});
+
+test("preview restores a corrupted renderer from verified bytes and rechecks it on reuse", async t => {
+  const directory = await testTemp("card-preview-cache-");
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const cache = path.join(directory, ".cache", "screenrig", "preview");
+  await mkdir(cache, { recursive: true });
+  const file = path.join(cache, createHash("sha256").update(ENGINE_RENDERER).digest("hex"));
+  await writeFile(file, "changed");
+  const runtime = stubPublicRenderer(t, directory, ENGINE_RENDERER, { engine: true, tamper: "/cards/_web/cardml_core.wasm" });
+  const preview = () => withCardPreview({ apiUrl: "https://api.screenrig.ai", runtime }, async () => assert.fail("no browser"));
+  await assert.rejects(preview(), /failed its digest/);
+  assert.equal(await readFile(file, "utf8"), ENGINE_RENDERER);
+  assert.ok(runtime.requested.includes("/cards/renderer.js"));
+  runtime.requested.length = 0;
+  await assert.rejects(preview(), /failed its digest/);
+  assert.deepEqual(runtime.requested, ["/cards/index.json", "/cards/_web/cardml_core.wasm"]);
+});
+
 test("an engine file that fails its digest stops the preview before a browser starts", async t => {
   const directory = await testTemp("card-preview-engine-bad-");
   t.after(() => rm(directory, { recursive: true, force: true }));
   const runtime = stubPublicRenderer(t, directory, ENGINE_RENDERER, { engine: true, tamper: "/cards/_web/cardml_core.wasm" });
-  await assert.rejects(withCardPreview({ apiUrl: "https://example.test", runtime }, async () => assert.fail("no browser")), /failed its digest/);
+  await assert.rejects(withCardPreview({ apiUrl: "https://api.screenrig.ai", runtime }, async () => assert.fail("no browser")), /failed its digest/);
 });
 
 test("a malformed engine link is refused", async t => {
   const directory = await testTemp("card-preview-engine-link-");
   t.after(() => rm(directory, { recursive: true, force: true }));
   t.mock.method(globalThis, "fetch", async () => Response.json({ web: { script: { src: "/cards/a.js", sha256: "0".repeat(64) }, sandbox: { src: "/cards/b.js", sha256: "0".repeat(64) }, fonts: { src: "/cards/c.css", sha256: "0".repeat(64) }, engine: { wasm: { sha256: "0".repeat(64) } } } }));
-  await assert.rejects(withCardPreview({ apiUrl: "https://example.test", runtime: { ...processRuntime(), homedir: () => directory } }, async () => assert.fail("no browser")), /Invalid public renderer asset reference/);
+  await assert.rejects(withCardPreview({ apiUrl: "https://api.screenrig.ai", runtime: { ...processRuntime(), homedir: () => directory } }, async () => assert.fail("no browser")), /Invalid public renderer asset reference/);
 });
 
 test("a card of an index with no engine draws as before, with nothing configured for the engine", browser, async t => {
@@ -137,7 +191,7 @@ test("a card of an index with no engine draws as before, with nothing configured
     mount(element,options){element.style.background=window.configured==='cardmlSandbox'?'#33aa55':'#cc3300';options.onReady();return {};}
   };`;
   const runtime = stubPublicRenderer(t, directory, script);
-  await withCardPreview({ apiUrl: "https://example.test", runtime }, async renderer => {
+  await withCardPreview({ apiUrl: "https://api.screenrig.ai", runtime }, async renderer => {
     const answer = await renderer.render({ card: "clock", width: 320, height: 180 });
     const pixels = decodePng(answer.png).data;
     assert.deepEqual([...pixels.subarray(0, 3)], [0x33, 0xaa, 0x55]);
@@ -170,7 +224,7 @@ test("standalone card pixels occupy the reported layout rectangle, as in a playl
     mount(element,options){element.style.background='#cc3300';options.onReady();return {}}
   };`;
   const runtime = stubPublicRenderer(t, directory, script);
-  await withCardPreview({ apiUrl: "https://example.test", runtime }, async renderer => {
+  await withCardPreview({ apiUrl: "https://api.screenrig.ai", runtime }, async renderer => {
     const rect = { x: 100, y: 200, width: 400, height: 300 };
     const cases: Array<{ input: Partial<CardPreviewInput>; expected: { x: number; y: number; w: number; h: number; rotation: number } }> = [
       ...Object.entries(boxes).map(([layout, expected]) => ({ input: { layout, anchor: "bottom-right" }, expected })),
@@ -230,6 +284,10 @@ test("card preview escapes HTML attributes and rejects unsafe renderer asset ref
     "/cards/fonts.css' onclick='evil()",
     "/cards/foo bar.js",
     "/cards/../evil.js",
+    "/cards/inner/../renderer.js",
+    "/cards/%2e%2e/external.js",
+    "/cards/renderer.js?other",
+    "/cards/fonts.css#script",
     "/other/renderer.js",
   ]) {
     assert.throws(() => validateRendererAssetSrc(badSrc, origin), /Invalid public renderer asset reference/);
@@ -247,7 +305,7 @@ test("card preview escapes HTML attributes and rejects unsafe renderer asset ref
   }));
   const runtime = { ...processRuntime(), homedir: () => directory, settings: { ...process.env, TMPDIR: directory } };
   await assert.rejects(
-    () => withCardPreview({ apiUrl: "https://api.example.test", runtime }, async () => undefined),
+    () => withCardPreview({ apiUrl: "https://api.screenrig.ai", runtime }, async () => undefined),
     /Invalid public renderer asset reference/,
   );
 });

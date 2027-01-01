@@ -8,8 +8,8 @@ never publish from a laptop or the ordinary `main` workflow.
 
 The publish step authenticates with the repository Actions secret
 `NPM_PUBLISH_TOKEN`, a granular npm token with publish rights on `screenrig`;
-npm generates provenance from the job's OIDC identity. The workflow pins npm
-11.21.3.
+npm generates provenance from the job's OIDC identity. Build and release jobs use the npm bundled with Node.js 26. The clean-install
+checks still run on the oldest supported consumer runtime.
 
 ## Versioning
 

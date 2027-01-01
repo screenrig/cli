@@ -49,7 +49,7 @@
   "devEngines": {
     "runtime": {
       "name": "node",
-      "version": "^22.24.0 || ^24.24.0 || >=26.15.0",
+      "version": "^26",
       "onFail": "error"
     },
     "packageManager": {

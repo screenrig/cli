@@ -189,6 +189,17 @@ or `SCREENRIG_CONFIG`; `SCREENRIG_API_URL` and `--api-url` override the API URL
 (HTTPS, or http for loopback and `*.localhost`). A stored credential works only
 against the origin it was issued for, so keep one profile per environment.
 
+For `card preview`, the CLI fetches the public renderer index over HTTPS
+from the screenRIG site for your API. It checks every downloaded or cached
+renderer file against the index before opening a local Chromium or Chrome
+profile. The page receives those files through a private connection to the CLI
+and has no access to your API credentials.
+
+To verify the index independently, set `SCREENRIG_CARDS_INDEX_SHA256` to the
+lowercase SHA-256 of the exact `/cards/index.json` bytes from a trusted release
+record. A custom renderer requires this value. Update it when you approve a new
+renderer. The built-in local development profile uses the local server.
+
 - `screenrig agent enroll --email ADDRESS --organization NAME` starts a new
   project. Other commands do not enroll and exit 3 with `not_enrolled`. Add
   `--setup-code CODE` when the website's setup prompt shows a setup code; it

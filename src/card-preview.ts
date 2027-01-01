@@ -4,6 +4,7 @@ import path from "node:path";
 import type { ApiClient } from "./client.js";
 import type { CliRuntime } from "./runtime.js";
 import { apexHost } from "./apex-origin.js";
+import { LOCAL_DEV_API_URL } from "./config.js";
 import { withPreviewBrowser, type PreviewAsset, type PreviewBrowser } from "./headless-preview.js";
 import { CliError, usageError } from "./problems.js";
 
@@ -29,6 +30,7 @@ const ASSET_TYPES: Record<string, string> = { ".js": "text/javascript", ".css": 
  * index links one, the WebAssembly engine that draws a card with no model.
  */
 function rendererLinks(web: Json): { links: Json[]; engine: { wasm: string } | undefined } {
+  if (web.font_files !== undefined && !Array.isArray(web.font_files)) throw usageError("Invalid public renderer asset reference.");
   const engine = web.engine;
   if (engine !== undefined && (!engine || typeof engine.wasm?.src !== "string")) throw usageError("Invalid public renderer asset reference.");
   return {
@@ -49,11 +51,11 @@ export function escapeHtmlAttr(value: string): string {
 
 /** Validate a renderer asset reference from `/cards/index.json` against safe `/cards/` paths. */
 export function validateRendererAssetSrc(src: unknown, origin: URL): string {
-  if (typeof src !== "string" || !/^\/cards\/[^\s"'<>`\\]+$/.test(src)) {
+  if (typeof src !== "string" || !/^\/cards\/[a-z0-9._/-]+$/.test(src)) {
     throw usageError("Invalid public renderer asset reference.");
   }
   const resolved = new URL(src, origin);
-  if (resolved.origin !== origin.origin || !resolved.pathname.startsWith("/cards/")) {
+  if (resolved.origin !== origin.origin || resolved.pathname !== src) {
     throw usageError("Invalid public renderer asset reference.");
   }
   return resolved.pathname;
@@ -103,29 +105,68 @@ export function buildCardPreviewHtml(options: {
         </script></body></html>`;
 }
 
+const ASSET_LIMIT = 32 * 1024 * 1024;
+const INDEX_LIMIT = 4 * 1024 * 1024;
+const SHA256 = /^[a-f0-9]{64}$/;
+
+// A custom API URL must not silently select arbitrary code to receive project data.
+function rendererOrigin(apiUrl: string, digest: string | undefined): URL {
+  const api = new URL(apiUrl);
+  const local = api.origin === LOCAL_DEV_API_URL;
+  if (api.username || api.password || (!local && api.protocol !== "https:")) {
+    throw usageError("Card previews require an HTTPS renderer origin without credentials.");
+  }
+  const host = apexHost(api.hostname);
+  const official = host && !api.port && /^(?:[a-z0-9-]+\.)?screenrig\.ai$/.test(host);
+  if (digest === undefined && !official && !local) {
+    throw usageError("For a custom renderer, set SCREENRIG_CARDS_INDEX_SHA256 to the independently verified SHA-256 of /cards/index.json.");
+  }
+  if (digest !== undefined && !SHA256.test(digest)) {
+    throw usageError("SCREENRIG_CARDS_INDEX_SHA256 must be a 64-digit lowercase hexadecimal SHA-256.");
+  }
+  if (host) api.hostname = host;
+  return api;
+}
+
+async function rendererBytes(response: Response, limit: number) {
+  if (!response.body) throw usageError("Empty public card renderer response.");
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.byteLength;
+    if (size > limit) throw usageError("Public card renderer response exceeds its size limit.");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
+}
+
 /** Public renderer bytes are verified before a local browser ever sees project data. */
 export async function withCardPreview<T>(options: { apiUrl: string; runtime: CliRuntime; client?: ApiClient }, work: (renderer: LocalCardPreview) => Promise<T>): Promise<T> {
-  const origin = new URL(options.apiUrl);
-  origin.hostname = apexHost(origin.hostname) ?? origin.hostname;
+  const digest = options.runtime.settings.SCREENRIG_CARDS_INDEX_SHA256;
+  const origin = rendererOrigin(options.apiUrl, digest);
   const response = await fetch(new URL("/cards/index.json?local-preview=" + Date.now(), origin), { signal: AbortSignal.timeout(30_000), redirect: "error" });
   if (!response.ok) throw usageError(`Cannot load the public card renderer (${response.status}).`);
-  const index = await response.json() as Json;
-  if (!index.web?.script || !index.web?.sandbox || !index.web?.fonts) throw usageError("The public cards index has no web renderer.");
+  const indexBytes = await rendererBytes(response, INDEX_LIMIT);
+  if (digest !== undefined && createHash("sha256").update(indexBytes).digest("hex") !== digest) {
+    throw usageError("The public cards index does not match SCREENRIG_CARDS_INDEX_SHA256.");
+  }
+  const index = JSON.parse(indexBytes.toString("utf8")) as Json;
+  if (!index?.web?.script || !index.web?.sandbox || !index.web?.fonts) throw usageError("The public cards index has no web renderer.");
   const assets = new Map<string, PreviewAsset>();
   const cache = path.join(options.runtime.homedir(), ".cache", "screenrig", "preview");
   await mkdir(cache, { recursive: true, mode: 0o700 });
   const { links, engine } = rendererLinks(index.web);
   for (const link of links) {
-    const pathname = validateRendererAssetSrc(link.src, origin);
-    if (typeof link.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(link.sha256)) throw usageError("Invalid public renderer asset reference.");
+    const pathname = validateRendererAssetSrc(link?.src, origin);
+    if (assets.has(pathname) || typeof link.sha256 !== "string" || !SHA256.test(link.sha256)) throw usageError("Invalid public renderer asset reference.");
     const filename = path.join(cache, link.sha256);
     let bytes = await readFile(filename).catch(() => undefined);
-    const valid = (value: Buffer): boolean => createHash("sha256").update(value).digest("hex") === link.sha256;
+    const valid = (value: Buffer): boolean => value.length <= ASSET_LIMIT && createHash("sha256").update(value).digest("hex") === link.sha256;
     if (!bytes || !valid(bytes)) {
       const answer = await fetch(new URL(link.src, origin), { signal: AbortSignal.timeout(30_000), redirect: "error" });
       if (!answer.ok) throw usageError(`Cannot load a public card renderer asset (${answer.status}).`);
-      bytes = Buffer.from(await answer.arrayBuffer());
-      if (bytes.length > 32 * 1024 * 1024 || !valid(bytes)) throw usageError("Public card renderer asset failed its digest or size check.");
+      bytes = await rendererBytes(answer, ASSET_LIMIT);
+      if (!valid(bytes)) throw usageError("Public card renderer asset failed its digest or size check.");
       const temp = `${filename}.${randomBytes(8).toString("hex")}.tmp`;
       const handle = await open(temp, "wx", 0o600);
       try {

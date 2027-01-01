@@ -107,6 +107,9 @@ def check_public_tree(errors: list[str]) -> None:
             'node-version: "22.24.0"',
             "os: [ubuntu-24.04, macos-15, windows-2022]",
             "npm run check:npm-install",
+            "node scripts/check-npm-install.mjs --packed",
+            'node-version: "26"',
+            "GIT_CONFIG_KEY_0: credential.https://github.com.helper",
             "gitleaks\" git",
             "contents: write",
             "node scripts/calver.mjs tag",
@@ -143,7 +146,7 @@ def check_public_tree(errors: list[str]) -> None:
             "group: npm-publish-",
             "needs: [publish, live]",
             "id-token: write",
-            "npm install --global npm@11.21.3",
+            'node-version: "26"',
             "node scripts/check-release-tag.mjs",
             "node scripts/calver.mjs stamp",
             "npm publish --access public",
@@ -160,6 +163,15 @@ def check_public_tree(errors: list[str]) -> None:
             errors.append(f"npm release workflow must publish with exactly one {publish_token!r}")
         if "NODE_AUTH_TOKEN" in npm_release.replace(publish_token, "") or "NPM_TOKEN" in npm_release:
             errors.append("npm release workflow must not read any npm token but NPM_PUBLISH_TOKEN")
+
+    for ci_file in (workflow_path, npm_release_path):
+        if not ci_file.is_file():
+            continue
+        contents = ci_file.read_text(encoding="utf-8")
+        if "npm install --global" in contents:
+            errors.append(f"{ci_file.name} must use the npm bundled with Node")
+        if contents.count("uses: actions/checkout@") != contents.count("persist-credentials: false"):
+            errors.append(f"{ci_file.name} must drop checkout credentials")
 
     for required in (
         "RELEASING.md",

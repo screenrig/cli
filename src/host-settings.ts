@@ -14,6 +14,7 @@ export interface HostSettings {
   SCREENRIG_CONFIG?: string;
   SCREENRIG_API_URL?: string;
   SCREENRIG_BROWSER?: string;
+  SCREENRIG_CARDS_INDEX_SHA256?: string;
   SCREENRIG_FFMPEG?: string;
   SCREENRIG_FFPROBE?: string;
   SCREENRIG_CWEBP?: string;
@@ -37,6 +38,7 @@ export function processSettings(): HostSettings {
     SCREENRIG_CONFIG: process.env.SCREENRIG_CONFIG,
     SCREENRIG_API_URL: process.env.SCREENRIG_API_URL,
     SCREENRIG_BROWSER: process.env.SCREENRIG_BROWSER,
+    SCREENRIG_CARDS_INDEX_SHA256: process.env.SCREENRIG_CARDS_INDEX_SHA256,
     SCREENRIG_FFMPEG: process.env.SCREENRIG_FFMPEG,
     SCREENRIG_FFPROBE: process.env.SCREENRIG_FFPROBE,
     SCREENRIG_CWEBP: process.env.SCREENRIG_CWEBP,
