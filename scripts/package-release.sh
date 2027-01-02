@@ -43,4 +43,4 @@ else
       --format=ustar --uid 0 --gid 0 --uname root --gname root --numeric-owner
   ) | gzip -n -9 > "${target}"
 fi
-node "${root}/scripts/check-release-artifact.mjs" "${target}"
+node "${root}/scripts/check-release-artifact.mjs" "${target}" "${version}"

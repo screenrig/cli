@@ -57,7 +57,16 @@ test("placeholder package.json is not a product version", () => {
   );
 });
 
-test("stamped package.json and SCREENRIG_VERSION win in that order", () => {
+test("registry SemVer maps back to CalVer without accepting invalid package versions", () => {
+  const now = new Date("2026-12-31T23:59:59Z");
+  for (const [packageVersion, expected] of [
+    ["27.1.1", "27.01.1"], ["27.9.9", "27.09.9"], ["27.10.99", "27.10.99"],
+    ["27.1.0-dev", "27.01.0-dev"], ["27.01.1", "27.01.1"],
+    ["27.0.1", "26.12.0-dev"], ["27.13.1", "26.12.0-dev"], ["27.1.01", "26.12.0-dev"],
+  ]) assert.equal(resolveCliVersion({ settings: {}, packageVersion, now }), expected);
+});
+
+test("SCREENRIG_VERSION takes priority over the stamped package", () => {
   assert.equal(resolveCliVersion({ settings: {}, packageVersion: "26.09.2" }), "26.09.2");
   assert.equal(
     resolveCliVersion({ settings: { SCREENRIG_VERSION: "26.09.3" }, packageVersion: "26.09.2" }),
@@ -103,9 +112,10 @@ test("calver.mjs prints, parses tags, and stamps package.json", async () => {
       version: string;
       packages: { "": { version: string } };
     };
-    assert.equal(pkg.version, "26.09.5");
-    assert.equal(lockFile.version, "26.09.5");
-    assert.equal(lockFile.packages[""].version, "26.09.5");
+    assert.equal(pkg.version, "26.9.5");
+    assert.equal(resolveCliVersion({ settings: {}, packageVersion: pkg.version }), "26.09.5");
+    assert.equal(lockFile.version, pkg.version);
+    assert.equal(lockFile.packages[""].version, pkg.version);
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }

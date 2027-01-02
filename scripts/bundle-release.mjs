@@ -12,9 +12,9 @@ import { describeFinding, directoryScanFindings } from "./directory-scan.mjs";
 import { loadRuntimeDependencyLock, NOTICES_FILE, RUNTIME_LOCK_FILE } from "./runtime-dependencies.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-// Fields of package.json that describe the bundle. The rest describe the npm
-// package (its module entry points, file list and scripts).
-const MANIFEST_FIELDS = ["name", "version", "private", "description", "homepage", "repository", "bugs", "license", "type", "bin", "engines", "dependencies"];
+// Keep release metadata only. The reviewed runtime closure is already in
+// the executable. Never ask a customer install to resolve it again.
+const MANIFEST_FIELDS = ["name", "version", "private", "description", "homepage", "repository", "bugs", "license", "type", "bin", "engines", "keywords"];
 // The Claude plugin directory reads at most 256 KiB of a script and holds a
 // larger one for review, so no bundled file may be bigger.
 const MAX_OUTPUT_BYTES = 256 * 1024;
@@ -252,6 +252,7 @@ async function main() {
   await writeFile(path.join(destination, RUNTIME_LOCK_FILE), `${JSON.stringify(runtimeLock, null, 2)}\n`, "utf8");
   const source = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
   const manifest = Object.fromEntries(MANIFEST_FIELDS.filter((field) => field in source).map((field) => [field, source[field]]));
+  manifest.screenrigBundledDependencies = source.dependencies;
   await writeFile(path.join(destination, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   const largest = Math.max(...outputs.map((output) => output.bytes));
   process.stdout.write(`bundled ${outputs.length} files in dist/ (largest ${largest} bytes) with ${bundled.join(", ")}\n`);

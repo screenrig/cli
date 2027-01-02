@@ -9,10 +9,6 @@ export const RELEASE_VERSION = /^(\d{2})\.(0[1-9]|1[0-2])\.([1-9]\d*)$/;
 export const DEV_VERSION = /^(\d{2})\.(0[1-9]|1[0-2])\.0-dev$/;
 export const RELEASE_TAG = /^v(\d{2})\.(0[1-9]|1[0-2])\.([1-9]\d*)$/;
 
-const BOT_NAME = "github-actions[bot]";
-const BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com";
-const TAG_ATTEMPTS = 8;
-
 export function isReleaseVersion(value) {
   return typeof value === "string" && RELEASE_VERSION.test(value);
 }
@@ -46,21 +42,6 @@ function git(cwd, args) {
   return spawnSync("git", args, { cwd, encoding: "utf8" });
 }
 
-function gitConfig(cwd, key) {
-  const result = git(cwd, ["config", "--get", key]);
-  return result.status === 0 ? result.stdout.trim() : "";
-}
-
-function ensureGitIdentity(cwd) {
-  if (gitConfig(cwd, "user.name") && gitConfig(cwd, "user.email")) return;
-  if (process.env.GITHUB_ACTIONS === "true") {
-    git(cwd, ["config", "user.name", BOT_NAME]);
-    git(cwd, ["config", "user.email", BOT_EMAIL]);
-    return;
-  }
-  throw new Error("git user.name and user.email are required to create an annotated CalVer tag");
-}
-
 export function releaseTagsAtHead(cwd) {
   const result = git(cwd, ["tag", "--points-at", "HEAD"]);
   if (result.status !== 0) return [];
@@ -71,24 +52,6 @@ export function releaseTagsAtHead(cwd) {
     .sort(compareReleaseVersions);
 }
 
-export function nextReleaseVersion(cwd, now = new Date()) {
-  const year = String(now.getUTCFullYear()).slice(-2);
-  const month = String(now.getUTCMonth() + 1).padStart(2, "0");
-  const prefix = `v${year}.${month}.`;
-  const result = git(cwd, ["tag", "--list", `${prefix}*`]);
-  let serial = 0;
-  if (result.status === 0) {
-    for (const line of result.stdout.split("\n")) {
-      const version = versionFromTag(line.trim());
-      if (!version) continue;
-      const parts = version.split(".");
-      const value = Number(parts[2]);
-      if (Number.isInteger(value) && value > serial) serial = value;
-    }
-  }
-  return `${year}.${month}.${serial + 1}`;
-}
-
 export function resolvePackVersion({ env = process.env, cwd, now = new Date() } = {}) {
   const fromEnv = env.SCREENRIG_VERSION;
   if (isProductVersion(fromEnv)) return fromEnv;
@@ -97,6 +60,14 @@ export function resolvePackVersion({ env = process.env, cwd, now = new Date() } 
     if (atHead.length > 0) return atHead[atHead.length - 1];
   }
   return untaggedDevVersion(now);
+}
+
+// Numeric SemVer fields cannot have leading zeroes. Tags and CLI output keep
+// the UTC CalVer spelling, including January through September.
+export function npmVersion(version) {
+  if (!isProductVersion(version)) throw new Error(`invalid product version ${version}`);
+  const [year, month, serial] = version.split(".");
+  return `${Number(year)}.${Number(month)}.${serial}`;
 }
 
 async function readJson(file) {
@@ -113,14 +84,14 @@ export async function stampPackageRoot(root, version) {
   }
   const packagePath = path.join(root, "package.json");
   const pkg = await readJson(packagePath);
-  pkg.version = version;
+  pkg.version = npmVersion(version);
   await writeJson(packagePath, pkg);
   const lockPath = path.join(root, "package-lock.json");
   try {
     const lock = await readJson(lockPath);
-    lock.version = version;
+    lock.version = pkg.version;
     if (lock.packages && typeof lock.packages === "object" && lock.packages[""] && typeof lock.packages[""] === "object") {
-      lock.packages[""].version = version;
+      lock.packages[""].version = pkg.version;
     }
     await writeJson(lockPath, lock);
   } catch (error) {
@@ -129,33 +100,8 @@ export async function stampPackageRoot(root, version) {
   }
 }
 
-function allocateTag(cwd, remote) {
-  for (let attempt = 0; attempt < TAG_ATTEMPTS; attempt += 1) {
-    const fetched = git(cwd, ["fetch", "--tags", "--force", remote]);
-    if (fetched.status !== 0) {
-      process.stderr.write("calver: failed to fetch tags; retrying\n");
-    }
-    const existing = releaseTagsAtHead(cwd);
-    if (existing.length > 0) return existing[existing.length - 1];
-    const version = nextReleaseVersion(cwd);
-    const tag = `v${version}`;
-    ensureGitIdentity(cwd);
-    git(cwd, ["tag", "-d", tag]);
-    const created = git(cwd, ["tag", "-a", tag, "-m", tag]);
-    if (created.status !== 0) {
-      process.stderr.write("calver: failed to create local tag; retrying\n");
-      continue;
-    }
-    const pushed = git(cwd, ["push", remote, tag]);
-    if (pushed.status === 0) return version;
-    git(cwd, ["tag", "-d", tag]);
-    process.stderr.write("calver: tag push rejected; retrying\n");
-  }
-  throw new Error("failed to allocate a CalVer tag for this commit");
-}
-
 function printUsage() {
-  throw new Error("usage: calver.mjs print [--git [cwd]] | from-tag <vYY.MM.N> | stamp --root <dir> --version <ver> | tag [--cwd <dir>] [--remote origin]");
+  throw new Error("usage: calver.mjs print [--git [cwd]] | from-tag <vYY.MM.N> | stamp --root <dir> --version <ver>");
 }
 
 async function main() {
@@ -182,14 +128,6 @@ async function main() {
     const version = args[versionFlag + 1];
     await stampPackageRoot(path.resolve(args[rootFlag + 1]), version);
     process.stdout.write(`stamped ${version}\n`);
-    return;
-  }
-  if (command === "tag") {
-    const cwdFlag = args.indexOf("--cwd");
-    const remoteFlag = args.indexOf("--remote");
-    const cwd = path.resolve(cwdFlag >= 0 && args[cwdFlag + 1] ? args[cwdFlag + 1] : process.cwd());
-    const remote = remoteFlag >= 0 && args[remoteFlag + 1] ? args[remoteFlag + 1] : "origin";
-    process.stdout.write(`${allocateTag(cwd, remote)}\n`);
     return;
   }
   printUsage();

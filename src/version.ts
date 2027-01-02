@@ -50,8 +50,11 @@ export function resolveCliVersion(input: {
     return stamped;
   }
   const pkg = input.packageVersion ?? readPackageVersion();
-  if (typeof pkg === "string" && pkg !== PLACEHOLDER_VERSION && isProductVersion(pkg)) {
-    return pkg;
+  if (typeof pkg === "string" && pkg !== PLACEHOLDER_VERSION) {
+    // The plugin stamps its own CalVer. npm requires unpadded SemVer.
+    if (isProductVersion(pkg)) return pkg;
+    const semver = /^(0|[1-9]\d?)\.([1-9]|1[0-2])\.([1-9]\d*|0-dev)$/.exec(pkg);
+    if (semver) return `${semver[1]!.padStart(2, "0")}.${semver[2]!.padStart(2, "0")}.${semver[3]}`;
   }
   return untaggedDevVersion(input.now);
 }

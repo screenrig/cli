@@ -4,10 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { PLACEHOLDER_VERSION, isReleaseVersion, resolvePackVersion, versionFromTag } from "./calver.mjs";
+import { isProductVersion, isReleaseVersion, npmVersion, resolvePackVersion } from "./calver.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const packageJson = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
+
 // Windows command shims cannot be spawned without a shell. Invoke npm's JS
 // entry point with this Node runtime so paths and arguments need no shell quoting.
 const npm = process.platform === "win32" ? process.execPath : "npm";
@@ -35,23 +35,18 @@ function successfulEnvelope(args, cwd, environment) {
   return envelope;
 }
 
-// CI packs on the development runtime, then checks that same archive with the oldest supported consumer.
-const packedHere = process.argv.length === 3 && process.argv[2] === "--packed";
-let requestedSpec;
-if (process.argv.length === 4 && process.argv[2] === "--spec") requestedSpec = process.argv[3];
-else if (!packedHere && process.argv.length !== 2) throw new Error("usage: check-npm-install.mjs [--packed | --spec screenrig@VERSION]");
-
-let expectedVersion;
-if (requestedSpec) {
-  const match = /^screenrig@(v?.+)$/.exec(requestedSpec);
-  const specVersion = match?.[1]?.startsWith("v") ? versionFromTag(match[1]) : match?.[1];
-  if (!isReleaseVersion(specVersion)) {
-    throw new Error(`registry smoke must install an exact CalVer release; received ${requestedSpec}`);
-  }
-  expectedVersion = specVersion;
-} else {
-  expectedVersion = packageJson.version === PLACEHOLDER_VERSION ? resolvePackVersion({ env: {} }) : packageJson.version;
+// Never repack here. Exercise the exact artifact that the next job will use.
+const [mode, input, value, ...extra] = process.argv.slice(2);
+const registry = mode === "--spec";
+const expectedVersion = registry ? /^screenrig@(.+)$/.exec(input)?.[1]
+  : mode === "--archive" ? value : resolvePackVersion({ cwd: root });
+if (extra.length || (registry
+  ? !isReleaseVersion(expectedVersion) || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(value)
+  : mode !== undefined && (mode !== "--archive" || !input || !isProductVersion(value)))) {
+  throw new Error("usage: check-npm-install.mjs [--archive FILE CALVER | --spec screenrig@CALVER SHA512-SRI]");
 }
+const versionOnNpm = npmVersion(expectedVersion);
+const spec = registry ? `screenrig@${versionOnNpm}` : path.resolve(input || path.join(root, "screenrig-cli.tgz"));
 
 const temporary = await mkdtemp(path.join(process.env.RUNNER_TEMP || os.tmpdir(), "screenrig-npm-install."));
 try {
@@ -63,23 +58,25 @@ try {
     `${JSON.stringify({ name: "screenrig-clean-install-smoke", version: "0.0.0", private: true }, null, 2)}\n`,
   );
 
-  let spec = packedHere ? path.join(root, `${packageJson.name}-${packageJson.version}.tgz`) : requestedSpec;
   const environment = { ...process.env, NPM_CONFIG_CACHE: cache };
   delete environment.SCREENRIG_VERSION;
-  if (!spec) {
-    const packed = run(["pack", "--json", "--pack-destination", temporary], { cwd: root, env: environment });
-    const inventory = JSON.parse(packed.stdout);
-    // npm 12 keys pack results by package name; earlier npm returns an array.
-    const filename = Array.isArray(inventory) ? inventory[0]?.filename : inventory?.filename ?? inventory?.[packageJson.name]?.filename;
-    if (!filename) throw new Error("npm pack did not report an archive filename");
-    spec = path.join(temporary, filename);
+  const options = { cwd: consumer, env: environment };
+  await writeFile(path.join(consumer, ".npmrc"), "audit=false\nfund=false\nignore-scripts=true\n", "utf8");
+  run(["install", "--ignore-scripts", "--no-fund", "--no-audit", ...(registry
+    ? ["--registry=https://registry.npmjs.org/", "--prefer-online"] : ["--offline"]), spec], options);
+  const lock = JSON.parse(await readFile(path.join(consumer, "package-lock.json"), "utf8"));
+  const entry = lock.packages?.["node_modules/screenrig"];
+  if (!entry || entry.version !== versionOnNpm || Object.keys(lock.packages).length !== 2) {
+    throw new Error("clean install must contain only the exact bundled screenrig package");
   }
-
-  await writeFile(path.join(consumer, ".npmrc"), "audit=false\nfund=false\n", "utf8");
-  run(["install", "--no-audit", "--no-fund", spec], {
-    cwd: consumer,
-    env: environment,
-  });
+  if (registry) {
+    if (entry.integrity !== value || entry.resolved !== `https://registry.npmjs.org/screenrig/-/screenrig-${versionOnNpm}.tgz`) {
+      throw new Error("installed registry archive differs from the approved release");
+    }
+    // Verify registry signatures and provenance using npm's trust roots.
+    const audit = run(["audit", "signatures", "--registry=https://registry.npmjs.org/"], options);
+    process.stdout.write(audit.stdout);
+  }
 
   const version = successfulEnvelope(["version"], consumer, environment);
   if (version.data?.version !== expectedVersion) {
@@ -93,4 +90,4 @@ try {
   await rm(temporary, { recursive: true, force: true });
 }
 
-process.stdout.write(`clean npm install smoke passed for ${packageJson.name}@${expectedVersion}\n`);
+process.stdout.write(`clean npm install smoke passed for screenrig@${versionOnNpm} (CLI ${expectedVersion})\n`);

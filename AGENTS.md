@@ -126,3 +126,9 @@ npm run check:npm-install
 
 `npm run smoke:server` needs an explicitly owned local backend. To run this
 checkout: `npm run build && node ./dist/bin.js version`.
+
+Release checks use `python3 -B scripts/test_release_checks.py` with Bash,
+jq and unzip. Run `npm run pack:release` before `npm run check:npm-install`.
+The latter installs the existing archive offline. The release manifest
+records bundled declarations under `screenrigBundledDependencies` so npm
+never fetches those packages during installation.

@@ -89,6 +89,24 @@ def check_metadata(errors: list[str]) -> None:
             errors.append(f"package-lock.json root {field!r} drifts from package.json")
 
 
+def job_text(workflow: str, job: str) -> str:
+    match = re.search(rf"^  {re.escape(job)}:\n((?:(?:    .*|)\n)+)", workflow, re.MULTILINE)
+    return match[1] if match else ""
+
+
+def check_isolated_job(workflow: str, job: str, errors: list[str]) -> None:
+    block = job_text(workflow, job)
+    if not block:
+        errors.append(f"missing job {job}")
+    for banned in ("uses:", "npm ci", "npm install", "npm run", "npx ", "scripts/", "git checkout", "git clone"):
+        if banned in block:
+            errors.append(f"{job} must not check out, build or run project code: {banned}")
+    if job in ("publish", "github-release-artifact"):
+        for fact in ("environment: npm", "- *download"):
+            if fact not in block:
+                errors.append(f"missing protected release control in {job}: {fact}")
+
+
 def check_public_tree(errors: list[str]) -> None:
     for required in ("LICENSE", "README.md", "SECURITY.md", ".gitleaks.toml"):
         if not (ROOT / required).is_file():
@@ -103,21 +121,29 @@ def check_public_tree(errors: list[str]) -> None:
             "python3 scripts/check-public-repo.py",
             "npm run check",
             "name: screenrig-cli",
-            "name: npm install (${{ matrix.os }}, Node 22.24.0)",
-            'node-version: "22.24.0"',
+            "name: npm install (${{ matrix.os }}, Node 22)",
+            'node-version: "^22.24.0"',
             "os: [ubuntu-24.04, macos-15, windows-2022]",
             "npm run check:npm-install",
-            "node scripts/check-npm-install.mjs --packed",
+            "node scripts/check-npm-install.mjs --archive",
+            "python3 -B scripts/test_release_checks.py",
+            "release_checks.py",
+            'gh api "$api/git/refs"',
+            "needs: [source, verify, secrets, npm-install]",
             'node-version: "^26.15.0"',
-            "GIT_CONFIG_KEY_0: credential.https://github.com.helper",
+            "github.ref_protected",
             "gitleaks\" git",
             "contents: write",
-            "node scripts/calver.mjs tag",
+            "node scripts/check-release-tag.mjs",
             "SCREENRIG_VERSION",
             "github.ref == 'refs/heads/main'",
         ):
             if fact not in workflow:
                 errors.append(f"public CI is missing required gate: {fact}")
+        if workflow.count("npm run pack:release") != 1 or workflow.count("contents: write") != 1:
+            errors.append("build once and reserve write access for tagging")
+        for job in ("source", "distribute"):
+            check_isolated_job(workflow, job, errors)
         if "github.run_number" in workflow:
             errors.append("public CI must not use github.run_number for CalVer")
     release_path = ROOT / "scripts" / "package-release.sh"
@@ -144,25 +170,39 @@ def check_public_tree(errors: list[str]) -> None:
             "github.event.release.prerelease == false",
             "workflow_dispatch:",
             "group: npm-publish-",
-            "needs: [publish, live]",
+            "needs: [authorize, inspect]",
+            "needs: [authorize, live]",
+            "needs: [authorize, clean-install]",
             "id-token: write",
-            'node-version: "^26.15.0"',
-            "node scripts/check-release-tag.mjs",
-            "node scripts/calver.mjs stamp",
-            "npm publish --access public",
-            "screenrig@${{ needs.publish.outputs.version }}",
+            "github.ref_protected",
+            "merge_base_commit.sha",
+            "refs/tags/$REQUESTED",
+            '.path == ".github/workflows/ci.yml"',
+            '.conclusion == "success"',
+            "npm stage publish ./screenrig-cli.tgz --ignore-scripts --provenance --access public --registry=https://registry.npmjs.org/",
+            "release_checks.py",
+            "--registry-source",
+            "node scripts/check-npm-install.mjs --spec",
             "ubuntu-24.04, macos-15, windows-2022",
-            'node-version: "22.24.0"',
+            'node-version: "^22.24.0"',
+            "gh release download",
             "gh release upload",
         ):
             if fact not in npm_release:
                 errors.append(f"npm release workflow is missing required gate: {fact}")
-        # The publish step reads the one repository secret; no other token appears.
-        publish_token = "NODE_AUTH_TOKEN: ${{ secrets.NPM_PUBLISH_TOKEN }}"
-        if npm_release.count(publish_token) != 1:
-            errors.append(f"npm release workflow must publish with exactly one {publish_token!r}")
-        if "NODE_AUTH_TOKEN" in npm_release.replace(publish_token, "") or "NPM_TOKEN" in npm_release:
-            errors.append("npm release workflow must not read any npm token but NPM_PUBLISH_TOKEN")
+        for job in ("authorize", "publish", "github-release-artifact"):
+            check_isolated_job(npm_release, job, errors)
+        for banned in ("--clobber", "npm publish ", "npm ci", "npm install", "npm run build", "npm pack ", "npm run pack:"):
+            if banned in npm_release:
+                errors.append(f"release must promote the tested bytes without rebuilding or replacing assets: {banned}")
+        if npm_release.count("id-token: write") != 1 or npm_release.count("contents: write") != 1:
+            errors.append("scope OIDC and repository writes to separate release jobs")
+        # The optional credential belongs only to the staged submission.
+        publish = job_text(npm_release, "publish")
+        token = "NODE_AUTH_TOKEN: ${{ secrets.NPM_PUBLISH_TOKEN }}"
+        if (npm_release.count("secrets.") != 1 or token not in publish
+                or "NODE_AUTH_TOKEN" in npm_release.replace(publish, "") or "NPM_TOKEN" in npm_release):
+            errors.append("only the submission step may read the publishing credential")
 
     for ci_file in (workflow_path, npm_release_path):
         if not ci_file.is_file():

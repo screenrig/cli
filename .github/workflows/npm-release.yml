@@ -1,107 +1,207 @@
 name: publish npm release
 
-# Publishes when a stable GitHub release is published on an existing vYY.MM.N
-# tag, or by hand for an existing tag
-# (gh workflow run npm-release.yml -f version=YY.MM.N).
 on:
   release:
     types: [published]
   workflow_dispatch:
     inputs:
       version:
-        description: Existing CalVer tag to publish, without the v (YY.MM.N)
+        description: CalVer without v (select the matching vYY.MM.N tag as the workflow ref)
         required: true
         type: string
 
-env:
-  RELEASE_TAG: ${{ github.event.release.tag_name || format('v{0}', inputs.version) }}
+permissions: {}
+
+concurrency:
+  group: npm-publish-${{ github.event.release.tag_name || format('v{0}', inputs.version) }}
+  cancel-in-progress: false
 
 jobs:
-  publish:
+  # Neither the tag name nor the package can assert its own eligibility.
+  authorize:
     if: github.repository == 'screenrig/cli' && (github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    # A manual run and a release never publish the same version at once: both
-    # name the group by the vYY.MM.N tag (the env context is not available here;
-    # the first step rejects a version that is not CalVer).
-    concurrency:
-      group: npm-publish-${{ github.event.release.tag_name || format('v{0}', inputs.version) }}
-      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
+      actions: read
+      contents: read
+    outputs:
+      version: ${{ steps.source.outputs.version }}
+      npm: ${{ steps.source.outputs.npm }}
+      tag_object: ${{ steps.source.outputs.tag_object }}
+      artifact: ${{ steps.source.outputs.artifact }}
+      zip: ${{ steps.source.outputs.zip }}
+      sha256: ${{ steps.source.outputs.sha256 }}
+      runtime: ${{ steps.runtime.outputs.runtime }}
+    steps:
+      - name: Authorize the protected tag and its successful main build
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ github.event.release.tag_name || format('v{0}', inputs.version) }}
+          PROTECTED: ${{ github.ref_protected }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$REQUESTED" =~ ^v([0-9]{2})\.(0[1-9]|1[0-2])\.([1-9][0-9]*)$ ]]
+          npm_version="$((10#${BASH_REMATCH[1]})).$((10#${BASH_REMATCH[2]})).${BASH_REMATCH[3]}"
+          [[ "$GITHUB_REF" == "refs/tags/$REQUESTED" && "$PROTECTED" == true && "$GITHUB_SHA" == "$WORKFLOW_SHA" ]]
+          api=repos/screenrig/cli
+          gh api "$api/branches/main" | jq -e '.protected == true' >/dev/null
+          gh api "$api/compare/$GITHUB_SHA...main?per_page=1" |
+            jq -e --arg head "$GITHUB_SHA" '.merge_base_commit.sha == $head and (.status == "ahead" or .status == "identical")' >/dev/null
+          object="$(gh api "$api/git/ref/tags/$REQUESTED" --jq '.object | select(.type == "tag") | .sha')"
+          [[ "$object" =~ ^[0-9a-f]{40}$ ]]
+          record="$(gh api "$api/git/tags/$object" | jq -ce --arg tag "$REQUESTED" --arg head "$GITHUB_SHA" '
+            select(.tag == $tag and .object.type == "commit" and .object.sha == $head) | .message | fromjson')"
+          run="$(jq -er .run <<<"$record")"
+          artifact="$(jq -er .artifact <<<"$record")"
+          sha="$(jq -er .sha256 <<<"$record")"
+          [[ "$run" =~ ^[1-9][0-9]+$ && "$artifact" =~ ^[1-9][0-9]+$ && "$sha" =~ ^[0-9a-f]{64}$ ]]
+          gh api "$api/actions/runs/$run" | jq -e --arg head "$GITHUB_SHA" '
+            .path == ".github/workflows/ci.yml" and .event == "push" and .head_branch == "main"
+            and .head_repository.full_name == "screenrig/cli" and .head_sha == $head
+            and .status == "completed" and .conclusion == "success"' >/dev/null
+          zip="$(gh api "$api/actions/artifacts/$artifact" | jq -er --arg head "$GITHUB_SHA" --arg run "$run" '
+            select(.name == "screenrig-cli" and .expired == false and .size_in_bytes <= 8388608 and
+            .workflow_run.head_sha == $head and .workflow_run.head_branch == "main" and
+            (.workflow_run.id|tostring) == $run) | .digest | capture("^sha256:(?<hash>[0-9a-f]{64})$").hash')"
+          [[ "$zip" =~ ^[0-9a-f]{64}$ ]]
+          printf 'version=%s\nnpm=%s\ntag_object=%s\nartifact=%s\nzip=%s\nsha256=%s\n' \
+            "${REQUESTED#v}" "$npm_version" "$object" "$artifact" "$zip" "$sha" >> "$GITHUB_OUTPUT"
+          printf 'Review protected %s at %s for screenrig@%s. Main run %s, artifact %s, SHA-256 %s.\n' \
+            "$REQUESTED" "$GITHUB_SHA" "$npm_version" "$run" "$artifact" "$sha" >> "$GITHUB_STEP_SUMMARY"
+      - &runtime
+        name: Identify the runner image's Node and npm without installing tools
+        id: runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime="$(find "$RUNNER_TOOL_CACHE/node" -mindepth 1 -maxdepth 1 -type d -name '26.*' | sort -V | tail -1)/x64"
+          cd "$runtime"
+          export PATH="$runtime/bin:$PATH"
+          [[ -x bin/node && -x bin/npm ]]
+          [[ "$(node -v)" =~ ^v26\.([0-9]+)\.[0-9]+$ && ${BASH_REMATCH[1]} -ge 15 ]]
+          [[ "$(npm -v)" =~ ^(11|12)\.([0-9]+)\.[0-9]+$ && ( ${BASH_REMATCH[1]} == 12 || ${BASH_REMATCH[2]} -ge 20 ) ]]
+          hash="$( (sha256sum bin/node bin/npm; find lib/node_modules/npm -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | sha256sum | cut -d' ' -f1)"
+          echo "runtime=$hash" >> "$GITHUB_OUTPUT"
+          echo "$runtime/bin" >> "$GITHUB_PATH"
+          printf 'Hosted runner %s, %s %s, Node %s, npm %s, tools SHA-256 %s.\n' \
+            "$RUNNER_NAME" "$ImageOS" "$ImageVersion" "$(node -v)" "$(npm -v)" "$hash" >> "$GITHUB_STEP_SUMMARY"
+
+  inspect:
+    needs: authorize
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - &download
+        name: Verify immutable tag, artifact ZIP and tested tarball
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_OBJECT: ${{ needs.authorize.outputs.tag_object }}
+          ARTIFACT: ${{ needs.authorize.outputs.artifact }}
+          ZIP: ${{ needs.authorize.outputs.zip }}
+          SHA256: ${{ needs.authorize.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          api=repos/screenrig/cli
+          [[ "$TAG_OBJECT" =~ ^[0-9a-f]{40}$ && "$ARTIFACT" =~ ^[1-9][0-9]+$ ]]
+          [[ "$ZIP" =~ ^[0-9a-f]{64}$ && "$SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$(gh api "$api/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)" == "$TAG_OBJECT" ]]
+          gh api "$api/actions/artifacts/$ARTIFACT/zip" > artifact.zip
+          printf '%s  artifact.zip\n' "$ZIP" | sha256sum --check --strict
+          [[ "$(unzip -Z1 artifact.zip)" == screenrig-cli.tgz ]]
+          unzip -p artifact.zip | head -c 8388609 > screenrig-cli.tgz
+          [[ "$(wc -c < screenrig-cli.tgz)" -le 8388608 ]]
+          printf '%s  screenrig-cli.tgz\n' "$SHA256" | sha256sum --check --strict
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: source
+      - name: Reject unexpected package metadata and entries
+        env:
+          VERSION: ${{ needs.authorize.outputs.version }}
+          SHA256: ${{ needs.authorize.outputs.sha256 }}
+        run: python3 -I source/scripts/release_checks.py "$VERSION" "$SHA256"
+
+  publish:
+    needs: [authorize, inspect]
+    environment: npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
       contents: read
       id-token: write
+    steps:
+      - *runtime
+      - *download
+      - name: Check the approved toolchain and immutable registry version
+        id: registry
+        env:
+          VERSION: ${{ needs.authorize.outputs.npm }}
+          EXPECTED: ${{ needs.authorize.outputs.runtime }}
+          ACTUAL: ${{ steps.runtime.outputs.runtime }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ACTUAL" =~ ^[0-9a-f]{64}$ && "$ACTUAL" == "$EXPECTED" ]]
+          status="$(curl -q -sS -o metadata.json -w '%{http_code}' "https://registry.npmjs.org/screenrig/$VERSION")"
+          case "$status" in
+            404) echo 'missing=true' >> "$GITHUB_OUTPUT" ;;
+            200)
+              integrity="sha512-$(openssl dgst -sha512 -binary screenrig-cli.tgz | openssl base64 -A)"
+              jq -e --arg version "$VERSION" --arg sri "$integrity" \
+                '.name == "screenrig" and .version == $version and .dist.integrity == $sri' metadata.json >/dev/null ;;
+            *) echo "Registry lookup failed ($status)" >&2; exit 1 ;;
+          esac
+      - name: Submit the approved bytes for a maintainer's 2FA approval
+        if: steps.registry.outputs.missing == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_PUBLISH_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/publish.npmrc"
+          trap 'rm -f -- "$NPM_CONFIG_USERCONFIG"' EXIT
+          if [[ -n "$NODE_AUTH_TOKEN" ]]; then
+            printf '%s\n' "//registry.npmjs.org/:_authToken=\${NODE_AUTH_TOKEN}" > "$NPM_CONFIG_USERCONFIG"
+          fi
+          npm stage publish ./screenrig-cli.tgz --ignore-scripts --provenance --access public --registry=https://registry.npmjs.org/
+
+  live:
+    needs: [authorize, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
     outputs:
-      version: ${{ steps.package.outputs.version }}
+      integrity: ${{ steps.registry.outputs.integrity }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-          ref: ${{ env.RELEASE_TAG }}
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "^26.15.0"
-          registry-url: https://registry.npmjs.org/
-          package-manager-cache: false
-      - name: Verify immutable release identity
-        id: package
-        run: |
-          node scripts/check-release-tag.mjs "${RELEASE_TAG}"
-          version="$(node scripts/calver.mjs from-tag "${RELEASE_TAG}")"
-          printf 'version=%s\n' "${version}" >> "${GITHUB_OUTPUT}"
-          # npm view answers an unknown version of a known package with no
-          # output and exit 0: only the version itself means it is published.
-          if [ "$(npm view "screenrig@${version}" version 2>/dev/null)" = "${version}" ]; then
-            printf 'published=true\n' >> "${GITHUB_OUTPUT}"
-          fi
-      - name: Install exact dependencies without a release cache
-        if: steps.package.outputs.published != 'true'
-        run: npm ci
-      - name: Run complete public package gates
-        if: steps.package.outputs.published != 'true'
-        run: |
-          npm run check:public
-          npm run check
-          npm run smoke:mock
-          npm run pack:dry
-      - name: Stamp CalVer onto the npm package
-        if: steps.package.outputs.published != 'true'
-        run: node scripts/calver.mjs stamp --root . --version "$(node scripts/calver.mjs from-tag "${RELEASE_TAG}")"
-      - name: Publish the exact public package with provenance
-        if: steps.package.outputs.published != 'true'
+          ref: ${{ github.sha }}
+      - name: Wait for approval and verify registry content and provenance
+        id: registry
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_PUBLISH_TOKEN }}
-        run: npm publish --access public
-
-  # npm stages a token publish until a maintainer approves it on npmjs.com (the
-  # package shows a 0.0.0-stage placeholder until then). Wait for the version to
-  # go live; after a longer wait, approve it and rerun the failed jobs.
-  live:
-    needs: publish
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions: {}
-    steps:
-      - name: Wait until npm serves the published version
-        env:
-          VERSION: ${{ needs.publish.outputs.version }}
+          VERSION: ${{ needs.authorize.outputs.version }}
+          SHA256: ${{ needs.authorize.outputs.sha256 }}
+        shell: bash
         run: |
-          printf '::notice::Approve the staged screenrig@%s on npmjs.com; this job waits up to ten minutes.\n' "${VERSION}"
-          # Only the version itself means it is live: npm view answers an unknown
-          # version of a known package with no output and exit 0.
-          until [ "$(npm view "screenrig@${VERSION}" version --prefer-online 2>/dev/null)" = "${VERSION}" ]; do
-            sleep 60
-          done
-          # The registry lists an approved version minutes before its tarball
-          # downloads (404 until then): wait for the tarball the installs fetch.
-          tarball="$(npm view "screenrig@${VERSION}" dist.tarball --prefer-online)"
-          until curl --fail --silent --head --output /dev/null "${tarball}"; do
-            sleep 20
-          done
-          printf 'screenrig@%s is live: %s\n' "${VERSION}" "${tarball}"
+          set -euo pipefail
+          echo '::notice::Review the staged screenrig package on npmjs.com. After ten minutes, approve and rerun failed jobs.'
+          python3 -I scripts/release_checks.py "$VERSION" "$SHA256" --registry-source "$GITHUB_SHA" |
+            tee /dev/stderr | grep '^integrity=' >> "$GITHUB_OUTPUT"
 
   clean-install:
-    needs: [publish, live]
+    needs: [authorize, live]
     strategy:
       fail-fast: false
       matrix:
@@ -114,42 +214,45 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22.24.0"
+          node-version: "^22.24.0"
           package-manager-cache: false
-      - name: Install and execute the exact npm release
-        run: node scripts/check-npm-install.mjs --spec "screenrig@${{ needs.publish.outputs.version }}"
+      - name: Check registry signatures and run the installed CLI
+        shell: bash
+        env:
+          VERSION: ${{ needs.authorize.outputs.version }}
+          INTEGRITY: ${{ needs.live.outputs.integrity }}
+        run: node scripts/check-npm-install.mjs --spec "screenrig@$VERSION" "$INTEGRITY"
 
   github-release-artifact:
-    needs: clean-install
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    needs: [authorize, clean-install]
+    environment: npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
+      actions: read
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ env.RELEASE_TAG }}
-          fetch-depth: 0
-          fetch-tags: true
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "^26.15.0"
-          package-manager-cache: false
-      - run: npm ci
-      - run: npm run build
-      - name: Build stable offline CLI archive and checksum
-        run: |
-          npm run pack:release
-          sha256sum screenrig-cli.tgz > screenrig-cli.tgz.sha256
-      - name: Attach stable artifacts to the tag's GitHub release
+      - *download
+      - name: Attach and read back the same bytes without replacing assets
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: screenrig/cli
+          VERSION: ${{ needs.authorize.outputs.npm }}
+        shell: bash
         run: |
-          gh release view "${RELEASE_TAG}" >/dev/null 2>&1 ||
-            gh release create "${RELEASE_TAG}" --verify-tag --title "${RELEASE_TAG}" \
-              --notes "screenrig@${RELEASE_TAG#v} on npm: npm install -g screenrig@${RELEASE_TAG#v}"
-          gh release upload "${RELEASE_TAG}" screenrig-cli.tgz screenrig-cli.tgz.sha256 --clobber
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          sha256sum screenrig-cli.tgz > screenrig-cli.tgz.sha256
+          gh release view "$tag" --json tagName >/dev/null ||
+            gh release create "$tag" --verify-tag --title "$tag" --notes "Install screenrig@$VERSION from npm."
+          gh release view "$tag" --json tagName,isDraft,isPrerelease,assets > release.json
+          jq -e --arg tag "$tag" '.tagName == $tag and (.isDraft or .isPrerelease | not)' release.json >/dev/null
+          for file in screenrig-cli.tgz screenrig-cli.tgz.sha256; do
+            if ! jq -e --arg name "$file" 'any(.assets[]; .name == $name)' release.json >/dev/null; then
+              gh release upload "$tag" "$file"
+            fi
+            gh release download "$tag" --pattern "$file" --output - | cmp - "$file"
+          done

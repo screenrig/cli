@@ -2,7 +2,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PLACEHOLDER_VERSION, versionFromTag } from "./calver.mjs";
+import { PLACEHOLDER_VERSION, npmVersion, versionFromTag } from "./calver.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const tag = process.argv[2];
@@ -29,4 +29,4 @@ if (lockRoot?.name !== packageJson.name || lockRoot?.version !== packageJson.ver
   throw new Error("package-lock.json package root name/version differs from package.json");
 }
 
-process.stdout.write(`release tag ${tag} is CalVer ${packageJson.name}@${version}\n`);
+process.stdout.write(`release tag ${tag} maps to ${packageJson.name}@${npmVersion(version)}\n`);

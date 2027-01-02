@@ -11,12 +11,65 @@ permissions:
 
 concurrency:
   group: public-cli-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Decide the version without a checkout or any output from the build.
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      existing: ${{ steps.plan.outputs.existing }}
+    steps:
+      - name: Select protected main or a development build
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROTECTED: ${{ github.ref_protected }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          month="$(date -u +%y.%m)"
+          if [[ "$GITHUB_REPOSITORY" != screenrig/cli || "$GITHUB_EVENT_NAME" != push ]]; then
+            echo "version=$month.0-dev" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$GITHUB_REF" == refs/heads/main && "$PROTECTED" == true && "$WORKFLOW_SHA" == "$GITHUB_SHA" ]]
+          gh api repos/screenrig/cli/branches/main |
+            jq -e --arg head "$GITHUB_SHA" '.protected and .commit.sha == $head' >/dev/null
+          git ls-remote --tags https://github.com/screenrig/cli.git > tags
+          python3 -I - "$month" <<'PY' >> "$GITHUB_OUTPUT"
+          import os, re, sys
+          month = sys.argv[1]
+          serial = 0
+          existing = []
+          for row in open("tags"):
+              sha, ref = row.split()
+              match = re.fullmatch(r"refs/tags/v(\d{2}\.(?:0[1-9]|1[0-2]))\.([1-9]\d*)(\^\{\})?", ref)
+              if not match:
+                  continue
+              if match[1] == month:
+                  serial = max(serial, int(match[2]))
+              if sha == os.environ["GITHUB_SHA"]:
+                  if not match[3]:
+                      sys.exit("Lightweight release tag refused")
+                  existing.append(f"{match[1]}.{match[2]}")
+          if len(existing) > 1:
+              sys.exit("Ambiguous release tags")
+          print("existing=" + str(bool(existing)).lower())
+          print("version=" + (existing[0] if existing else f"{month}.{serial + 1}"))
+          PY
+
   verify:
-    runs-on: ubuntu-24.04
+    needs: source
+    runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      zip: ${{ steps.upload.outputs.artifact-digest }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,65 +81,31 @@ jobs:
           package-manager-cache: false
       - name: Verify public repository boundary and complete history
         run: python3 scripts/check-public-repo.py
-      - name: Install dependencies
-        run: npm ci
+      - run: python3 -B scripts/test_release_checks.py
+      - run: npm ci
       - name: Verify source and package
         run: |
           npm run check
           npm run smoke:mock
           npm run pack:dry
-          npm run check:npm-install
-      - name: Build npm artifact
-        run: bash scripts/package-release.sh "${RUNNER_TEMP}/screenrig-cli.tgz"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.ref != 'refs/heads/main'
-        with:
-          name: screenrig-cli
-          path: ${{ runner.temp }}/screenrig-cli.tgz
-          if-no-files-found: error
-          retention-days: 14
-
-  distribute:
-    if: github.repository == 'screenrig/cli' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: verify
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-          fetch-tags: true
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "^26.15.0"
-          package-manager-cache: false
-      - name: Install dependencies
-        run: npm ci
-      - name: Build
-        run: npm run build
-      - name: Tag this commit
-        id: tag
+      - name: Build and install one offline archive
+        id: pack
         env:
-          GH_TOKEN: ${{ github.token }}
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: credential.https://github.com.helper
-          GIT_CONFIG_VALUE_0: "!gh auth git-credential"
+          VERSION: ${{ needs.source.outputs.version }}
         run: |
-          version="$(node scripts/calver.mjs tag)"
-          printf 'version=%s\n' "${version}" >> "${GITHUB_OUTPUT}"
-      - name: Stamp the distributing artifact
-        env:
-          SCREENRIG_VERSION: ${{ steps.tag.outputs.version }}
-        run: bash scripts/package-release.sh "${RUNNER_TEMP}/screenrig-cli.tgz"
+          if [[ "$VERSION" != *-dev ]]; then node scripts/check-release-tag.mjs "v$VERSION"; fi
+          SCREENRIG_VERSION="$VERSION" npm run pack:release
+          npm run check:npm-install -- --archive screenrig-cli.tgz "$VERSION"
+          echo "sha256=$(sha256sum screenrig-cli.tgz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          printf 'Built %s on %s (%s), Node %s, npm %s\n' "$VERSION" "$RUNNER_NAME" "$ImageVersion" "$(node -v)" "$(npm -v)" >> "$GITHUB_STEP_SUMMARY"
+          sha256sum screenrig-cli.tgz >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
         with:
           name: screenrig-cli
-          path: ${{ runner.temp }}/screenrig-cli.tgz
+          path: screenrig-cli.tgz
           if-no-files-found: error
-          retention-days: 14
+          compression-level: 0
 
   secrets:
     runs-on: ubuntu-24.04
@@ -116,29 +135,109 @@ jobs:
           --redact --no-banner --config .gitleaks.toml .
 
   npm-install:
-    name: npm install (${{ matrix.os }}, Node 22.24.0)
+    name: npm install (${{ matrix.os }}, Node 22)
+    needs: [source, verify]
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Fetch this run's immutable artifact
+        env:
+          ARTIFACT: ${{ needs.verify.outputs.artifact }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          [[ "$ARTIFACT" =~ ^[1-9][0-9]+$ ]]
+          mkdir candidate
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > candidate/artifact.zip
+      - name: Inspect the exact archive before installation
+        working-directory: candidate
+        shell: bash
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+          ZIP: ${{ needs.verify.outputs.zip }}
+          SHA256: ${{ needs.verify.outputs.sha256 }}
+        run: |
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          "$python" -I ../scripts/release_checks.py "$VERSION" "$SHA256" --zip-sha256 "$ZIP"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: runner.os == 'Windows'
         with:
           node-version: "^26.15.0"
           package-manager-cache: false
-      - run: npm ci
-      - run: npm run build
-      - run: npm pack
+      - name: Install the Windows test dependencies
+        if: runner.os == 'Windows'
+        run: npm ci
+      - name: Compile the Windows login tests
+        if: runner.os == 'Windows'
+        run: npm run build
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22.24.0"
+          node-version: "^22.24.0"
           package-manager-cache: false
       - name: Verify saved login and doctor on Windows
         if: runner.os == 'Windows'
         run: node --test --test-name-pattern="login --no-wait prints|doctor reads an existing config" dist/oauth.test.js dist/cli.test.js
-      - run: node scripts/check-npm-install.mjs --packed
+      - name: Install the same bytes on every consumer
+        shell: bash
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: node scripts/check-npm-install.mjs --archive candidate/screenrig-cli.tgz "$VERSION"
+
+  distribute:
+    if: github.repository == 'screenrig/cli' && github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'push'
+    needs: [source, verify, secrets, npm-install]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Bind the protected commit to its tested artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.source.outputs.version }}
+          EXISTING: ${{ needs.source.outputs.existing }}
+          ARTIFACT: ${{ needs.verify.outputs.artifact }}
+          ZIP: ${{ needs.verify.outputs.zip }}
+          SHA256: ${{ needs.verify.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]{2}\.(0[1-9]|1[0-2])\.[1-9][0-9]*$ ]]
+          [[ "$SHA256" =~ ^[0-9a-f]{64}$ && "$ZIP" =~ ^[0-9a-f]{64}$ && "$ARTIFACT" =~ ^[1-9][0-9]+$ ]]
+          api=repos/screenrig/cli
+          gh api "$api/branches/main" | jq -e --arg head "$GITHUB_SHA" '.protected and .commit.sha == $head' >/dev/null
+          gh api "$api/actions/artifacts/$ARTIFACT" | jq -e --arg head "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg zip "$ZIP" '
+            .name == "screenrig-cli" and .expired == false and .digest == ("sha256:" + $zip)
+            and .workflow_run.head_sha == $head and .workflow_run.head_branch == "main"
+            and (.workflow_run.id|tostring) == $run and .size_in_bytes <= 8388608' >/dev/null
+          gh api "$api/actions/artifacts/$ARTIFACT/zip" > artifact.zip
+          printf '%s  artifact.zip\n' "$ZIP" | sha256sum --check --strict
+          [[ "$(unzip -Z1 artifact.zip)" == screenrig-cli.tgz ]]
+          unzip -p artifact.zip | head -c 8388609 > screenrig-cli.tgz
+          [[ "$(wc -c < screenrig-cli.tgz)" -le 8388608 ]]
+          printf '%s  screenrig-cli.tgz\n' "$SHA256" | sha256sum --check --strict
+          tag="v$VERSION"
+          if [[ "$EXISTING" == true ]]; then
+            ref="$(gh api "$api/git/ref/tags/$tag" --jq '.object | select(.type == "tag") | .sha')"
+            [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
+            gh api "$api/git/tags/$ref" | jq -e --arg head "$GITHUB_SHA" --arg sha "$SHA256" '
+              .object.type == "commit" and .object.sha == $head and (.message|fromjson).sha256 == $sha' >/dev/null
+          else
+            message="$(jq -cn --arg run "$GITHUB_RUN_ID" --arg artifact "$ARTIFACT" --arg sha256 "$SHA256" '{run:$run,artifact:$artifact,sha256:$sha256}')"
+            ref="$(gh api "$api/git/tags" -f tag="$tag" -f message="$message" -f type=commit -f object="$GITHUB_SHA" --jq .sha)"
+            [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
+            gh api "$api/git/refs" -f ref="refs/tags/$tag" -f sha="$ref" --silent
+          fi
+          printf 'Protected main %s, %s, artifact %s, SHA-256 %s, runner %s\n' "$GITHUB_SHA" "$tag" "$ARTIFACT" "$SHA256" "$RUNNER_NAME" >> "$GITHUB_STEP_SUMMARY"

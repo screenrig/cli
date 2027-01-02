@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isProductVersion } from "./calver.mjs";
+import { npmVersion } from "./calver.mjs";
 import { loadRuntimeDependencyLock, NOTICES_FILE, RUNTIME_LOCK_FILE } from "./runtime-dependencies.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -46,7 +46,8 @@ function successfulEnvelope(packageRoot, args, environment) {
 }
 
 async function main() {
-  if (process.argv.length !== 3) throw new Error("usage: check-release-artifact.mjs <screenrig-cli.tgz>");
+  if (process.argv.length !== 4) throw new Error("usage: check-release-artifact.mjs <screenrig-cli.tgz> <CalVer>");
+  const expectedVersion = process.argv[3];
   const artifact = path.resolve(process.argv[2]);
   const temporary = await mkdtemp(path.join(process.env.TMPDIR || os.tmpdir(), "screenrig-release-check."));
   try {
@@ -101,14 +102,21 @@ async function main() {
     } catch {
       throw new Error("release archive is missing package.json");
     }
-    for (const name of Object.keys(packaged.dependencies ?? {})) {
+    const source = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
+    if (JSON.stringify(packaged.screenrigBundledDependencies) !== JSON.stringify(source.dependencies)) {
+      throw new Error("bundled dependency declarations differ from source");
+    }
+    for (const field of ["scripts", "publishConfig", "dependencies", "optionalDependencies", "peerDependencies", "devDependencies"]) {
+      if (field in packaged) throw new Error(`release manifest must not contain ${field}`);
+    }
+    for (const name of Object.keys(source.dependencies)) {
       const dependency = locked.find((item) => item.name === name);
       if (!dependency || !noticed.includes(`${name}@${dependency.version}`)) {
         throw new Error(`${name} is a declared dependency without a ${NOTICES_FILE} entry`);
       }
     }
-    if (!isProductVersion(packaged.version)) {
-      throw new Error(`release archive package.json version must be YY.MM.N or YY.MM.0-dev; received ${packaged.version}`);
+    if (packaged.version !== npmVersion(expectedVersion)) {
+      throw new Error(`release archive package.json version must match ${expectedVersion} as SemVer; received ${packaged.version}`);
     }
     const home = path.join(temporary, "home");
     const environment = {
@@ -118,7 +126,7 @@ async function main() {
     };
     delete environment.SCREENRIG_VERSION;
     const version = successfulEnvelope(packageRoot, ["version"], environment);
-    if (version.data?.version !== packaged.version) {
+    if (version.data?.version !== expectedVersion) {
       throw new Error(`bundled CLI returned ${version.data?.version}; package.json is ${packaged.version}`);
     }
     // Help loads its guidance chunk on demand, offline.
